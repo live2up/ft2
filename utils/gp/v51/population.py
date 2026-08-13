@@ -1,0 +1,143 @@
+"""
+utils/gp/v51/population.py — 种群管理器
+=============================================================================
+[新增] 2026-08-10 从 v5 engine._fill_one_population / _next_generation 等提取。
+"""
+
+from typing import List, Optional, Callable, Any
+import copy
+import numpy as np
+
+from utils.gp.v5.config import Individual, TreeGenConfig
+
+
+class PopulationManager:
+    """种群初始化 + 代际管理
+
+    从引擎中抽出，接收 component 注入，不持有引擎引用。
+    """
+
+    def __init__(self, tree_config: TreeGenConfig, rng: np.random.Generator,
+                 evaluator: Any, quick_filter: Any, constraint_manager=None,
+                 max_depth: int = 6):
+        self.tree_config = tree_config
+        self.rng = rng
+        self.evaluator = evaluator
+        self.quick_filter = quick_filter
+        self.constraint_manager = constraint_manager
+        self.max_depth = max_depth
+
+    def fill_population(self, target_size: int, seed_ratio: float = 0.1,
+                        seed_expressions: List[str] = None,
+                        motif_seeds: List[str] = None,
+                        data: dict = None) -> List[Individual]:
+        """初始化种群（对标 v5 _fill_one_population）。
+
+        种子比例 seed_ratio 来自 config，其余随机生成 + 快速过滤。
+        """
+        from utils.gp.v5.tree_gen import _random_tree_explore
+
+        population = []
+        seed_count = max(1, int(target_size * seed_ratio))
+        seeds = (seed_expressions or []) + (motif_seeds or [])
+
+        # 第一步：种子个体
+        for i, expr in enumerate(seeds[:seed_count]):
+            ind = Individual.from_expr(expr)
+            if self.quick_filter and not self.quick_filter.accept(ind):
+                continue
+            ind.fitness = self._evaluate(data, ind)
+            population.append(ind)
+
+        # 第二步：随机填充剩余
+        while len(population) < target_size:
+            tree = _random_tree_explore(self.tree_config, self.max_depth)
+            ind = Individual(tree=tree)
+            if not self._constraint_check(ind):
+                continue
+            if self.quick_filter and not self.quick_filter.accept(ind):
+                continue
+            ind.fitness = self._evaluate(data, ind)
+            population.append(ind)
+
+        return population[:target_size]
+
+    def next_generation(self, population: List[Individual],
+                        data: dict, config, selection, crossover, mutation,
+                        explore_ratio: float = 0.15,
+                        elite_ratio: float = 0.1,
+                        random_inject_ratio: float = 0.03,
+                        gen: int = 0) -> List[Individual]:
+        """生成下一代（对标 v5 _next_generation）。
+
+        Pipeline: elite → crossover → mutation → random inject → evaluate。
+        """
+        from utils.gp.v5.tree_gen import _random_tree_explore
+
+        pop_size = config.population_size
+        sorted_pop = sorted(population, key=lambda x: x.fitness or -999.0, reverse=True)
+        elite_count = max(1, int(pop_size * elite_ratio))
+
+        new_pop = [copy.deepcopy(ind) for ind in sorted_pop[:elite_count]]
+        rng = self.rng
+
+        # 交叉 + 变异
+        while len(new_pop) < pop_size:
+            if rng.random() < config.crossover_prob and len(new_pop) + 1 < pop_size:
+                # 选择两个亲本
+                _, p1 = selection.select(sorted_pop, self._fitness_array(sorted_pop), rng)
+                _, p2 = selection.select(sorted_pop, self._fitness_array(sorted_pop), rng)
+
+                c1, c2 = crossover.crossover(p1, p2, self.tree_config, rng, gen)
+                for child in (c1, c2):
+                    if child and self._constraint_check(child) and self.quick_filter.accept(child):
+                        child.fitness = self._evaluate(data, child)
+                        new_pop.append(child)
+                        if len(new_pop) >= pop_size:
+                            break
+                    elif child:
+                        child.fitness = -999.0
+                        new_pop.append(child)
+            else:
+                # 变异
+                _, parent = selection.select(sorted_pop, self._fitness_array(sorted_pop), rng)
+                child = mutation.mutate(parent, self.tree_config, rng, gen)
+                if self._constraint_check(child) and self.quick_filter.accept(child):
+                    child.fitness = self._evaluate(data, child)
+                else:
+                    child.fitness = -999.0
+                new_pop.append(child)
+
+        # 随机注入
+        inject_count = max(1, int(pop_size * random_inject_ratio))
+        explore_count = max(1, int(inject_count * explore_ratio))
+
+        for i in range(inject_count):
+            tree = _random_tree_explore(self.tree_config, self.max_depth)
+            ind = Individual(tree=tree)
+            if self._constraint_check(ind) and self.quick_filter.accept(ind):
+                ind.fitness = self._evaluate(data, ind)
+                # 替换最差的非精英
+                worst_idx = np.argmin([x.fitness or -999.0 for x in new_pop[elite_count:]])
+                new_pop[elite_count + int(worst_idx)] = ind
+
+        # 年龄更新
+        for ind in new_pop:
+            if hasattr(ind, 'age'):
+                ind.age += 1
+
+        return new_pop[:pop_size]
+
+    @staticmethod
+    def _fitness_array(population):
+        return np.array([ind.fitness or -999.0 for ind in population])
+
+    def _constraint_check(self, individual) -> bool:
+        if self.constraint_manager is None:
+            return True
+        return self.constraint_manager.check(individual.expression_str)
+
+    def _evaluate(self, data, individual):
+        if self.evaluator is None:
+            return -999.0
+        return self.evaluator.evaluate(data, individual, None)

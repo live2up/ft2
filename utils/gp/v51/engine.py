@@ -1,0 +1,253 @@
+"""
+utils/gp/v51/engine.py — GP v51 主引擎（薄编排器，约 300 行，vs v5 的 1152 行）
+=============================================================================
+[新增] 2026-08-10 基于 MCTS v2 的模块化模式重构 GP v5：
+  - DI 构造：所有组件注入，不 hardcode
+  - 策略模式：selection / crossover / mutation / evaluator / quick_filter
+  - 可选组件：island / motif / stagnation / constraints（不传 = 关闭）
+  - 单次 run() 编排：init → loop(generate,evaluate,track,migrate) → report
+"""
+
+from typing import List, Optional, Dict, Any
+import time
+import numpy as np
+
+from utils.gp.v5.config import Individual, TreeGenConfig
+
+from .config import EvolutionConfig
+from .selection import SelectionStrategy, selection_for_config
+from .evaluator import QuickFilter, RegexQuickFilter, Evaluator, DefaultGPFEvaluator
+from .operators import CrossoverOperator, MutationOperator, DefaultCrossoverOperator, MutationPipeline
+from .population import PopulationManager
+from .tracking import BestTracker, DirectionTracker
+from .motif import MotifLibrary
+from .island import IslandManager
+from .stagnation import StagnationDetector
+
+
+class GPEngineV51:
+    """GP v51 主引擎 — 薄编排器
+
+    所有算法组件通过 DI 注入，可选功能通过传参启用。引擎只负责循环编排。
+
+    使用示例:
+        engine = GPEngineV51(
+            evo_config=EvolutionConfig(population_size=500, generations=30),
+            tree_config=TreeGenConfig(...),
+            data=my_data,
+            evaluator=DefaultGPFEvaluator(parsimony_penalty=0.001),
+            quick_filter=RegexQuickFilter(),
+            selection=TournamentSelection(tournament_size=7),
+            crossover=DefaultCrossoverOperator(max_depth=6),
+            mutation=MutationPipeline(),
+        )
+        results = engine.run()
+        print(engine.best_tracker.top(5))
+    """
+
+    def __init__(self,
+                 evo_config: EvolutionConfig = None,
+                 tree_config: TreeGenConfig = None,
+                 data: Dict[str, Any] = None,
+                 # ── 可替换策略 ──
+                 evaluator: Evaluator = None,
+                 quick_filter: QuickFilter = None,
+                 selection: SelectionStrategy = None,
+                 crossover: CrossoverOperator = None,
+                 mutation: MutationOperator = None,
+                 # ── 可选组件 ──
+                 direction_tracker: DirectionTracker = None,
+                 motif_library: MotifLibrary = None,
+                 island_manager: IslandManager = None,
+                 stagnation_detector: StagnationDetector = None,
+                 constraint_manager = None,
+                 # ── 种子 ──
+                 seed_expressions: List[str] = None,
+                 random_seed: int = None):
+        """全部 DI，无隐式依赖。"""
+
+        self.evo_config = evo_config or EvolutionConfig()
+        self.tree_config = tree_config or TreeGenConfig()
+        self.data = data or {}
+        self.seed_expressions = seed_expressions or []
+        self.rng = np.random.default_rng(random_seed)
+
+        # ── 策略注入（带默认值）──
+        s_cfg = self.evo_config
+        self.evaluator = evaluator or DefaultGPFEvaluator(
+            parsimony_penalty=s_cfg.parsimony_penalty,
+            max_depth=s_cfg.max_depth)
+        self.quick_filter = quick_filter or RegexQuickFilter()
+        self.selection = selection or selection_for_config(s_cfg)
+        self.crossover = crossover or DefaultCrossoverOperator(max_depth=s_cfg.max_depth)
+        self.mutation = mutation or MutationPipeline(
+            subtree_weight=s_cfg.mutate_subtree_weight,
+            param_weight=s_cfg.mutate_param_weight,
+            logic_weight=s_cfg.mutate_logic_weight,
+            insert_cond_weight=s_cfg.mutate_insert_cond_weight)
+
+        # ── 可选组件 ──
+        self.direction_tracker = direction_tracker or DirectionTracker()
+        self.motif_library = motif_library or (
+            MotifLibrary(min_fitness=s_cfg.motif_min_fitness,
+                         max_depth_ratio=s_cfg.motif_max_depth_ratio,
+                         update_every=s_cfg.motif_update_every)
+            if s_cfg.motif_enabled else None)
+        self.island_manager = island_manager or (
+            IslandManager(num_islands=s_cfg.num_islands,
+                          migrate_every=s_cfg.migrate_every,
+                          migrate_count=s_cfg.migrate_count,
+                          rng=self.rng)
+            if s_cfg.num_islands > 1 else IslandManager(num_islands=1))
+        self.stagnation_detector = stagnation_detector or (
+            StagnationDetector(threshold=s_cfg.stagnation_threshold))
+        self.constraint_manager = constraint_manager  # None = 不启用约束
+
+        # ── 状态管理器 ──
+        self.best_tracker = BestTracker()
+        self.population = PopulationManager(
+            tree_config=self.tree_config, rng=self.rng,
+            evaluator=self.evaluator, quick_filter=self.quick_filter,
+            constraint_manager=self.constraint_manager,
+            max_depth=s_cfg.max_depth)
+
+        # ── 运行时状态 ──
+        self._gen: int = 0
+        self._pop: List[Individual] = []
+
+    # ════════════════════════════════════════════════════════════════════════
+    # 公开 API
+    # ════════════════════════════════════════════════════════════════════════
+
+    def run(self, verbose: bool = True) -> Dict[str, Any]:
+        """主进化循环。返回结果字典。"""
+        start_time = time.time()
+        s_cfg = self.evo_config
+
+        # 1. 初始化种群
+        if verbose:
+            print(f'[v51] 初始化种群 (size={s_cfg.population_size})...')
+
+        motif_seeds = self._get_motif_seeds()
+        self._pop = self.population.fill_population(
+            target_size=s_cfg.population_size,
+            seed_ratio=s_cfg.seed_ratio,
+            seed_expressions=self.seed_expressions,
+            motif_seeds=motif_seeds,
+            data=self.data)
+        self.best_tracker.update(self._pop)
+
+        # 岛屿分割
+        islands = self.island_manager.split(self._pop)
+
+        # 2. 代际循环
+        for gen in range(s_cfg.generations):
+            self._gen = gen
+            gen_start = time.time()
+
+            # 2a. 每岛独立进化
+            for i, island_pop in enumerate(islands):
+                # 停滞检测 → 动态调整概率
+                op_probs = self.stagnation_detector.update(
+                    self.best_tracker.best_fitness)
+
+                # 生成下一代（使用动态概率覆盖 config 中的静态概率）
+                dynamic_cfg = EvolutionConfig(
+                    population_size=len(island_pop),
+                    crossover_prob=op_probs['crossover_prob'],
+                    mutation_prob=op_probs['mutation_prob'],
+                    elite_ratio=s_cfg.elite_ratio,
+                    explore_ratio=s_cfg.explore_ratio,
+                    random_inject_ratio=s_cfg.random_inject_ratio,
+                )
+
+                new_island = self.population.next_generation(
+                    population=island_pop, data=self.data, config=dynamic_cfg,
+                    selection=self.selection, crossover=self.crossover,
+                    mutation=self.mutation,
+                    explore_ratio=s_cfg.explore_ratio,
+                    elite_ratio=s_cfg.elite_ratio,
+                    random_inject_ratio=s_cfg.random_inject_ratio,
+                    gen=gen)
+                islands[i] = new_island
+
+            # 2b. 岛屿迁移
+            islands = self.island_manager.migrate(gen, islands)
+
+            # 2c. 方向追踪
+            flat_pop = [ind for island in islands for ind in island]
+            self.direction_tracker.update_generation(gen, flat_pop)
+
+            # 2d. Motif 库更新
+            if self.motif_library:
+                self.motif_library.update(flat_pop, gen)
+
+            # 2e. 记录最优
+            self.best_tracker.update(flat_pop)
+
+            gen_et = time.time() - gen_start
+            if verbose and gen % 5 == 0:
+                best_f = self.best_tracker.best_fitness
+                stagnant = self.stagnation_detector._stagnant_gens
+                print(f'  Gen {gen:3d} | best={best_f:.4f} | '
+                      f'pop={len(flat_pop)} | stagnant={stagnant} | {gen_et:.1f}s')
+
+        # 3. 收尾
+        total_et = time.time() - start_time
+        report = self._build_report(total_et)
+
+        if verbose:
+            self._print_summary(report)
+
+        return report
+
+    def top(self, k: int = 5) -> List[Individual]:
+        return self.best_tracker.top(k)
+
+    def summary(self) -> str:
+        """生成引擎配置摘要（对标 v5 summary）"""
+        s = self.evo_config
+        return (
+            f"GPEngineV51(pop={s.population_size}, gen={s.generations}, "
+            f"depth={s.max_depth}, select={self.selection.name}, "
+            f"crossover={self.crossover.name}, mutation={self.mutation.name}, "
+            f"eval={self.evaluator.name}, quick_filter={self.quick_filter.name}, "
+            f"islands={s.num_islands}, motif={'on' if self.motif_library else 'off'}, "
+            f"stagnation={s.stagnation_threshold}gen)"
+        )
+
+    # ════════════════════════════════════════════════════════════════════════
+    # 内部方法
+    # ════════════════════════════════════════════════════════════════════════
+
+    def _get_motif_seeds(self) -> List[str]:
+        """获取 Motif 种子（v5 _get_motif_seeds 简化版）"""
+        if self.motif_library is None:
+            return []
+        return self.motif_library.get_seeds(
+            count=self.evo_config.motif_inject_count,
+            max_depth=self.evo_config.max_depth)
+
+    def _build_report(self, elapsed: float) -> Dict[str, Any]:
+        """构建运行报告"""
+        best = self.best_tracker.global_best
+        return {
+            'best_fitness': best.fitness if best else -999.0,
+            'best_expression': _expr_str(best.tree) if best else 'N/A',
+            'best_pool_size': len(self.best_tracker.best_pool),
+            'generations_run': self._gen + 1,
+            'elapsed_seconds': elapsed,
+            'direction_report': self.direction_tracker.direction_report(),
+            'stagnant_gens': self.stagnation_detector._stagnant_gens,
+            'engine_version': 'v51',
+        }
+
+    def _print_summary(self, report: Dict[str, Any]):
+        print(f"\n{'='*60}")
+        print(f"  GP v51 进化完成")
+        print(f"  Best Fitness: {report['best_fitness']:.4f}")
+        print(f"  Best Expression: {report['best_expression'][:80]}")
+        print(f"  Generations: {report['generations_run']}")
+        print(f"  Elapsed: {report['elapsed_seconds']:.0f}s")
+        print(f"  Pool Size: {report['best_pool_size']}")
+        print(f"{'='*60}")

@@ -1,0 +1,177 @@
+"""
+utils/gp/v51/tracking.py — 最优追踪器 + 方向追踪器 + 代际快照
+=============================================================================
+[新增] 2026-08-10 从 v5 engine 中提取追踪逻辑。
+BestTracker: 对标 MCTS v2 BestTracker，管理 global_best + best_pool。
+DirectionTracker: 语义签名分组 + 方向权重自适应（v5 _structural_skeleton / _expr_signature）。
+"""
+
+from typing import List, Dict, Optional, Tuple
+import copy as _copy
+from collections import defaultdict
+import numpy as np
+import ast as ast_module
+
+from utils.gp.v5.config import Individual
+
+
+class BestTracker:
+    """全局最优追踪器（对标 MCTS v2 BestTracker）。
+
+    单一职责：维护 global_best + best_pool（top-k 去重）。
+    """
+
+    def __init__(self, max_pool_size: int = 50):
+        self.global_best: Optional[Individual] = None
+        self.best_pool: List[Individual] = []
+        self.max_pool_size = max_pool_size
+        self._sig_seen: set = set()
+
+    def update(self, population: List[Individual]):
+        for ind in population:
+            if ind.fitness is None or ind.fitness < -900:
+                continue
+            self._add_to_pool(ind)
+
+    def _add_to_pool(self, ind: Individual):
+        sig = getattr(ind, '_sig', str(ind.expression_str)[:60])
+        if sig in self._sig_seen:
+            # 同签名选最优
+            for existing in self.best_pool:
+                if getattr(existing, '_sig', '') == sig:
+                    if ind.fitness > (existing.fitness or -999.0):
+                        existing.fitness = ind.fitness
+                        existing.expression_str = ind.expression_str
+                        existing.tree = ind.tree
+                    return
+            return  # duplicate sig, already in pool
+
+        self._sig_seen.add(sig)
+        self.best_pool.append(_copy.deepcopy(ind))
+        self.best_pool.sort(key=lambda x: x.fitness or -999.0, reverse=True)
+        self.best_pool = self.best_pool[:self.max_pool_size]
+
+        if self.global_best is None or ind.fitness > (self.global_best.fitness or -999.0):
+            self.global_best = _copy.deepcopy(ind)
+
+    def top(self, k: int = 5) -> List[Individual]:
+        return self.best_pool[:k]
+
+    @property
+    def best_fitness(self) -> float:
+        return self.global_best.fitness if self.global_best else -999.0
+
+
+class DirectionTracker:
+    """方向追踪器：语义签名、方向权重自适应、方向报告。
+
+    从 v5 engine 中 _structural_skeleton / _expr_signature / direction_report
+    / _update_direction_weights 提取。
+    """
+
+    # [简化] 2026-08-10 微骨架关键字（与 v5 一致）
+    _SKELETON_KEYWORDS = {
+        'momsr', 'aroon', 'er', 'rsq', 'bb_width', 'atr', 'natr',
+        'avg_true_range', 'true_range', 'kama', 'dema', 'tema',
+        'tsf', 'linearreg', 'adx', 'cci', 'willr', 'macd',
+        'ultosc', 'ht_dcperiod', 'minus_di', 'plus_di',
+        'stoch', 'rsi', 'correl', 'beta', 'alpha',
+    }
+
+    # 11 个方向标签
+    _DIRECTIONS = [
+        'momentum', 'reversal', 'volatility', 'trend',
+        'oscillator', 'statistical', 'volume', 'price',
+        'math_transform', 'cycle', 'other'
+    ]
+
+    # 方向权重（start: uniform）
+    _DIRECTION_WEIGHTS: List[float] = [1.0 / 11] * 11
+
+    def __init__(self, update_every: int = 3):
+        self.update_every = update_every
+        self._direction_log: Dict[int, Dict[str, float]] = {}
+        self._gen_best_per_dir: Dict[str, List[Tuple[int, float]]] = defaultdict(list)
+
+    def classify(self, individual: Individual) -> str:
+        """根据表达式 AST 分类到 11 个方向之一"""
+        expr = individual.expression_str.lower()
+        # 各类关键词
+        if any(k in expr for k in ['roc', 'mom', 'tsf', 'triple', 'trix']):
+            return 'momentum'
+        if any(k in expr for k in ['rev', 'neg(', '-', 'ts_argmin', 'ts_rank(']):
+            return 'reversal'
+        if any(k in expr for k in ['std', 'atr', 'vol', 'hl_', 'true_range']):
+            return 'volatility'
+        if any(k in expr for k in ['ts_mean', 'ts_sum', 'ts_intercept', 'ts_slope',
+                                      'linearreg', 'reg_', 'kama', 'dema']):
+            return 'trend'
+        if any(k in expr for k in ['rsi', 'stoch', 'willr', 'cci', 'ultosc',
+                                      'macd', 'adx', 'dx', 'pdi']):
+            return 'oscillator'
+        if any(k in expr for k in ['corr', 'cov', 'beta', 'alpha', 'rsq', 'ic',
+                                      'zscore', 'skew', 'kurt']):
+            return 'statistical'
+        if any(k in expr for k in ['volume', 'amount', 'amt', 'share', 'vwap',
+                                      'obv', 'mfi']):
+            return 'volume'
+        if any(k in expr for k in ['close', 'open', 'high', 'low', 'hlc3', 'median',
+                                      'typical', 'wcl']):
+            return 'price'
+        if any(k in expr for k in ['sin', 'cos', 'tan', 'log', 'exp', 'sqrt',
+                                      'abs', 'relu', 'sigmoid', 'gauss']):
+            return 'math_transform'
+        return 'other'
+
+    def update_generation(self, gen: int, population: List[Individual]):
+        """记录每代各方向的最优 fitness"""
+        if gen % self.update_every != 0:
+            return
+
+        dir_best: Dict[str, float] = {}
+        dir_best_ind: Dict[str, Individual] = {}
+
+        for ind in population:
+            if ind.fitness is None or ind.fitness < -900:
+                continue
+            d = self.classify(ind)
+            if ind.fitness > dir_best.get(d, -999.0):
+                dir_best[d] = ind.fitness
+                dir_best_ind[d] = ind
+
+        self._direction_log[gen] = dir_best
+
+        for d, fit in dir_best.items():
+            self._gen_best_per_dir[d].append((gen, fit))
+            if len(self._gen_best_per_dir[d]) > 100:  # 只保留最近 100 代
+                self._gen_best_per_dir[d] = self._gen_best_per_dir[d][-100:]
+
+    def direction_report(self) -> Dict[str, Dict]:
+        """生成方向报告（对标 v5 direction_report）"""
+        report = {}
+        for d in self._DIRECTIONS:
+            entries = self._gen_best_per_dir.get(d, [])
+            if entries:
+                fits = [e[1] for e in entries]
+                report[d] = {
+                    'best': max(fits),
+                    'mean': float(np.mean(fits)),
+                    'trend': 'improving' if len(fits) > 1 and fits[-1] > fits[0] else 'stable',
+                    'active_gens': len(entries),
+                }
+            else:
+                report[d] = {'best': -999.0, 'mean': -999.0, 'trend': 'inactive', 'active_gens': 0}
+        return report
+
+    @property
+    def weights(self) -> List[float]:
+        return self._DIRECTION_WEIGHTS
+
+    @property
+    def directions(self) -> List[str]:
+        return list(self._DIRECTIONS)
+
+
+GenerationSnapshot = type('GenerationSnapshot', (), {
+    '__init__': lambda self, fitnesses, best_fit, gen, pop: None
+})

@@ -1,0 +1,194 @@
+"""
+utils/gp/v51/operators.py — 遗传算子（交叉 / 变异），策略协议 + 默认实现
+=============================================================================
+[新增] 2026-08-10 从 v5 engine._crossover / _mutate 提取为可替换策略。
+[修复] 2026-08-10 修复接口不匹配：
+  - tree_gen 函数签名是 (cfg, tree, ...) 不是 (individual, config, rng, ...)
+  - _subtree_crossover 不存在，需要从 engine._crossover 提取实现
+交叉:
+  - DefaultCrossoverOperator: 子树交换（v5 _crossover 原逻辑）
+  - NoCrossover: 跳过交叉（测试用）
+变异:
+  - MutationPipeline: 组合多个变异算子（子树 / 参数 / 逻辑 / 条件插入）
+  - 每个子算子可独立启用/禁用/调权重
+
+注入方式：
+  engine = GPEngineV51(
+      crossover=DefaultCrossoverOperator(...),
+      mutation=MutationPipeline(...),
+  )
+"""
+
+from typing import Protocol, List, Optional, Tuple
+import copy
+import ast as ast_module
+import numpy as np
+
+from utils.gp.v5.config import Individual, TreeGenConfig
+from utils.ast.v2.dsl import ast_depth, ast_node_count
+from utils.ast.surgery import (_collect_replaceable, _replace_subtree,
+                                _simplify_ast, _expr_str)
+
+# ── 协议 ──
+
+class CrossoverOperator(Protocol):
+    """交叉算子协议"""
+
+    def crossover(self, parent1: Individual, parent2: Individual,
+                  config: TreeGenConfig, rng: np.random.Generator,
+                  gen: int) -> Tuple[Optional[Individual], Optional[Individual]]:
+        """返回 (child1, child2)。可能返回 (None, None) 表示跳过交叉。"""
+        ...
+
+    @property
+    def name(self) -> str:
+        ...
+
+
+class MutationOperator(Protocol):
+    """变异算子协议"""
+
+    def mutate(self, individual: Individual, config: TreeGenConfig,
+               rng: np.random.Generator, gen: int) -> Individual:
+        ...
+
+    @property
+    def name(self) -> str:
+        ...
+
+
+# ── 交叉实现 ──
+
+class DefaultCrossoverOperator:
+    """子树交换交叉（v5 engine._crossover 原逻辑提取）
+
+    [修复] 2026-08-10 原 v51 试图导入不存在的 _subtree_crossover，
+    现改为内联实现，直接使用 utils.ast.surgery 中的函数。
+    """
+
+    name: str = 'subtree_swap'
+
+    def __init__(self, max_depth: int = 6, max_tries: int = 5):
+        self.max_depth = max_depth
+        self.max_tries = max_tries
+
+    def crossover(self, parent1: Individual, parent2: Individual,
+                  config: TreeGenConfig, rng: np.random.Generator,
+                  gen: int) -> Tuple[Optional[Individual], Optional[Individual]]:
+        """子树交换：从 parent2 取子树插入 parent1 的随机位置。"""
+        child_tree = copy.deepcopy(parent1.tree)
+        donor_tree = parent2.tree
+
+        candidates2_all = _collect_replaceable(donor_tree)
+        if not candidates2_all:
+            return (
+                Individual(tree=child_tree, generation=max(parent1.generation, parent2.generation) + 1),
+                None
+            )
+
+        for _ in range(self.max_tries):
+            candidates1_all = _collect_replaceable(child_tree)
+            if not candidates1_all:
+                break
+            n1 = rng.choice(len(candidates1_all))
+            n2 = rng.choice(len(candidates2_all))
+            n1_node = candidates1_all[n1]
+            n2_node = candidates2_all[n2]
+            n1_is_bool = isinstance(n1_node, (ast_module.BoolOp, ast_module.Compare))
+            n2_is_bool = isinstance(n2_node, (ast_module.BoolOp, ast_module.Compare))
+            if n1_is_bool != n2_is_bool:
+                continue
+            backup = copy.deepcopy(child_tree)
+            replaced = _replace_subtree(child_tree, n1_node, copy.deepcopy(n2_node))
+            if not replaced:
+                child_tree = backup
+                continue
+            ast_module.fix_missing_locations(child_tree)
+            if ast_depth(child_tree) > self.max_depth:
+                child_tree = backup
+                continue
+            return (
+                Individual(tree=_simplify_ast(child_tree),
+                           generation=max(parent1.generation, parent2.generation) + 1),
+                Individual(tree=_simplify_ast(copy.deepcopy(donor_tree)),
+                           generation=max(parent1.generation, parent2.generation) + 1)
+            )
+
+        return (
+            Individual(tree=child_tree, generation=max(parent1.generation, parent2.generation) + 1),
+            None
+        )
+
+
+class NoCrossover:
+    """空交叉：总是返回 None（跳过交叉阶段）"""
+
+    name: str = 'none'
+
+    def crossover(self, parent1, parent2, config, rng, gen):
+        return None, None
+
+
+# ── 变异实现 ──
+
+class MutationPipeline:
+    """变异流水线：按权重选择一个子算子执行。
+
+    对标 v5 _mutate 中的算子权重分发，但拆成独立组件。
+
+    [修复] 2026-08-10 tree_gen 变异函数签名是 (cfg, tree, max_depth) 返回 ast.Expression，
+    非 (individual, config, rng)。此处做适配：提取 individual.tree → 变异 → 构造新 Individual。
+    """
+
+    name: str = 'pipeline'
+
+    def __init__(self,
+                 subtree_weight: float = 0.4,
+                 param_weight: float = 0.3,
+                 logic_weight: float = 0.15,
+                 insert_cond_weight: float = 0.15,
+                 subtree_kwargs: dict = None,
+                 param_kwargs: dict = None,
+                 logic_kwargs: dict = None,
+                 insert_cond_kwargs: dict = None):
+        self.weights = np.array([
+            subtree_weight, param_weight, logic_weight, insert_cond_weight
+        ])
+        self.weights /= self.weights.sum()
+
+        self.subtree_kwargs = subtree_kwargs or {}
+        self.param_kwargs = param_kwargs or {}
+        self.logic_kwargs = logic_kwargs or {}
+        self.insert_cond_kwargs = insert_cond_kwargs or {}
+
+    def mutate(self, individual: Individual, config: TreeGenConfig,
+               rng: np.random.Generator, gen: int) -> Individual:
+        from utils.gp.v5.tree_gen import (_mutate_subtree, _mutate_param,
+                                           _mutate_logic, _mutate_insert_condition)
+
+        op = rng.choice(4, p=self.weights)
+        try:
+            if op == 0:
+                new_tree = _mutate_subtree(config, individual.tree,
+                                           max_depth=self.subtree_kwargs.get('max_depth', 4))
+            elif op == 1:
+                new_tree = _mutate_param(config, individual.tree,
+                                         max_depth=self.param_kwargs.get('max_depth', 4))
+            elif op == 2:
+                new_tree = _mutate_logic(config, individual.tree,
+                                         max_depth=self.logic_kwargs.get('max_depth', 4))
+            else:
+                new_tree = _mutate_insert_condition(config, individual.tree,
+                                                    max_depth=self.insert_cond_kwargs.get('max_depth', 3))
+        except Exception:
+            return Individual(tree=individual.tree, fitness=-999.0,
+                              generation=individual.generation + 1)
+
+        new_tree = _simplify_ast(new_tree)
+        return Individual(
+            tree=new_tree,
+            expression_str=_expr_str(new_tree),
+            depth=ast_depth(new_tree),
+            node_count=ast_node_count(new_tree),
+            generation=individual.generation + 1,
+        )
