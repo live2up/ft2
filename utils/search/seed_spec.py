@@ -42,8 +42,11 @@ class SeedSpec:
             当前约定为 DSL 表达式字符串；未来 DAG 时代通过
             meta['representation']='dag' 声明编码格式（演进锚点）。
         score: 旧内核评分，仅元数据。跨 metric 禁止用于决策。
+            缺省 None = 无评分（区别于 0，0 是合法评分值）。
         metric: score 的语义标签，不透明字符串（如 'sharpe_top2_D'）。
+            缺省 '' = 未标注评分体系（score 语义未知，消费方不应据其做决策）。
         source: 来源内核（如 'gp/v6' | 'mcts/v2' | 'llm' | 'human'）。
+            缺省 '' = 来源内核未知。
         meta: 自由扩展字段，永不参与校验，消费方按需读取。
     """
     expression: object

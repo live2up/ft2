@@ -2,7 +2,8 @@
 engine.py — MCTS 搜索引擎 v2（主循环编排）
 =============================================================================
 
-命名规范（统一数据流）:
+命名规范（统一数据流，[契约3] 已符合 utils/search/evaluator.py 的
+  EvaluatorSpec/FitnessSpec 协议）:
   evaluator(tree) → evaluated → fitness.compute(evaluated) → score
 
 设计原则（v2 根治 v1 事故）:
@@ -16,6 +17,7 @@ engine.py — MCTS 搜索引擎 v2（主循环编排）
   逐 child 评估/回传/更新池/注册子树、similarity discount 在评估内、early stop 用 stats 序列。
 """
 
+import dataclasses
 import random
 import time
 from typing import List, Optional
@@ -28,6 +30,7 @@ from .dedup import SubtreeHasher, FrequentSubtreeMonitor
 from .cache import SimpleFitnessCache
 from utils.ast.surgery import _canonicalize_key
 from utils.ast.constraints import ConstraintManager
+from utils.search import SearchReport, SeedSpec
 from .selection import SelectionStrategy, BayesianUCB
 
 
@@ -56,8 +59,10 @@ class MCTSEngine:
 
                  # ── 引擎参数──
                  config: Optional[EngineConfig] = None,
-                 # ── 种子表达式──
-                 seed_expressions: Optional[List[str]] = None,
+                 # ── 种子（[契约1] List[SeedSpec]，不再兼容 str）──
+                 seeds: Optional[List[SeedSpec]] = None,
+                 # ── 评分体系标签（[契约2] 用于 SearchReport 输出）──
+                 metric: str = '',
                  ):
         # 必需
         self.evaluator = evaluator
@@ -92,8 +97,9 @@ class MCTSEngine:
         # 随机数
         self._rng = random.Random(self.config.seed)
 
-        # 种子
-        self.seed_expressions = seed_expressions or ['CLOSE']
+        # 种子（[契约1] 2026-08-13 直接用 SeedSpec，缺省 'CLOSE' 兜底）
+        self.metric = metric or ''
+        self.seeds: List[SeedSpec] = list(seeds) if seeds else [SeedSpec(expression='CLOSE')]
 
         # 统计（对齐 v1 stats 结构）
         self.stats = {
@@ -116,7 +122,7 @@ class MCTSEngine:
         self.start_time = time.time()
 
         # 1. 初始化树（每种子一棵树）
-        self.trees = [MCTSTree(expr) for expr in self.seed_expressions]
+        self.trees = [MCTSTree(str(s.expression)) for s in self.seeds]
         self._evaluate_seeds()
 
         # 2. 主迭代（v1 对齐）
@@ -368,3 +374,30 @@ class MCTSEngine:
             'total_nodes': sum(t.node_count() for t in self.trees),
             'cache_size': len(self._cache),
         }
+
+    def to_search_report(self, metric: str = '') -> SearchReport:
+        """产出契约2 SearchReport（统一输出，供 GP/LLM 接力）
+
+        [新增] 2026-08-13 遵守契约2：best_pool 转 SeedSpec 列表，可直接
+        to_seed_spec_file() 落盘。metric 缺省用构造时的 self.metric。
+        """
+        metric = metric or self.metric
+        best_pool = [
+            SeedSpec(expression=node.expression,
+                     score=node.fitness,
+                     metric=metric,
+                     source='mcts/v2',
+                     meta={'depth': node.depth,
+                           'visits': node.visit_count,
+                           'is_seed': node.is_seed})
+            for node in self.best_tracker.top()
+        ]
+        elapsed = self.end_time - self.start_time if self.end_time > 0 else 0
+        return SearchReport(
+            best_pool=best_pool,
+            evaluations=sum(t.total_evaluations for t in self.trees),
+            elapsed_sec=elapsed,
+            config=dataclasses.asdict(self.config),
+            engine='mcts/v2',
+            metric=metric,
+        )
