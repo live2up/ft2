@@ -9,7 +9,7 @@ from typing import List, Optional
 import copy as _copy
 import numpy as np
 
-from utils.gp.v5.config import Individual
+from .config import Individual
 
 
 class IslandManager:

@@ -8,7 +8,7 @@ from typing import List, Optional, Callable, Any
 import copy
 import numpy as np
 
-from utils.gp.v5.config import Individual, TreeGenConfig
+from .config import Individual, TreeGenConfig
 
 
 class PopulationManager:
@@ -28,25 +28,38 @@ class PopulationManager:
         self.max_depth = max_depth
 
     def fill_population(self, target_size: int, seed_ratio: float = 0.1,
-                        seed_expressions: List[str] = None,
+                        seeds: List = None,
                         motif_seeds: List[str] = None,
                         data: dict = None) -> List[Individual]:
         """初始化种群（对标 v5 _fill_one_population）。
 
+        [适配] 2026-08-13 契约1：seeds 参数改为 List[SeedSpec]（不再用 str）。
         种子比例 seed_ratio 来自 config，其余随机生成 + 快速过滤。
         """
-        from utils.gp.v5.tree_gen import _random_tree_explore
+        from .tree_gen import _random_tree_explore
+        from utils.search import SeedSpec
 
         population = []
         seed_count = max(1, int(target_size * seed_ratio))
-        seeds = (seed_expressions or []) + (motif_seeds or [])
 
-        # 第一步：种子个体
-        for i, expr in enumerate(seeds[:seed_count]):
+        # 第一步：种子个体（契约1 SeedSpec + motif str，共用 seed_count 配额）
+        #   SeedSpec → Individual，source 溯源保留在 individual 元数据
+        seed_specs = list(seeds) if seeds else []
+        motif_exprs = list(motif_seeds) if motif_seeds else []
+        for spec in seed_specs[:seed_count]:
+            ind = Individual.from_expr(str(spec.expression))
+            if self.quick_filter and not self.quick_filter.accept(ind):
+                continue
+            ind.fitness = self._evaluate(data, ind)
+            ind._seed_source = getattr(spec, 'source', '')  # [契约1] 保留溯源
+            population.append(ind)
+        # motif 种子补足配额（str，来源 motif 库，source 标 'motif'）
+        for expr in motif_exprs[:max(0, seed_count - len(seed_specs))]:
             ind = Individual.from_expr(expr)
             if self.quick_filter and not self.quick_filter.accept(ind):
                 continue
             ind.fitness = self._evaluate(data, ind)
+            ind._seed_source = 'motif'
             population.append(ind)
 
         # 第二步：随机填充剩余
@@ -72,7 +85,7 @@ class PopulationManager:
 
         Pipeline: elite → crossover → mutation → random inject → evaluate。
         """
-        from utils.gp.v5.tree_gen import _random_tree_explore
+        from .tree_gen import _random_tree_explore
 
         pop_size = config.population_size
         sorted_pop = sorted(population, key=lambda x: x.fitness or -999.0, reverse=True)

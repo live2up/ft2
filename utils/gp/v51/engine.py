@@ -8,11 +8,14 @@ utils/gp/v51/engine.py — GP v51 主引擎（薄编排器，约 300 行，vs v5
   - 单次 run() 编排：init → loop(generate,evaluate,track,migrate) → report
 """
 
-from typing import List, Optional, Dict, Any
+from typing import List, Dict, Any
+import dataclasses
 import time
 import numpy as np
 
-from utils.gp.v5.config import Individual, TreeGenConfig
+from .config import Individual, TreeGenConfig
+from utils.ast.surgery import _expr_str
+from utils.search import SearchReport, SeedSpec
 
 from .config import EvolutionConfig
 from .selection import SelectionStrategy, selection_for_config
@@ -61,15 +64,18 @@ class GPEngineV51:
                  island_manager: IslandManager = None,
                  stagnation_detector: StagnationDetector = None,
                  constraint_manager = None,
-                 # ── 种子 ──
-                 seed_expressions: List[str] = None,
+                 # ── 种子（[契约1] List[SeedSpec]，不再用 str）──
+                 seeds: List[SeedSpec] = None,
+                 # ── 评分体系标签（[契约2] 用于 SearchReport）──
+                 metric: str = '',
                  random_seed: int = None):
         """全部 DI，无隐式依赖。"""
 
         self.evo_config = evo_config or EvolutionConfig()
         self.tree_config = tree_config or TreeGenConfig()
         self.data = data or {}
-        self.seed_expressions = seed_expressions or []
+        self.seeds = list(seeds) if seeds else []
+        self.metric = metric
         self.rng = np.random.default_rng(random_seed)
 
         # ── 策略注入（带默认值）──
@@ -132,7 +138,7 @@ class GPEngineV51:
         self._pop = self.population.fill_population(
             target_size=s_cfg.population_size,
             seed_ratio=s_cfg.seed_ratio,
-            seed_expressions=self.seed_expressions,
+            seeds=self.seeds,
             motif_seeds=motif_seeds,
             data=self.data)
         self.best_tracker.update(self._pop)
@@ -203,6 +209,34 @@ class GPEngineV51:
 
     def top(self, k: int = 5) -> List[Individual]:
         return self.best_tracker.top(k)
+
+    def to_search_report(self, metric: str = '') -> SearchReport:
+        """产出契约2 SearchReport（统一输出，供 GP→MCTS/LLM 接力）
+
+        [新增] 2026-08-13 遵守契约2：best_pool 转 SeedSpec 列表，可直接
+        to_seed_spec_file() 落盘。metric 缺省用构造时的 self.metric。
+        评估分数直接取 individual.fitness（v51 评估器是单段式，不做拆分）。
+        """
+        metric = metric or self.metric
+        best_pool = [
+            SeedSpec(expression=_expr_str(ind.tree) or getattr(ind, 'expression_str', ''),
+                     score=ind.fitness if ind.fitness is not None else None,
+                     metric=metric,
+                     source='gp/v51',
+                     meta={'depth': ind.depth,
+                           'sig': getattr(ind, '_sig', ''),
+                           'generation': ind.generation,
+                           'is_seed': ind.is_seed})
+            for ind in self.best_tracker.top(self.evo_config.population_size)
+        ]
+        return SearchReport(
+            best_pool=best_pool,
+            evaluations=self._gen + 1,
+            elapsed_sec=0.0,  # [补] 未记录开始时间，由调用方填或后续补充
+            config=dataclasses.asdict(self.evo_config),  # [适配] 2026-08-13 全量快照，对齐 mcts/v2
+            engine='gp/v51',
+            metric=metric,
+        )
 
     def summary(self) -> str:
         """生成引擎配置摘要（对标 v5 summary）"""

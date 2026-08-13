@@ -1,22 +1,174 @@
 """
-utils/gp/v51/config.py — 进化配置 + Individual 数据结构
+utils/gp/v51/config.py — 进化配置 + Individual + 树生成配置
 =============================================================================
 [新增] 2026-08-10 从 v5 engine.py 的散落参数 + dict config 提取为 dataclass。
-设计原则（对齐 MCTS v2）:
-  - EvolutionConfig: 进化算法控制参数（"搜索怎么跑"）
-  - TreeGenConfig: AST 生成参数（"树怎么长"）—— 复用 v5 不变
-  - Individual: 数据结构（从 v5/config.py 搬运，不变）
+[独立] 2026-08-13 内嵌 Individual/TreeGenConfig/权重管理，不再依赖 v5。
+
+设计原则（对齐 MCTS v2 的"复制独立文件"）:
+  - EvolutionConfig: 进化算法控制参数（"搜索怎么跑"）—— v51 专属
+  - TreeGenConfig: AST 生成参数（"树怎么长"）—— 从 v5/config.py 内嵌
+  - Individual: 数据结构 —— 从 v5/config.py 内嵌
 """
 
 from dataclasses import dataclass, field
-from typing import Optional, List
-import ast as ast_module
+from typing import Optional, List, Dict
+import ast
+import random
+import logging
 
-from utils.gp.v5.config import TreeGenConfig, Individual  # 复用 v5 不变
+from utils.ast.v2.dsl import parse_expression, ast_depth, ast_node_count
 
-# ── 重导出 v5 的 Individual 和 TreeGenConfig ──
+logger = logging.getLogger(__name__)
+
 __all__ = ['EvolutionConfig', 'Individual', 'TreeGenConfig']
 
+# ============================================================
+# GP 默认变量/常数池（从 v5/config.py 内嵌）
+# ============================================================
+
+GP_VARIABLES = ['CLOSE', 'OPEN', 'HIGH', 'LOW', 'VOLUME', 'AMOUNT']
+GP_CONSTANTS = [0.0, 0.5, 1.0, -1.0, 2.0, 0.01, 0.02, 0.05, 1.5, 3.0]
+
+# ============================================================
+# TreeGenConfig — 树生成概率配置（从 v5/config.py 内嵌）
+# ============================================================
+
+@dataclass
+class TreeGenConfig:
+    """树生成概率配置
+
+    控制 GP 随机生树时变量/函数的选择偏置，引导搜索往特定方向聚焦。
+    默认 None = 等概率 (完全兼容现有行为)。
+    """
+    mode: Optional[str] = None
+    group_weights: Optional[Dict[str, float]] = None
+    ts_weights: Optional[Dict[str, float]] = None
+    math_weights: Optional[Dict[str, float]] = None
+    var_weights: Optional[Dict[str, float]] = None
+    var_allowlist: Optional[set] = None
+    func_allowlist: Optional[set] = None
+    adaptive: bool = False
+    adaptive_lr: float = 0.3
+    adaptive_every: int = 3
+    rng: random.Random = field(default_factory=random.Random)
+
+
+DEFAULT_TREE_GEN_CONFIG = TreeGenConfig(
+    group_weights={'ts_function': 30, 'math_function': 15,
+                   'comparison': 15, 'logic': 13, 'binary_op': 13,
+                   'unary_op': 9, 'ternary': 5},
+    ts_weights={},
+    math_weights={},
+)
+
+_FILL_GROUP_KEYS = list(DEFAULT_TREE_GEN_CONFIG.group_weights.keys())
+
+
+def _filter_funcs_by_var_scope(ts_weights: dict, math_weights: dict,
+                                var_allowlist: set) -> tuple:
+    """自动排除 data_vars 超限的函数（从 v5/config.py 内嵌）。"""
+    if not var_allowlist:
+        return ts_weights, math_weights
+
+    from utils.ast.v2.registry import FUNC_REGISTRY
+
+    def _in_scope(func_name: str) -> bool:
+        spec = FUNC_REGISTRY.get(func_name)
+        if spec and spec.data_vars:
+            return all(v in var_allowlist for v in spec.data_vars)
+        return True
+
+    filtered_ts = {}
+    excluded_ts = []
+    for f, w in (ts_weights or {}).items():
+        if w > 0 and not _in_scope(f):
+            excluded_ts.append(f)
+        else:
+            filtered_ts[f] = w
+
+    filtered_math = {}
+    excluded_math = []
+    for f, w in (math_weights or {}).items():
+        if w > 0 and not _in_scope(f):
+            excluded_math.append(f)
+        else:
+            filtered_math[f] = w
+
+    if excluded_ts or excluded_math:
+        logger.info(
+            f"[GP] var_allowlist={var_allowlist} → "
+            f"自动排除函数: {sorted(excluded_ts + excluded_math)}"
+        )
+
+    return filtered_ts, filtered_math
+
+
+def _get_funcs_by_group(group_name: str) -> list:
+    """从 FUNC_CATEGORIES 获取指定 group_weights 大类下的函数名列表。"""
+    from utils.ast.v2.registry import FUNC_CATEGORIES
+    return sorted(set(FUNC_CATEGORIES.get(group_name, [])))
+
+
+def get_full_default_weights() -> dict:
+    """获取包含自定义注册函数的完整默认权重配置（从 v5/config.py 内嵌）。"""
+    ts_w = dict(DEFAULT_TREE_GEN_CONFIG.ts_weights)
+    math_w = dict(DEFAULT_TREE_GEN_CONFIG.math_weights)
+    var_w = dict(DEFAULT_TREE_GEN_CONFIG.var_weights) if DEFAULT_TREE_GEN_CONFIG.var_weights else {}
+
+    for name in _get_funcs_by_group('ts_function'):
+        ts_w.setdefault(name, 1.0)
+    for name in _get_funcs_by_group('cs_function'):
+        ts_w.setdefault(name, 1.0)
+    for name in _get_funcs_by_group('ta_function'):
+        ts_w.setdefault(name, 1.0)
+    for name in _get_funcs_by_group('feature_function'):
+        ts_w.setdefault(name, 1.0)
+    for name in _get_funcs_by_group('signal_function'):
+        ts_w.setdefault(name, 1.0)
+    for name in _get_funcs_by_group('math_function'):
+        math_w.setdefault(name, 1.0)
+    for name in GP_VARIABLES:
+        var_w.setdefault(name, 1.0)
+
+    return {
+        'group_weights': DEFAULT_TREE_GEN_CONFIG.group_weights,
+        'ts_weights': ts_w,
+        'math_weights': math_w,
+        'var_weights': var_w,
+    }
+
+
+# ============================================================
+# Individual（从 v5/config.py 内嵌）
+# ============================================================
+
+@dataclass
+class Individual:
+    """GP 个体"""
+    tree: ast.Expression
+    fitness: float = -999.0
+    expression_str: str = ''
+    depth: int = 0
+    node_count: int = 0
+    generation: int = 0
+    is_seed: bool = False
+    age: int = 1
+    signature: str = ''
+
+    @staticmethod
+    def from_expr(expr_str: str, generation: int = 0, is_seed: bool = False) -> 'Individual':
+        """从表达式字符串创建个体"""
+        tree = parse_expression(expr_str)
+        return Individual(
+            tree=tree, expression_str=expr_str,
+            depth=ast_depth(tree), node_count=ast_node_count(tree),
+            generation=generation, is_seed=is_seed,
+        )
+
+
+# ============================================================
+# EvolutionConfig（v51 专属）
+# ============================================================
 
 @dataclass
 class EvolutionConfig:
@@ -81,5 +233,4 @@ class EvolutionConfig:
     mutate_insert_cond_weight: float = 0.15
 
 
-# [兼容] 2026-08-10 从 v5 的 DEFAULT_GP_CONFIG dict 转换
 DEFAULT_EVO_CONFIG = EvolutionConfig()

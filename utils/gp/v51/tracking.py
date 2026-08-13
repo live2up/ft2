@@ -12,7 +12,7 @@ from collections import defaultdict
 import numpy as np
 import ast as ast_module
 
-from utils.gp.v5.config import Individual
+from .config import Individual
 
 
 class BestTracker:

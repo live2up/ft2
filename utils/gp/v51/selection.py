@@ -7,7 +7,7 @@ utils/gp/v51/selection.py — 亲本选择策略
 from typing import Protocol, List, Optional, Tuple
 import numpy as np
 
-from utils.gp.v5.config import Individual
+from .config import Individual
 
 
 class SelectionStrategy(Protocol):

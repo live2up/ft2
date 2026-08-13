@@ -24,7 +24,7 @@ import copy
 import ast as ast_module
 import numpy as np
 
-from utils.gp.v5.config import Individual, TreeGenConfig
+from .config import Individual, TreeGenConfig
 from utils.ast.v2.dsl import ast_depth, ast_node_count
 from utils.ast.surgery import (_collect_replaceable, _replace_subtree,
                                 _simplify_ast, _expr_str)
@@ -163,8 +163,8 @@ class MutationPipeline:
 
     def mutate(self, individual: Individual, config: TreeGenConfig,
                rng: np.random.Generator, gen: int) -> Individual:
-        from utils.gp.v5.tree_gen import (_mutate_subtree, _mutate_param,
-                                           _mutate_logic, _mutate_insert_condition)
+        from .tree_gen import (_mutate_subtree, _mutate_param,
+                                _mutate_logic, _mutate_insert_condition)
 
         op = rng.choice(4, p=self.weights)
         try:

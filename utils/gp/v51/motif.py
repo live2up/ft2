@@ -10,7 +10,7 @@ import hashlib
 import ast as ast_module
 import numpy as np
 
-from utils.gp.v5.config import Individual
+from .config import Individual
 
 
 class MotifLibrary:

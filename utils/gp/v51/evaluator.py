@@ -10,7 +10,7 @@ import numpy as np
 import re
 from collections import Counter
 
-from utils.gp.v5.config import Individual
+from .config import Individual
 
 
 class QuickFilter(Protocol):
