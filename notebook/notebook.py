@@ -62,6 +62,15 @@ class Notebook:
         # 可折叠 Section
         with nb.section("详细数据", collapsed=True):
             nb.table(data)
+
+        # 自动聚合（v2.3.0）：不写 with 时顶层裸 cell 自动聚合成卡片式隐式 Section，
+        # 不再视觉浮空；divider() 可自动分段
+        nb2 = Notebook("极简报告")
+        nb2.markdown("## 结论")
+        nb2.metrics({'总收益率': '45.2%'})
+        nb2.divider()
+        nb2.markdown("## 明细")
+        nb2.export_html()
     """
     
     def __init__(self, title: str = "Notebook Report"):
@@ -73,14 +82,52 @@ class Notebook:
         self._section_stack: List[SectionContext] = []
         self._chartg_buffer = []
         self.base_dir = None
+        # [新增] 2026-08-13 顶层裸 cell 自动聚合：AI 智能体经常不写 with nb.section()，
+        # 导致 markdown/text 等直接平铺到顶层、无容器视觉浮空。
+        # 这里让连续裸 cell 自动归入一个隐式 Section（有卡片边框/内边距），
+        # 并在 divider / 显式 section / 带 title cell / 导出时自动切分。
+        self._auto_buffer: Optional[List[CellLike]] = None   # 自动聚合缓冲（None=当前无活跃缓冲）
+        self.auto_section: bool = True                        # 总开关，False 时回退旧平铺行为
+        self.auto_section_title: Optional[str] = None         # 隐式 Section 标题（None=无标题栏纯卡片）
     
     def _push_section(self, section):
         """进入 Section"""
+        self._flush_auto_section()  # [新增] 2026-08-13 进入显式 section 前先把裸 cell 缓冲落定为卡片
         self._section_stack.append(section)
     
     def _pop_section(self):
         """退出 Section"""
         return self._section_stack.pop()
+    
+    # [新增] 2026-08-13 顶层裸 cell 自动聚合：让 AI 不写 with 时输出也有卡片容器
+    def _flush_auto_section(self):
+        """将自动聚合缓冲打包为一个隐式 Section 挂到顶层（幂等，无缓冲时直接返回）"""
+        if not self._auto_buffer:
+            self._auto_buffer = None
+            return
+        section = CellBuilder.section(self.auto_section_title, self._auto_buffer, level=1)
+        self.children.append(section)
+        self._auto_buffer = None
+    
+    def _append_auto_section(self, cell: CellLike):
+        """顶层裸 cell 加入自动聚合缓冲。
+
+        divider 作为自动分段点：先落定当前缓冲，之后的裸 cell 开启新的隐式 Section。
+        缓冲为空时的顶层 divider 直接忽略（不产生空卡片）。
+        """
+        if isinstance(cell, Section) or (isinstance(cell, Cell) and cell.type == CellType.HTML):
+            # [新增] 2026-08-13 防御：Section/HTML 不经缓冲，直接落定后挂顶层
+            self._flush_auto_section()
+            self.children.append(cell)
+            return
+        if cell.type == CellType.DIVIDER:
+            if self._auto_buffer is not None:
+                self._auto_buffer.append(cell)
+                self._flush_auto_section()
+            return
+        if self._auto_buffer is None:
+            self._auto_buffer = []
+        self._auto_buffer.append(cell)
     
     def _flush_chartg(self):
         """合并 chartg buffer"""
@@ -101,6 +148,9 @@ class Notebook:
         self._cell_counter += 1
         if self._section_stack:
             self._section_stack[-1].children.append(cell)
+        elif self.auto_section:
+            # [新增] 2026-08-13 Grid 合并结果也走自动聚合，避免顶层 chartg 平铺
+            self._append_auto_section(cell)
         else:
             self.children.append(cell)
     
@@ -154,6 +204,8 @@ class Notebook:
         1. 如果在 with 内 -> 添加到当前 Section，设置 Cell.title 作为小标题
         2. 如果不在 with 内但有 title -> 自动创建 Section（Cell 无 title）
         3. 如果不在 with 内且无 title -> 普通 Cell 添加到顶层
+        4. (v2.3.0) Section / HTML 类型直接挂顶层，不参与自动聚合
+        5. (v2.3.0) 其余无 title 裸 cell -> 自动聚合进隐式 Section 卡片
         """
         self._flush_chartg()
         self._cell_counter += 1
@@ -163,8 +215,21 @@ class Notebook:
                 cell.title = title
             self._section_stack[-1].children.append(cell)
         elif title:
+            self._flush_auto_section()  # [新增] 2026-08-13 带 title 的裸 cell 自成 section 前先落定缓冲
             section = CellBuilder.section(title, [cell], level=1)
             self.children.append(section)
+        elif isinstance(cell, Section) or (isinstance(cell, Cell) and cell.type == CellType.HTML):
+            # [新增] 2026-08-13 顶层（不在 with 内、无 title 时）两类 cell 保持裸、不进自动聚合：
+            #   - Section: 显式 with nb.section() 退出产生的 Section 直接挂顶层，
+            #     否则会变成"section 套 section"
+            #   - HTML: 双重形态——with 内由第一个分支正常嵌入 section；
+            #     顶层则直接挂顶层（调用方自行组织样式），若被收进隐式卡片会
+            #     受内边距/边框约束，破坏全宽表格、flex 布局等自定义效果
+            self._flush_auto_section()
+            self.children.append(cell)
+        elif self.auto_section:
+            # [新增] 2026-08-13 无 title 裸 cell 自动聚合进隐式 Section（替代直接平铺）
+            self._append_auto_section(cell)
         else:
             self.children.append(cell)
 
@@ -391,6 +456,7 @@ class Notebook:
     
     def to_dict(self) -> dict:
         """转换为字典"""
+        self._flush_auto_section()  # [新增] 2026-08-13 输出前落定未 flush 的自动聚合缓冲
         return {
             'title': self.nb_title,
             'createdAt': self.created_at.strftime('%Y-%m-%d %H:%M:%S'),
@@ -434,6 +500,7 @@ class Notebook:
         :return: 输出文件路径
         """
         self._flush_chartg()
+        self._flush_auto_section()  # [新增] 2026-08-13 导出前落定未 flush 的自动聚合缓冲
         if name is None:
             name = self.nb_title.replace('/', '_').replace('\\', '_')
         
