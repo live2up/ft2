@@ -56,6 +56,9 @@ from notebook import Notebook
 ```python
 nb = Notebook(title: str = "Notebook Report")
 # title: 报告标题，同时作为默认输出文件名
+
+# 自动聚合开关（v2.3.0，通常无需改动）
+nb.auto_section = True            # False = 关闭自动聚合，回退旧平铺
 ```
 
 ### 输出
@@ -79,7 +82,7 @@ nb.to_dict()                                    # 导出字典
 
 | 方法 | 类型 | 说明 | 必填参数 |
 |------|------|------|----------|
-| `nb.section(title, collapsed=None)` | 布局 | **章节容器**（推荐，所有内容放其内） | `title: str` |
+| `nb.section(title, collapsed=None)` | 布局 | **章节容器**（推荐，所有内容放其内；不写时裸 cell 自动聚合兜底，见下节） | `title: str` |
 | `nb.markdown(text)` | 文本 | **Markdown（推荐）**，支持 `##` 标题、加粗、列表等 | `text: str` |
 | `nb.table(data, columns=None, title=None, **options)` | 数据 | 表格 | `data: List[Dict] / DataFrame` |
 | `nb.chart(chart_type, data, title=None, height='400px', **kwargs)` | 图表 | 图表 | 见下方图表规范 |
@@ -94,7 +97,52 @@ nb.to_dict()                                    # 导出字典
 
 **所有方法返回 `self`，支持链式调用。**
 
-**自动聚合（v2.3.0 新增，AI 兜底）：** 即使不写 `with nb.section()`，顶层裸 cell（markdown/text/table/metrics/chart/chartg 等无 `title` 的 cell）也会自动聚合成卡片式隐式 Section，不再视觉浮空。自动切分时机：`divider()` / 带 `title` 的 cell / 显式 `with` section / `export_html()`。可用 `nb.auto_section = False` 关闭，`nb.auto_section_title = 'xx'` 给隐式卡片加标题。**`nb.html()` 双重形态**：在 `with nb.section()` 内 → 正常嵌入 section（受 section 风格约束）；在 section 外 → 顶层裸、不参与自动聚合，自定义布局（全宽表格、flex 等）不受卡片内边距/边框约束。
+---
+
+## 自动聚合（v2.3.0，AI 兜底机制）
+
+### 动机
+
+AI 智能体经常不写 `with nb.section()`，导致 markdown/text 等 cell 直接平铺到顶层，在页面上"浮空"、无容器视觉难看。v2.3.0 起后端自动兜底：**不写 `with` 时，顶层裸 cell 自动聚合为卡片式隐式 Section**（白底卡片 + 内边距，无标题栏、不进 TOC），不再浮空。
+
+### 进/不进隐式卡片的完整规则
+
+| 场景 | 行为 |
+|------|------|
+| `with nb.section()` 内 | 正常嵌入该 section（原逻辑不变） |
+| 顶层 + 带 `title`（如 `nb.table(data, title='xx')`） | 自成单元素 section（原逻辑不变） |
+| 顶层 + 无 title 的裸 cell（markdown/text/title/code/table/metrics/chart/pyecharts/chartg 合并产物） | **自动聚合进隐式卡片** |
+| `nb.divider()` | 自动分段点：结束当前隐式卡片，后续裸 cell 开启新卡片 |
+| `nb.html()` | **双重形态**：`with` 内 → 正常嵌入 section；section 外 → 顶层裸、不参与聚合 |
+| 显式 `with nb.section()` 产物 | 直接挂顶层，绝不被收进隐式卡片 |
+
+### 自动切分时机
+
+连续裸 cell 聚合成一张卡片，以下时机自动落定当前卡片、开启新卡片：
+
+1. `nb.divider()`
+2. 带 `title` 的裸 cell（自成 section）
+3. 显式 `with nb.section()`（含进入时）
+4. `export_html()` / `to_dict()` / `to_json()`（落定尾部缓冲）
+
+### 配置开关
+
+| 属性 | 默认 | 说明 |
+|------|------|------|
+| `nb.auto_section` | `True` | 总开关。`False` 回退 v2.2 旧平铺行为 |
+
+> 隐式 section **固定无标题**（title=None）：前端渲染为纯卡片、不进 TOC 导航。
+
+### 最小示例
+
+```python
+nb = Notebook("极简报告")
+nb.markdown("## 结论")       # 隐式卡片A
+nb.metrics({'总收益': '15%'}) # 还在卡片A
+nb.divider()                  # 分段
+nb.markdown("## 明细")       # 隐式卡片B
+nb.export_html()              # 落定尾部缓冲
+```
 
 ---
 
@@ -474,6 +522,19 @@ Notebook 最终输出到 HTML `<head>` 中的 JSON-LD 数据：
 
 **模板渲染：** 数据以 `<script id="notebook-data" type="application/ld+json">` 注入 `<head>`，AI 优先读取，Vue3 从同一数据源初始化。
 
+**自动聚合的隐式 section（v2.3.0）：** 与显式 section 相同 JSON 形态，但**无 `title` 字段**（前端因此不渲染标题栏、不进 TOC）：
+
+```python
+{
+    "type": "section",
+    "children": [
+        {"type": "markdown", "content": "## 结论"},
+        {"type": "metrics", "content": [{"name": "收益", "value": "15%"}], "options": {"columns": 4}}
+    ]
+    # 无 "title" → 前端渲染为纯卡片（隐式），不进 TOC 导航
+}
+```
+
 ---
 
 ## 常见模式
@@ -548,6 +609,7 @@ nb.chartg('line', nav_data, height=300)   # 净值：chart 绘图区 300px
 nb.chartg('bar',  pos_data, height=150)   # 仓位：chart 绘图区 150px
 nb.chartg('line', sig_data, height=100)   # 信号：chart 绘图区 100px
 nb.divider()  # 触发合并，总高 = 300+150+100 + 30×2 + 28×3 = 694px
+              # v2.3.0: divider 同时作为隐式卡片分段点
 
 nb.export_html()
 ```
@@ -618,12 +680,12 @@ with nb.section("交易明细", collapsed=True):  # 默认折叠
 
 | 原则 | 说明 |
 |------|------|
-| **顶层放概览** | 报告标题后直接 `nb.metrics()` 放核心 KPI，让读者一眼掌握全局 |
+| **顶层放概览** | 报告标题后 `nb.metrics()` 放核心 KPI（推荐包在 `with nb.section("核心指标")` 内；不写也会自动聚合兜底），让读者一眼掌握全局 |
 | **一级 section 按主题划分** | 核心指标 / 收益分析 / 风险分析 / 交易分析，每个 `<h2>` 大标题 |
 | **二级 section 用于细分** | 风险分析下可嵌套 VaR / 最大回撤 / 波动率 等子主题 |
 | **深度 ≤ 2** | 最多嵌套到二级 section，更深会影响可读性 |
 | **section 内 cell 加 title** | 在 section 内部，图表/表格的 `title` 作为 `<h3>` 小标题展示 |
-| **text/markdown 必须在 section 内** | `nb.text()` 和 `nb.markdown()` 都必须在 `with nb.section()` 内部使用 |
+| **text/markdown 推荐在 section 内** | `nb.text()` 和 `nb.markdown()` 推荐放 `with nb.section()` 内获得小节标题；不写也会被自动聚合兜底（v2.3.0） |
 | **长列表 section 折叠** | 交易明细、原始数据等用 `collapsed=True`，保持报告简洁 |
 | **4-6 个一级 section** | 太少内容拥挤，太多层级琐碎，4-6 个主题是最佳平衡 |
 
@@ -631,7 +693,7 @@ with nb.section("交易明细", collapsed=True):  # 默认折叠
 
 ```
 策略回测报告
-├── 核心指标 (metrics, 无 section)         ← 顶层 KPI 卡片
+├── 核心指标 (一级 section)               ← 顶层 KPI 卡片
 ├── 收益分析 (一级 section)
 │   ├── 净值曲线 (chart, title='净值曲线')
 │   └── 月度收益 (chart, title='月度收益')
@@ -649,12 +711,11 @@ with nb.section("交易明细", collapsed=True):  # 默认折叠
 
 **核心原则：优先用 `with nb.section()` 包裹内容；不写也会被自动兜底（v2.3.0）。**
 
-Notebook 的 HTML 报告视觉层次依赖 section 构建——section 提供标题栏、卡片边框、折叠交互、导航锚点。**v2.3.0 起，即使 AI 不写 `with nb.section()`，顶层裸 cell 也会自动聚合成卡片式隐式 Section**（白底卡片 + 内边距，无标题栏、不进 TOC 导航），不会再"浮空"在空白背景上。自动切分时机：`divider()`、带 `title` 的 cell、显式 `with` section、`export_html()`。
+Notebook 的 HTML 报告视觉层次依赖 section 构建——section 提供标题栏、卡片边框、折叠交互、导航锚点。完整规则见上方 **「自动聚合（v2.3.0，AI 兜底机制）」** 章节。
 
 - **推荐写法**：常规报告仍用 `with nb.section()`，获得标题栏、可折叠、TOC 导航锚点
 - **兜底效果**：不写 with 时裸 cell 自动成卡片；连续裸 cell 聚合为一张卡片，`divider()` 分段
-- **可关闭**：`nb.auto_section = False` 回退旧平铺行为；`nb.auto_section_title = 'xx'` 给隐式卡片加标题
-- **`nb.html()` 双重形态**：`with` 内正常嵌入 section（与其他 cell 一致）；section 外顶层裸、不参与自动聚合，自定义布局（全宽表格、flex、手写样式）不受卡片内边距/边框约束
+- **`nb.html()` 双重形态**：`with` 内正常嵌入 section；section 外顶层裸、不参与自动聚合
 
 **title / text / markdown 的正确用法：**
 

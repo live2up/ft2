@@ -88,7 +88,6 @@ class Notebook:
         # 并在 divider / 显式 section / 带 title cell / 导出时自动切分。
         self._auto_buffer: Optional[List[CellLike]] = None   # 自动聚合缓冲（None=当前无活跃缓冲）
         self.auto_section: bool = True                        # 总开关，False 时回退旧平铺行为
-        self.auto_section_title: Optional[str] = None         # 隐式 Section 标题（None=无标题栏纯卡片）
     
     def _push_section(self, section):
         """进入 Section"""
@@ -105,7 +104,8 @@ class Notebook:
         if not self._auto_buffer:
             self._auto_buffer = None
             return
-        section = CellBuilder.section(self.auto_section_title, self._auto_buffer, level=1)
+        # [调整] 2026-08-13 隐式 section 固定无标题：title=None → 前端渲染纯卡片、不进 TOC
+        section = CellBuilder.section(None, self._auto_buffer, level=1)
         self.children.append(section)
         self._auto_buffer = None
     
