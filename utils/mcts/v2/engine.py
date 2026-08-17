@@ -262,23 +262,18 @@ class MCTSEngine:
         """AlphaCFG 结构相似度折扣（v1 对齐）
 
         仅池≥3 才计算；基于子树哈希 Jaccard 相似度；<80% 不扣，≥80% 轻度扣。
+        [归位] 2026-08-17 子树哈希度量归位到契约 5（utils/search/diversity.py
+        的 StructuralDiversity），行为与旧版 SubtreeHasher 实现完全一致。
         """
         pool = self.best_tracker.top()
         if len(pool) < 3:
             return 1.0
-        hasher = SubtreeHasher()
-        node_hashes = set(hasher.extract_all_subtrees(node.tree))
-        if not node_hashes:
-            return 1.0
+        from utils.search.diversity import StructuralDiversity
+        div = StructuralDiversity()
         max_sim = 0.0
         for best_node in pool[:5]:  # Top-5 冠军
             try:
-                best_hashes = set(hasher.extract_all_subtrees(best_node.tree))
-                if not best_hashes:
-                    continue
-                intersection = node_hashes & best_hashes
-                union = node_hashes | best_hashes
-                sim = len(intersection) / len(union)
+                sim = div.similarity(node.tree, best_node.tree)
                 max_sim = max(max_sim, sim)
             except Exception:
                 continue
@@ -389,7 +384,15 @@ class MCTSEngine:
                      source='mcts/v2',
                      meta={'depth': node.depth,
                            'visits': node.visit_count,
-                           'is_seed': node.is_seed})
+                           'is_seed': node.is_seed,
+                           'signature': node.signature,
+                           # [契约1 §2.9] 谱系快照：跨引擎接力时携带父→子关系
+                           'lineage': {
+                               'parent': node.parent.expression if node.parent else None,
+                               'depth': node.depth,
+                               'out_degree': node.outdegree,
+                               'generation': node.generation,
+                           }})
             for node in self.best_tracker.top()
         ]
         elapsed = self.end_time - self.start_time if self.end_time > 0 else 0

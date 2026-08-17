@@ -231,7 +231,14 @@ class GPEngineV51:
                      meta={'depth': ind.depth,
                            'sig': getattr(ind, '_sig', ''),
                            'generation': ind.generation,
-                           'is_seed': ind.is_seed})
+                           'is_seed': ind.is_seed,
+                           'signature': getattr(ind, 'signature', ''),
+                           # [契约1 §2.9] 谱系快照：GP 种群进化无显式父节点/出度记录，
+                           # 只填 depth/generation，parent/out_degree 留给有谱系的引擎（MCTS）
+                           'lineage': {
+                               'depth': ind.depth,
+                               'generation': ind.generation,
+                           }})
             for ind in self.best_tracker.top(self.evo_config.population_size)
         ]
         return SearchReport(
