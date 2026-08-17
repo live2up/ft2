@@ -17,10 +17,10 @@ utils/search/orchestrator.py — 接力编排器（契约1/2 的消费方）
     编排器不直接复用旧 score 做决策。
 
 用法示例：
-    >>> from factor.v6 import make_evaluator, make_fitness
+    >>> from factor.v6 import make_evaluator, IndustryFitness
     >>> from utils.search.orchestrator import relay
     >>> evaluator = make_evaluator(data_dict)
-    >>> fitness = make_fitness(data_dict, future_ret, returns, top_n=3)
+    >>> fitness = IndustryFitness(future_ret, returns, top_n=3)
     >>>
     >>> result = relay(
     ...     evaluator=evaluator, fitness=fitness, metric='sharpe_top_n3',

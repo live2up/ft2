@@ -1,22 +1,22 @@
 """
-factor/v6 — 纯评估硬件层（最新架构）
+factor/v6 — 纯评估硬件层（最新架构，独立于 factor/v5）
 =============================================================================
 
-[新增] 2026-08-17 定位：因子评估硬件的独立入口层，适配最新搜索架构（五契约）。
+[独立] 2026-08-17 定位：因子评估硬件的独立实现层，适配最新搜索架构（五契约）。
 
 设计要点：
-  - 复用 factor/v5 的稳定硬件（FacEngine / FactorExpression / IndustryFitness），
-    不复制，避免「复制独立文件 → 迁不完整」的历史债务循环。
-  - 提供统一签名（契约3 两段式）的组装工厂：
-      make_evaluator(data)  → evaluator(tree) → 面板（data 闭包）
-      make_fitness(...)     → fitness.compute(面板) → float
+  - 独立拥有评估硬件实现（engine.py / expression.py / fitness.py），
+    不跨 factor.v5 引用，只依赖 core + utils.ast.v2（只读共享底层）。
+  - 契约3 两段式：evaluator(tree)→面板 + fitness.compute(面板)→float。
+    make_evaluator(data) 闭包 data 生成 evaluator；fitness 直接实例化
+    （IndustryFitness 等），无需工厂。
   - 不含搜索包装器（gp_engine / mcts_engine 留在 v5，已冻结），
     因子探索脚本自己组装 evaluator+fitness，一对多注入任何算法引擎。
 
 用法（一对多注入）：
-    >>> from factor.v6 import make_evaluator, make_fitness
-    >>> evaluator = make_evaluator(data_dict)          # evaluator(tree) → 面板
-    >>> fitness = make_fitness(data_dict, future_ret, returns, top_n=3)
+    >>> from factor.v6 import make_evaluator, IndustryFitness
+    >>> evaluator = make_evaluator(data_dict)                  # evaluator(tree) → 面板
+    >>> fitness = IndustryFitness(future_ret, returns, top_n=3)  # compute(面板) → float
 
     >>> from utils.gp.v51 import GPEngineV51
     >>> gp = GPEngineV51(evaluator=evaluator, fitness=fitness, ...)
@@ -25,13 +25,13 @@ factor/v6 — 纯评估硬件层（最新架构）
     >>> mcts = MCTSEngineV2(evaluator=evaluator, fitness=fitness, ...)
 """
 
-from factor.v5.engine import FacEngine
-from factor.v5.expression import FactorExpression, _ExpressionFromAST
-from factor.v5.industry_fitness import IndustryFitness, FitnessCalculator
-from .hardware import make_evaluator, make_fitness
+from .engine import FacEngine
+from .expression import FactorExpression, _ExpressionFromAST
+from .fitness import IndustryFitness, FitnessCalculator
+from .hardware import make_evaluator
 
 __all__ = [
     'FacEngine', 'FactorExpression', '_ExpressionFromAST',
     'IndustryFitness', 'FitnessCalculator',
-    'make_evaluator', 'make_fitness',
+    'make_evaluator',
 ]

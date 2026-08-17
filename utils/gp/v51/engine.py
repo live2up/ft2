@@ -34,9 +34,9 @@ class GPEngineV51:
     所有算法组件通过 DI 注入，可选功能通过传参启用。引擎只负责循环编排。
 
     使用示例:
-        from factor.v6 import make_evaluator, make_fitness
+        from factor.v6 import make_evaluator, IndustryFitness
         evaluator = make_evaluator(data_dict)          # evaluator(tree) → 面板
-        fitness = make_fitness(data_dict, future_ret, returns, top_n=3)
+        fitness = IndustryFitness(future_ret, returns, top_n=3)
         engine = GPEngineV51(
             evo_config=EvolutionConfig(population_size=500, generations=30),
             tree_config=TreeGenConfig(...),
