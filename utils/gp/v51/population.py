@@ -9,6 +9,7 @@ import copy
 import numpy as np
 
 from .config import Individual, TreeGenConfig
+from .evaluator import evaluate_individual
 
 
 class PopulationManager:
@@ -18,23 +19,28 @@ class PopulationManager:
     """
 
     def __init__(self, tree_config: TreeGenConfig, rng: np.random.Generator,
-                 evaluator: Any, quick_filter: Any, constraint_manager=None,
+                 evaluator: Any, fitness: Any, quick_filter: Any,
+                 constraint_manager=None, parsimony_penalty: float = 0.001,
                  max_depth: int = 6):
         self.tree_config = tree_config
         self.rng = rng
         self.evaluator = evaluator
+        self.fitness = fitness
         self.quick_filter = quick_filter
         self.constraint_manager = constraint_manager
+        self.parsimony_penalty = parsimony_penalty
         self.max_depth = max_depth
+        # [新增] 2026-08-17 评估计数，供 SearchReport.evaluations 读取
+        self.evaluation_count = 0
 
     def fill_population(self, target_size: int, seed_ratio: float = 0.1,
                         seeds: List = None,
-                        motif_seeds: List[str] = None,
-                        data: dict = None) -> List[Individual]:
+                        motif_seeds: List[str] = None) -> List[Individual]:
         """初始化种群（对标 v5 _fill_one_population）。
 
         [适配] 2026-08-13 契约1：seeds 参数改为 List[SeedSpec]（不再用 str）。
         种子比例 seed_ratio 来自 config，其余随机生成 + 快速过滤。
+        [收敛] 2026-08-17 去掉 data 透传：evaluator 已闭包 data，评估只需 tree。
         """
         from .tree_gen import _random_tree_explore
         from utils.search import SeedSpec
@@ -50,7 +56,7 @@ class PopulationManager:
             ind = Individual.from_expr(str(spec.expression))
             if self.quick_filter and not self.quick_filter.accept(ind):
                 continue
-            ind.fitness = self._evaluate(data, ind)
+            ind.fitness = self._evaluate(ind)
             ind._seed_source = getattr(spec, 'source', '')  # [契约1] 保留溯源
             population.append(ind)
         # motif 种子补足配额（str，来源 motif 库，source 标 'motif'）
@@ -58,7 +64,7 @@ class PopulationManager:
             ind = Individual.from_expr(expr)
             if self.quick_filter and not self.quick_filter.accept(ind):
                 continue
-            ind.fitness = self._evaluate(data, ind)
+            ind.fitness = self._evaluate(ind)
             ind._seed_source = 'motif'
             population.append(ind)
 
@@ -70,13 +76,13 @@ class PopulationManager:
                 continue
             if self.quick_filter and not self.quick_filter.accept(ind):
                 continue
-            ind.fitness = self._evaluate(data, ind)
+            ind.fitness = self._evaluate(ind)
             population.append(ind)
 
         return population[:target_size]
 
     def next_generation(self, population: List[Individual],
-                        data: dict, config, selection, crossover, mutation,
+                        config, selection, crossover, mutation,
                         explore_ratio: float = 0.15,
                         elite_ratio: float = 0.1,
                         random_inject_ratio: float = 0.03,
@@ -84,6 +90,7 @@ class PopulationManager:
         """生成下一代（对标 v5 _next_generation）。
 
         Pipeline: elite → crossover → mutation → random inject → evaluate。
+        [收敛] 2026-08-17 去掉 data 透传：evaluator 已闭包 data。
         """
         from .tree_gen import _random_tree_explore
 
@@ -104,7 +111,7 @@ class PopulationManager:
                 c1, c2 = crossover.crossover(p1, p2, self.tree_config, rng, gen)
                 for child in (c1, c2):
                     if child and self._constraint_check(child) and self.quick_filter.accept(child):
-                        child.fitness = self._evaluate(data, child)
+                        child.fitness = self._evaluate(child)
                         new_pop.append(child)
                         if len(new_pop) >= pop_size:
                             break
@@ -116,7 +123,7 @@ class PopulationManager:
                 _, parent = selection.select(sorted_pop, self._fitness_array(sorted_pop), rng)
                 child = mutation.mutate(parent, self.tree_config, rng, gen)
                 if self._constraint_check(child) and self.quick_filter.accept(child):
-                    child.fitness = self._evaluate(data, child)
+                    child.fitness = self._evaluate(child)
                 else:
                     child.fitness = -999.0
                 new_pop.append(child)
@@ -129,7 +136,7 @@ class PopulationManager:
             tree = _random_tree_explore(self.tree_config, self.max_depth)
             ind = Individual(tree=tree)
             if self._constraint_check(ind) and self.quick_filter.accept(ind):
-                ind.fitness = self._evaluate(data, ind)
+                ind.fitness = self._evaluate(ind)
                 # 替换最差的非精英
                 worst_idx = np.argmin([x.fitness or -999.0 for x in new_pop[elite_count:]])
                 new_pop[elite_count + int(worst_idx)] = ind
@@ -150,7 +157,10 @@ class PopulationManager:
             return True
         return self.constraint_manager.check(individual.expression_str)
 
-    def _evaluate(self, data, individual):
-        if self.evaluator is None:
-            return -999.0
-        return self.evaluator.evaluate(data, individual, None)
+    def _evaluate(self, individual):
+        # [重构] 2026-08-17 单段式 evaluator.evaluate(data, ind, engine) 改为
+        # 两段式 evaluate_individual：evaluator(tree)→面板 + fitness.compute(面板)→分数
+        # [收敛] 2026-08-17 去掉 data 透传：evaluator 已闭包 data。
+        self.evaluation_count += 1
+        return evaluate_individual(self.evaluator, self.fitness, individual,
+                                   self.parsimony_penalty)

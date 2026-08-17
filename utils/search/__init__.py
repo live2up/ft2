@@ -11,10 +11,12 @@ utils/search/ — 规范架构的公共契约实现（契约1-4）
   report.py         契约2: SearchReport 统一输出
   evaluator.py      契约3: 评估管道协议（tree → 面板 → 分数）
   llm_interface.py  契约4: LLMProvider 协议 + LLM 输出解析 + FeedbackSpec
+  orchestrator.py   编排层（非契约）: relay() 实现 GP↔MCTS 互喂种子，延迟 import 引擎
 
 接入约定:
   各内核（GP/MCTS/LLM/空间工程师）通过本包消费种子、产出报告、复用评估
   协议；接入点由各内核自定，本包不规定"怎么做"。
+  注意：本包 import 不触发任何引擎（orchestrator 用延迟 import 保证此点）。
 """
 
 from .seed_spec import (

@@ -10,8 +10,8 @@ utils/gp/v51/__init__.py — GP v51 公开 API
 [新增] 2026-08-13 遵守 utils/search 四契约：
   - 契约1 SeedSpec：engine.seeds 参数直接接收 List[SeedSpec]（不再兼容 str）
   - 契约2 SearchReport：engine.to_search_report(metric) 产出统一报告，best_pool 可接力
-  - 契约3 评估管道：v51 保持单段式 evaluate(data, ind, engine)，报告直接取
-    individual.fitness，不强行拆两段式（算法自治，见升级不兼容.md）
+  - 契约3 评估管道：v51 改为两段式 evaluator(data,tree)→面板 + fitness.compute(面板)→分数
+    （2026-08-17 归位，对齐 v5 与契约3，消除 utils→factor 反向依赖，见升级不兼容.md）
   - 契约4 LLM 接口：引擎不感知，接力发生在编排层（SeedSpec 文件）
 
 [独立] 2026-08-13 gp/v51 不再依赖 gp/v5：

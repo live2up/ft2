@@ -19,7 +19,7 @@ from utils.search import SearchReport, SeedSpec
 
 from .config import EvolutionConfig
 from .selection import SelectionStrategy, selection_for_config
-from .evaluator import QuickFilter, RegexQuickFilter, Evaluator, DefaultGPFEvaluator
+from .evaluator import QuickFilter, RegexQuickFilter, Evaluator, Fitness
 from .operators import CrossoverOperator, MutationOperator, DefaultCrossoverOperator, MutationPipeline
 from .population import PopulationManager
 from .tracking import BestTracker, DirectionTracker
@@ -34,11 +34,14 @@ class GPEngineV51:
     所有算法组件通过 DI 注入，可选功能通过传参启用。引擎只负责循环编排。
 
     使用示例:
+        from factor.v6 import make_evaluator, make_fitness
+        evaluator = make_evaluator(data_dict)          # evaluator(tree) → 面板
+        fitness = make_fitness(data_dict, future_ret, returns, top_n=3)
         engine = GPEngineV51(
             evo_config=EvolutionConfig(population_size=500, generations=30),
             tree_config=TreeGenConfig(...),
-            data=my_data,
-            evaluator=DefaultGPFEvaluator(parsimony_penalty=0.001),
+            evaluator=evaluator,
+            fitness=fitness,
             quick_filter=RegexQuickFilter(),
             selection=TournamentSelection(tournament_size=7),
             crossover=DefaultCrossoverOperator(max_depth=6),
@@ -51,9 +54,9 @@ class GPEngineV51:
     def __init__(self,
                  evo_config: EvolutionConfig = None,
                  tree_config: TreeGenConfig = None,
-                 data: Dict[str, Any] = None,
                  # ── 可替换策略 ──
                  evaluator: Evaluator = None,
+                 fitness: Fitness = None,
                  quick_filter: QuickFilter = None,
                  selection: SelectionStrategy = None,
                  crossover: CrossoverOperator = None,
@@ -69,20 +72,20 @@ class GPEngineV51:
                  # ── 评分体系标签（[契约2] 用于 SearchReport）──
                  metric: str = '',
                  random_seed: int = None):
-        """全部 DI，无隐式依赖。"""
+        """全部 DI，无隐式依赖。data 由调用方闭包进 evaluator（契约3 收敛）。"""
 
         self.evo_config = evo_config or EvolutionConfig()
         self.tree_config = tree_config or TreeGenConfig()
-        self.data = data or {}
         self.seeds = list(seeds) if seeds else []
         self.metric = metric
         self.rng = np.random.default_rng(random_seed)
 
-        # ── 策略注入（带默认值）──
+        # ── 策略注入 ──
+        # [重构] 2026-08-17 两段式：evaluator(tree)→面板 + fitness.compute(面板)→分数
+        # 均外部注入（None=评估判 -999），废弃残缺的 DefaultGPFEvaluator 默认值。
         s_cfg = self.evo_config
-        self.evaluator = evaluator or DefaultGPFEvaluator(
-            parsimony_penalty=s_cfg.parsimony_penalty,
-            max_depth=s_cfg.max_depth)
+        self.evaluator = evaluator
+        self.fitness = fitness
         self.quick_filter = quick_filter or RegexQuickFilter()
         self.selection = selection or selection_for_config(s_cfg)
         self.crossover = crossover or DefaultCrossoverOperator(max_depth=s_cfg.max_depth)
@@ -113,8 +116,10 @@ class GPEngineV51:
         self.best_tracker = BestTracker()
         self.population = PopulationManager(
             tree_config=self.tree_config, rng=self.rng,
-            evaluator=self.evaluator, quick_filter=self.quick_filter,
+            evaluator=self.evaluator, fitness=self.fitness,
+            quick_filter=self.quick_filter,
             constraint_manager=self.constraint_manager,
+            parsimony_penalty=s_cfg.parsimony_penalty,
             max_depth=s_cfg.max_depth)
 
         # ── 运行时状态 ──
@@ -139,8 +144,7 @@ class GPEngineV51:
             target_size=s_cfg.population_size,
             seed_ratio=s_cfg.seed_ratio,
             seeds=self.seeds,
-            motif_seeds=motif_seeds,
-            data=self.data)
+            motif_seeds=motif_seeds)
         self.best_tracker.update(self._pop)
 
         # 岛屿分割
@@ -168,7 +172,7 @@ class GPEngineV51:
                 )
 
                 new_island = self.population.next_generation(
-                    population=island_pop, data=self.data, config=dynamic_cfg,
+                    population=island_pop, config=dynamic_cfg,
                     selection=self.selection, crossover=self.crossover,
                     mutation=self.mutation,
                     explore_ratio=s_cfg.explore_ratio,
@@ -200,6 +204,7 @@ class GPEngineV51:
 
         # 3. 收尾
         total_et = time.time() - start_time
+        self._elapsed = total_et  # [修复] 2026-08-17 to_search_report 需要真实耗时
         report = self._build_report(total_et)
 
         if verbose:
@@ -231,8 +236,10 @@ class GPEngineV51:
         ]
         return SearchReport(
             best_pool=best_pool,
-            evaluations=self._gen + 1,
-            elapsed_sec=0.0,  # [补] 未记录开始时间，由调用方填或后续补充
+            # [修复] 2026-08-17 原填 self._gen+1（代数）语义错误，改为真实评估次数；
+            # elapsed_sec 原硬编码 0，改为 run() 里记录的 self._elapsed。
+            evaluations=getattr(self.population, 'evaluation_count', self._gen + 1),
+            elapsed_sec=getattr(self, '_elapsed', 0.0),
             config=dataclasses.asdict(self.evo_config),  # [适配] 2026-08-13 全量快照，对齐 mcts/v2
             engine='gp/v51',
             metric=metric,
@@ -245,7 +252,9 @@ class GPEngineV51:
             f"GPEngineV51(pop={s.population_size}, gen={s.generations}, "
             f"depth={s.max_depth}, select={self.selection.name}, "
             f"crossover={self.crossover.name}, mutation={self.mutation.name}, "
-            f"eval={self.evaluator.name}, quick_filter={self.quick_filter.name}, "
+            f"eval={getattr(self.evaluator, 'name', 'injected')}, "
+            f"fitness={getattr(self.fitness, 'name', 'injected')}, "
+            f"quick_filter={self.quick_filter.name}, "
             f"islands={s.num_islands}, motif={'on' if self.motif_library else 'off'}, "
             f"stagnation={s.stagnation_threshold}gen)"
         )

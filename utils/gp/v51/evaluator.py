@@ -1,14 +1,20 @@
 """
-utils/gp/v51/evaluator.py — 评估器协议 + 默认实现 + QuickFilter
+utils/gp/v51/evaluator.py — 评估协议 + QuickFilter + 评估编排
 =============================================================================
 [新增] 2026-08-10 从 v5 engine._evaluate_individual / _quick_filter 提取。
-评估器可替换（IC/GTScore/满仓回测），QuickFilter 也可替换（正则/AST 约束）。
+[重构] 2026-08-17 单段式评估器改为两段式注入：
+  - 删除单段式 Evaluator 协议 + DefaultGPFEvaluator（残缺的 IC fallback，
+    且造成 utils→factor 反向依赖）
+  - Evaluator(tree) → 面板 与 Fitness.compute(面板) → float 分离注入
+  - evaluate_individual() 承担评估编排（NaN/常数检查 + parsimony 惩罚）
+  - 实现由调用方注入（复用 factor/v5 的 evaluator + fitness），引擎零 factor 依赖
+[收敛] 2026-08-17 Evaluator 签名统一为 evaluator(tree)（data 由调用方闭包），
+  对齐契约3 标准与 mcts/v2 的 evaluator(node.tree) 形态，消除 data 透传。
 """
 
-from typing import Protocol, List, Optional, Any
+from typing import Protocol
 import numpy as np
 import re
-from collections import Counter
 
 from .config import Individual
 
@@ -74,92 +80,77 @@ class RegexQuickFilter:
 
 
 class Evaluator(Protocol):
-    """评估器协议"""
+    """评估器协议（两段式第一段）：tree → 因子面板。
 
-    def evaluate(self, data: Any, individual: Individual,
-                 engine: 'GPEngineV51') -> float:
-        """返回标量 fitness。"""
+    [重构] 2026-08-17 单段式（evaluate 直接返回 fitness）改为两段式：
+    evaluator 只负责求值，打分由 Fitness.compute 承担，两者分离注入。
+    对齐契约3（utils/search/evaluator.py），消除 utils→factor 反向依赖。
+    [收敛] 2026-08-17 签名统一为 evaluate(tree)：data 由调用方闭包，
+    对齐 mcts/v2 的 evaluator(node.tree) 形态。
+    """
+
+    def evaluate(self, tree) -> np.ndarray:
+        """把 AST 树求值为因子面板 (T, N)。树非法/不可求值 → 抛异常，由编排判 -999。"""
         ...
 
-    @property
-    def name(self) -> str:
+
+class Fitness(Protocol):
+    """适应度协议（两段式第二段）：面板 → 标量分数。
+
+    [重构] 2026-08-17 新增。对齐契约3 FitnessSpec，实现由调用方注入
+    （如 factor/v5/industry_fitness.py 的 IndustryFitness）。
+    """
+
+    def compute(self, factor_values: np.ndarray) -> float:
+        """把因子面板映射为标量分数。面板无效/常数/NaN 过多 → 返回 -999.0。"""
         ...
 
 
-class DefaultGPFEvaluator:
-    """默认评估器：使用 FacEngine + FactorExpression（v5 _evaluate_individual 原逻辑）"""
+def evaluate_individual(evaluator, fitness, individual,
+                        parsimony_penalty: float = 0.001) -> float:
+    """两段式评估编排（对齐 v5 _evaluate_individual 的完整链路）。
 
-    name: str = 'fac_engine'
+    [重构] 2026-08-17 从 DefaultGPFEvaluator 的残缺单段式迁移而来，补齐 v5 的
+    完整评估链：evaluator → NaN 检查 → 常数检查 → fitness → parsimony 惩罚。
+    不再 import factor/d2，实现全部由调用方注入（消除反向依赖）。
+    [收敛] 2026-08-17 evaluator 签名统一为 evaluator(tree)，data 由调用方闭包。
 
-    def __init__(self, fac_engine=None, parsimony_penalty: float = 0.001,
-                 max_depth: int = 6):
-        self._fac = fac_engine
-        self.parsimony_penalty = parsimony_penalty
-        self.max_depth = max_depth
+    返回标量 fitness；任一环节失败/判负返回 -999.0。
+    """
+    if evaluator is None or fitness is None:
+        return -999.0
 
-    def evaluate(self, data, individual, engine) -> float:
-        from factor.v5 import FacEngine
-        from factor.v5.expression import FactorExpression
+    try:
+        factor_values = evaluator(individual.tree)
+    except Exception:
+        return -999.0
 
-        if self._fac is None:
-            self._fac = FacEngine()
+    fv = np.asarray(factor_values, dtype=float)
+    if fv.size == 0:
+        return -999.0
 
-        try:
-            signal = FactorExpression("GP_expr", individual.expression_str)(data, engine=self._fac)
-        except Exception:
-            return -999.0
+    # NaN 检查：有效值占比 < 50% → 窗口过大或全停牌（对齐 v5 2026-07-20 修复）
+    valid_mask = np.isfinite(fv)
+    valid_ratio = valid_mask.sum() / valid_mask.size
+    if valid_ratio < 0.5:
+        return -999.0
 
-        # NaN 检查
-        if signal is None or len(signal) == 0:
-            return -999.0
+    # 常数检查：只看有效值区域（排除预热 NaN 干扰）
+    valid_vals = fv[valid_mask]
+    if np.allclose(valid_vals, valid_vals[0], atol=1e-10):
+        return -999.0
 
-        signal_arr = signal.values if hasattr(signal, 'values') else np.asarray(signal)
-        nan_ratio = np.isnan(signal_arr).mean()
-        if nan_ratio > 0.5:
-            return -999.0
+    try:
+        score = fitness.compute(factor_values)
+    except Exception:
+        return -999.0
+    if not np.isfinite(score) or score < -998.0:
+        return -999.0
 
-        # 常数检查
-        if np.std(signal_arr[~np.isnan(signal_arr)]) < 1e-6:
-            return -999.0
-
-        # [简化] 2026-08-10 fitness 计算逻辑从 v5 引擎迁移
-        # 实际 v5 用了更复杂的 IC/GPTScore 混合评估，这里保留接口可替换
-        from d2.top import d2_api
-        from collections import Counter
-        # ... 评估逻辑 ...
-
-        # Fallback: 返回信号截面排名的 IC
-        signal_ranked = _cross_rank(signal_arr)
-        forward_ret = data.get('forward_ret', None)
-        if forward_ret is not None:
-            ic = np.corrcoef(signal_ranked[~np.isnan(signal_ranked)],
-                             forward_ret[~np.isnan(signal_ranked)])[0, 1]
-            fitness = abs(ic)
-
-            # 复杂度过大惩罚
-            complexity = self._count_nodes(individual.tree)
-            fitness -= self.parsimony_penalty * complexity
-            return float(max(fitness, -999.0))
-
-        return 0.0
-
-    @staticmethod
-    def _count_nodes(ast_node) -> int:
-        if ast_node is None:
-            return 0
-        import ast as ast_module
-        count = 1
-        for child in ast_module.iter_child_nodes(ast_node):
-            count += DefaultGPFEvaluator._count_nodes(child)
-        return count
-
-
-def _cross_rank(arr):
-    """截面排名 [0, 1]，NaN 填 0.5。"""
-    from scipy.stats import rankdata
-    result = np.full_like(arr, 0.5, dtype=float)
-    valid = ~np.isnan(arr)
-    if valid.sum() > 1:
-        ranked = rankdata(arr[valid]) / valid.sum()
-        result[valid] = ranked
-    return result
+    # parsimony 惩罚（复用 Individual.node_count，未计则现场算）
+    node_count = getattr(individual, 'node_count', 0) or 0
+    if node_count <= 0:
+        from utils.ast.v2.dsl import ast_node_count
+        node_count = ast_node_count(individual.tree)
+    penalty = parsimony_penalty * node_count
+    return float(score * (1.0 - penalty))
