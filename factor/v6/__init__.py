@@ -21,8 +21,8 @@ factor/v6 — 纯评估硬件层（最新架构，独立于 factor/v5）
     >>> from utils.gp.v51 import GPEngineV51
     >>> gp = GPEngineV51(evaluator=evaluator, fitness=fitness, ...)
 
-    >>> from utils.mcts.v2 import MCTSEngineV2
-    >>> mcts = MCTSEngineV2(evaluator=evaluator, fitness=fitness, ...)
+    >>> from utils.mcts.v2 import MCTSEngine
+    >>> mcts = MCTSEngine(evaluator=evaluator, fitness=fitness, ...)
 """
 
 from .engine import FacEngine

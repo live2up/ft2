@@ -10,7 +10,7 @@ factor/v6/fitness.py — 行业轮动自适应适应度
 
 Sharpe计算: 使用 FacEngine.backtest (fast 模式)
   - 日期+标的交集对齐、NaN→0、逐日累乘净值、√252年化
-  - 调仓周期由 scheduler/rebalance 参数控制
+  - 调仓周期由 rebalance 参数控制
 
 IC门控: 根据截面宽度 N 自适应
   N < 50:   跳过(IC统计量噪声大, 会误杀好因子)
@@ -38,14 +38,24 @@ class FitnessCalculator:
 
     [独立] 2026-08-17 从 factor/v5/industry_fitness.py 独立复制。
     [重构] 2026-08-17 删 data/cost_rate，加对齐校验。
+
+    参数命名规范（factor/v6 内部统一，2026-08-17 定）:
+      factor_values  : 因子值面板 (T,N)，契约3 中间产物（evaluator 输出 → compute 输入）
+      future_returns : 未来一期收益 (T,N)，预测目标（IC 门控用）
+      returns        : 当日收益 (T,N)，回测收益率（Sharpe 用）
+      rebalance      : 调仓频率（'ME'/'W'/... 或调度器对象），对齐 FacEngine.backtest 的 rebalance
+      analyzer       : 回测结果（AccountAnalyzer），遵循 AGENTS.md 全局规范
+
+    说明：factor_values 传入 FacEngine.backtest 时转 DataFrame，后者参数名 panel
+    （排名面板）是 FacEngine 的内部 API；两者是同一数据的不同视角，不强行统一。
     """
 
     def __init__(self, future_returns: pd.DataFrame,
                  returns: pd.DataFrame = None,
-                 scheduler=None, allocator=None):
+                 rebalance=None, allocator=None):
         self.future_returns = future_returns
         self.returns = returns
-        self.scheduler = scheduler
+        self.rebalance = rebalance
         self.allocator = allocator
         # 对齐基准：面板必须与未来收益行列完全一致（截面 IC 依赖列顺序）
         self._expected_shape = future_returns.shape if future_returns is not None else None
@@ -106,13 +116,13 @@ class IndustryFitness(FitnessCalculator):
 
     Sharpe计算:
       直接复用 FacEngine.backtest(mode='fast')。
-      调仓周期由 scheduler 参数控制, 默认月末。
+      调仓周期由 rebalance 参数控制, 默认月末。
 
     参数:
       future_returns: 未来收益 DataFrame(T, N)，IC 门控 + 对齐基准（必填）
       returns:        日收益率 DataFrame，Sharpe 回测用（若 None 则 Sharpe 判 -999）
       top_n:          选 Top N 个行业持有, 默认 3
-      scheduler:      调度器/调仓频率, 默认 None(自动 'ME' 月末)
+      rebalance:      调仓频率, 默认 None(自动 'ME' 月末)
       allocator:      分配器, 默认 None(用 top_n 等权)
       min_hr:         IC门控HR阈值(N≥50时生效), 默认 0.5
       min_yearly:     IC门控分年度稳定性(N≥50时生效), 默认 0.5
@@ -121,13 +131,13 @@ class IndustryFitness(FitnessCalculator):
 
     def __init__(self, future_returns: pd.DataFrame,
                  returns: pd.DataFrame = None,
-                 scheduler=None, allocator=None,
+                 rebalance=None, allocator=None,
                  # Industry特有参数
                  top_n: int = 3,
                  min_hr: float = 0.5,
                  min_yearly: float = 0.5,
                  icir_threshold: float = 0.15):
-        super().__init__(future_returns, returns, scheduler, allocator)
+        super().__init__(future_returns, returns, rebalance, allocator)
         self.top_n = top_n
         self.min_hr = min_hr
         self.min_yearly = min_yearly
@@ -143,7 +153,7 @@ class IndustryFitness(FitnessCalculator):
             fv_df = pd.DataFrame(factor_values,
                                  index=self.returns.index[:T],
                                  columns=self.returns.columns[:N])
-            rebalance = self.scheduler if self.scheduler is not None else 'ME'
+            rebalance = self.rebalance if self.rebalance is not None else 'ME'
             _top_n = getattr(self.allocator, 'top_n', self.top_n) if self.allocator is not None else self.top_n
             analyzer = FacEngine.backtest(fv_df, returns=self.returns,
                                            top_n=_top_n, rebalance=rebalance, mode='fast')

@@ -1,20 +1,21 @@
 # factor 模块 AI 助手指南
 
-> **版本：v5 | 更新日期：2026-07-09**
+> **版本：v6 | 更新日期：2026-08-18**
 
 ## 项目定位
 
-因子挖掘 + 因子轮动研究模块。基于 signals.v4 Python AST DSL 构建，共享 72 原语，LLM 原生友好。
+因子挖掘 + 因子轮动研究模块。评估硬件（求值/回测/适应度）与搜索算法（GP/MCTS）分层解耦。
 
 ## 版本说明
 
 | 版本 | 状态 | 说明 |
 |------|------|------|
-| **v5** | **主力** | signals.v4 AST DSL + ft2.core Engine + 72 原语, 权重聚焦 GP, `from factor.v5 import ...` |
-| v4 | 保留 | 与 v5 接口一致，仍兼容，新探索统一用 v5 |
+| **v6** | **主线** | 纯评估硬件层，注入 utils/gp/v51 + utils/mcts/v2，`from factor.v6 import ...` |
+| v5 | 冻结 | 评估硬件 + GP/MCTS 搜索包装器（gp/v5 + mcts/v1），不再演进 |
+| v4 | 保留 | 与 v5 接口一致，仍兼容 |
 | v3 | 保留 | 仅供历史测试对照，自研 Parser + 23 原语，回测已统一到 ft2.core |
 
-## v5 核心架构
+## v6 核心架构
 
 ```
 v3:  自研Parser → 23原语 → FactorFacEngine (ft2.core) → FactorExpression
@@ -23,70 +24,99 @@ v3:  自研Parser → 23原语 → FactorFacEngine (ft2.core) → FactorExpressi
 v4:  signals.v4 AST DSL → 72原语实时计算 → ft2.core Engine回测 → FactorExpression
      优势: 原生Python语法, 原语3倍, 回测引擎统一, 探索灵活
 
-v5:  signals.v4 AST DSL → 72原语 → ft2.core Engine → GP引擎独立抽取到utils/gp/v5
-     优势: GP核心算法独立迭代, factor层轻量, 权重聚焦+岛屿模型+Motif库
+v5:  signals.v4 AST DSL → 72原语 → ft2.core Engine → GP/MCTS 包装层（已冻结）
+     局限: 评估硬件与搜索包装器耦合, 搜索算法演进受 factor 层牵制
+
+v6:  纯评估硬件层 → 注入 utils/gp/v51 + utils/mcts/v2（四/五契约）
+     优势: 评估与搜索彻底解耦, 引擎零 factor 依赖, 一对多注入
 ```
 
 ## 架构总览
 
 ```
-                    面板数据 Dict[str, ndarray(T,N)]
-                                  │
-                   ┌──────────────┼──────────────────┐
-                   ▼              ▼                    ▼
-           factor/v5/      signals/v4/          factor/v5/
-           expression.py    Expression           engine.py
-           FactorExpression + rank_panel         FacEngine
-           (薄包装层)       (AST DSL)            fast/full/vector 三模式
-                   │              │                    │
-                   └──────┬───────┘                    │
-                          ▼                            │
-                  factor/v5/                           │
-                  gp_engine.py                         │
-                  GPEngine (注入因子evaluator)          │
-                          │                            │
-                          └──────────┬─────────────────┘
-                                     ▼
-                            ┌──────────────┐
-                            │  utils/gp/v5 │
-                            │  GP核心算法   │
-                            │  (独立迭代)   │
-                            └──────────────┘
+        面板数据 Dict[str, ndarray(T,N)]
+                      │
+                      ▼
+            factor/v6/hardware.py
+            make_evaluator(data)
+            evaluator(tree) → 面板(T,N)
+                      │
+      ┌───────────────┼───────────────┐
+      ▼               ▼               ▼
+factor/v6/      factor/v6/      factor/v6/
+expression.py   fitness.py      engine.py
+FactorExpression IndustryFitness FacEngine
+_ExpressionFromAST compute(面板)  fast/full/vector
+      │               │               │
+      └───────┬───────┘               │
+              ▼                       │
+      契约3 两段式分离                │
+      evaluator + fitness             │
+              │                       │
+   ┌──────────┴──────────┐            │
+   ▼                     ▼            │
+utils/gp/v51/     utils/mcts/v2/      │
+GPEngineV51       MCTSEngine          │
+   └──────────┬──────────┘            │
+              └────── 共享评估硬件 ────┘
 ```
 
 ## 目录结构
 
 ```
 factor/
-├── v5/                     # 主力 ←
+├── v6/                     # 主线 ← 纯评估硬件层 (唯一演进版本)
+│   ├── __init__.py         # 统一导出
+│   ├── engine.py           # FacEngine (fast/full/vector 三模式, ft2.core 驱动)
+│   ├── expression.py       # FactorExpression + _ExpressionFromAST (AST 求值)
+│   ├── fitness.py          # IndustryFitness + FitnessCalculator (面板→分数)
+│   └── hardware.py         # make_evaluator (评估硬件组装工厂)
+├── v5/                     # 冻结 (评估硬件 + GP/MCTS 搜索包装器)
 │   ├── __init__.py         # 统一导出
 │   ├── base.py             # FactorLibrary + FactorMetadata
 │   ├── engine.py           # FacEngine (fast/full/vector 三模式, ft2.core 驱动)
 │   ├── expression.py       # FactorExpression (基于 signals.v4 AST DSL)
-│   ├── gp_engine.py       # GP 因子引擎包装层 (注入因子evaluator, 核心在utils/gp/v5)
+│   ├── gp_engine.py        # GP 包装层 (核心在 utils/gp/v5)
+│   ├── mcts_engine.py      # MCTS 包装层 (核心在 utils/mcts/v1)
 │   ├── validator.py        # IC/IR/Bootstrap 检验
-│   ├── cache.py            # 因子值缓存
 │   ├── industry_fitness.py # 行业适应度 + FitnessCalculator 基类
 │   ├── knowledge.py        # 因子知识树 (FactorKnowledgeBase)
 │   ├── llm/                # LLM 因子生成器
-│   │   ├── generator.py
-│   │   ├── prompts.py
-│   │   └── eval_utils.py
 │   ├── formulas/           # 公式库 (V5 语法)
-│   │   ├── wq101.py        # WorldQuant 101 Alpha
-│   │   ├── gt191.py        # 国泰安 191 Alpha
-│   │   ├── industry.py     # 行业因子
-│   │   ├── basic.py        # 因子原子基元
-│   │   └── alpha158.py     # Qlib Alpha158
-│   ├── discovered/         # GP 发现因子存档
-│   └── 设计文档.md
+│   └── discovered/         # GP 发现因子存档
 ├── v4/                     # 保留 (与v5接口一致)
 └── v3/                     # 保留 (仅供历史测试对照)
 ```
 
 ---
 
-## 核心 API (v5)
+## 核心 API (v6，主线)
+
+v6 是纯评估硬件层，搜索算法在 `utils/gp/v51` / `utils/mcts/v2`。探索脚本自己组装 evaluator + fitness，一对多注入算法引擎。
+
+```python
+from factor.v6 import make_evaluator, IndustryFitness, FacEngine, FactorExpression
+
+# 1. 求值硬件：make_evaluator(data) → evaluator(tree) → 面板(T,N)
+evaluator = make_evaluator(data_dict)               # data 闭包，引擎零透传
+
+# 2. 适应度硬件：fitness.compute(面板) → float（两段式第二段）
+fitness = IndustryFitness(future_returns=ret_df, returns=ret_df, top_n=3)
+
+# 3. 回测硬件：FacEngine 三模式（与 v5 接口一致）
+analyzer = FacEngine.backtest(panel, assets, mode='fast', top_n=3, rebalance='W')
+
+# 4. 注入搜索引擎（一对多）
+from utils.gp.v51 import GPEngineV51
+gp = GPEngineV51(evaluator=evaluator, fitness=fitness, ...)
+
+from utils.mcts.v2 import MCTSEngine
+mcts = MCTSEngine(evaluator=evaluator, fitness=fitness, action_config=..., ...)
+```
+
+> v6 只含 engine/expression/fitness/hardware 四模块；不含搜索包装器（gp_engine/mcts_engine 已冻结在 v5）。详见 `factor/v6/__init__.py`。
+
+## 核心 API (v5，冻结)
 
 ### 0. 导入规范
 
@@ -308,7 +338,8 @@ results = quick_ic_batch(exprs, panel_data, returns)
 
 ## 注意事项
 
-- **v5 主力**：`from factor.v5 import FactorExpression, FacEngine, FactorLibrary, GPEngine`
+- **v6 主线**：`from factor.v6 import make_evaluator, IndustryFitness, FacEngine`
+- v5 冻结，接口仍可用（`from factor.v5 import FactorExpression, FacEngine, FactorLibrary, GPEngine`），新探索统一用 v6 + utils/gp/v51 / utils/mcts/v2
 - v4 保留，接口与 v5 一致，仍兼容
 - FactorExpression 是 signals.v4 Expression 的薄包装层，语法完全一致
 - FacEngine 与 signals.v4 FacEngine 架构对齐，新增 vector 纯矩阵模式
