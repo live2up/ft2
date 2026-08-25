@@ -2,6 +2,29 @@
 
 > **v2 权威规范**。AI 重点读 **registry.py**（注册表），`functions.py` 是纯计算实现细节，不需关注。
 
+## 版本说明（必读）
+
+| 目录 | 状态 | 说明 |
+|------|------|------|
+| **`v2/`** | ✅ **权威版本，统一使用** | GP v51、MCTS v2、factor v5/v6 全部 `from utils.ast.v2 import ...` |
+| `v1/` | 冻结 | 旧版本，仅 factor.v4 历史引用，不再维护 |
+| `v21/` | ❌ **不再使用** | v2 的编译加速实验变体，见下方说明 |
+
+### v21 为什么不再使用
+
+`v21/` 是 v2 的一个**编译加速实验分支**，核心差异（v21/__init__.py 自述）：
+
+1. `eval_colwise()` 预编译表达式、逐列直接调用 `compiled_fn`，省去每列 14us 的 `ast.unparse` 开销（面板级 1.1-1.4x 加速）
+2. 新增 `compile_expression()` 公开 API，供 GP 引擎外层编译一次、内层 O(1) 调用
+
+**未采用的原因**：
+
+- **收益有限**：仅面板级 `eval_colwise` 有 1.1-1.4x 加速；单次 `evaluate()` 无收益（ast.unparse 开销 14us > 编译收益 ~4us）
+- **增加复杂度**：引入 eval / eval_colwise / compile 三条求值路径，与 v2 的双路径相比维护成本更高
+- **全项目零引用**：GP v51、MCTS v2、factor v5/v6 均未迁移到 v21，仍是 `utils.ast.v2`
+
+> **结论**：新代码一律用 `utils.ast.v2`，不要 import `utils.ast.v21`。若未来确需编译加速，应把 `compile_expression` 直接合入 v2，而非维护 v21 平行分支。
+
 ## 架构
 
 | 文件 | AI 关注度 | 职责 |
