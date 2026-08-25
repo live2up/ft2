@@ -71,7 +71,7 @@ kb.record(
 通过 `FactorKnowledgeBase` 继承自动传入 ALPHA_SOURCES 7 类。
 
 ```python
-from factor.v4 import FactorKnowledgeBase
+from factor.v5 import FactorKnowledgeBase
 kb = FactorKnowledgeBase(memory_dir=PROJECT_ROOT)
 kb.record(
     session_id="sr_mom_div_0623",

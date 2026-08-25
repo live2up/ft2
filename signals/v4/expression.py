@@ -139,7 +139,7 @@ class Expression(AstExpression):
         """委托 CsResolver 正确处理截面函数 (需要完整2D面板)
 
         [重构] 2026-06-22 直接使用 utils.ast.CsResolver,
-        不再经过 factor.v4.FactorExpression 中转 (消除跨模块循环依赖)。
+        不再经过 factor.FactorExpression 中转 (消除跨模块循环依赖; factor.v4 已于 2026-08-25 归档)。
         """
         symbols = list(assets.keys())
 

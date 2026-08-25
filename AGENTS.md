@@ -1,28 +1,57 @@
 
 
-> AI 助手自动加载。**根据任务领域，按需读取对应模块的 AI.md。**
+> AI 助手自动加载。**根据任务领域，按需读取对应模块的 AI.md 以获取最新 API 速查、架构图和参数说明。**
+>
+> **版本：v4 | 更新日期：2026-08-25**
 
 ## 按需读取规则
 
 | 任务涉及 | 应先读取 |
 |----------|----------|
-| 回测引擎 / 账户管理 / 指标计算 / HTML 报告 | `core/AI.md` |
-| Notebook 可视化报告 / 图表 / 表格 | `notebook/AI.md` |
-| 因子挖掘 / GP符号回归 / 因子检验 / 因子组合 | `factor/AI.md` |
-| 择时信号 / 表达式引擎 / Walk-Forward / IC分析 | `signals/AI.md` |
+| 回测引擎 / 账户管理 / 指标计算 / 基准对比 | `core/AI.md` |
+| Notebook 可视化报告 / 图表 / 表格 / HTML 模板 | `notebook/AI.md` |
+| 因子挖掘 / 因子轮动 / 因子检验 / 适应度计算 | `factor/AI.md` |
+| 择时信号 / 表达式引擎 / Walk-Forward / 市场宽度 | `signals/AI.md` |
+| GP 遗传编程（v51 组件化引擎） | `utils/gp/AI.md` |
+| MCTS 蒙特卡洛树搜索（v2 统一架构） | `utils/mcts/mcts架构.md` |
+| 搜索契约 / orchestrator 编排 / 因子归档 | `utils/search/__init__.py` + `utils/search/规范架构.md` |
+| DSL 原语 / AST 解析 / 变量注册 | `utils/ast/functions.py` + `utils/ast/variables.py` |
 | 多模块交叉（如 信号回测→报告输出） | 按依赖顺序读取多个 AI.md |
 
-> 以上 `AI.md` 各自包含完整的 API 速查、架构图、参数说明和注意事项。
-> 不依赖 IDE 特定的 Skill 机制，跨平台、跨用户可用。
+> `utils/` 各子模块（gp/mcts/search/ast）均有独立文档。
+> **新探索统一走 v6 评估硬件 + v51 GP / v2 MCTS**，v5 冻结仅维护兼容，v3/v4 已归档。
 
 ## 快速导入
 
 ```python
 import sys; sys.path.insert(0, r'd:\01-Doc\Quant\ft2')
+
+# ── 核心回测 ──
 from core import Engine, AccountAnalyzer, context, OrderSide, BenchHolder
+
+# ── 因子轮动（v6 主线） ──
+from factor.v6 import make_evaluator, IndustryFitness, FacEngine, FactorExpression
+
+# ── 择时信号（v4 主线） ──
+from signals.v4 import Expression, SigEngine, stateful_signal
+
+# ── 搜索算法（v51 GP + v2 MCTS） ──
+from utils.gp.v51 import GPEngineV51
+from utils.mcts.v2 import MCTSEngine
+
+# ── 搜索契约与编排 ──
+from utils.search import (
+    SeedSpec, SearchReport, EvaluatorSpec, FitnessSpec,
+    ExpressionRecord, InMemoryArchive, DiversitySpec,
+    SearchEngine, IndividualLike,
+)
+from utils.search import orchestrator  # relay() GP↔MCTS 互喂种子
+
+# ── DSL 基础设施 ──
+from utils.ast import register_function, register_variable, evaluate_node
+
+# ── Notebook 报告 ──
 from notebook import Notebook
-from factor.v4 import FacEngine, FactorExpression, FactorLibrary, FactorValidator  # v4 因子
-from signals.v4 import Expression, SigEngine  # v4 择时信号
 ```
 
 ## 数据约定
@@ -32,9 +61,10 @@ from signals.v4 import Expression, SigEngine  # v4 择时信号
 
 ## 开发规范
 
-- 代码修改添加注释: `# [修复] 2026-05-29 描述`
+- 代码修改添加注释: `# [修复] 2026-05-29 描述`（或 `# [新增]`），格式 `[类型] 日期 描述`
 - 修改前先读取源码确认
 - 临时脚本/测试文件放 `tmp/` 目录，根目录保持整洁
+- 修改引擎核心/公契约前，先与用户讨论方案（用户红线：未明确要求修改时不得直接改代码）
 
 ## 外部模块调用准则
 
@@ -61,11 +91,10 @@ AI Agent 或外部项目调用 ft2 时，遵循以下原则保障上下文沟通
 from signals.v4 import stateful_signal, SigEngine
 signal = stateful_signal(data, buy_expr, sell_expr, max_hold=10)
 r = SigEngine.backtest(signal, data, mode='fast')
-
-# 好 — 直接调 factor.v4，无中间函数
-from factor.v4 import FactorExpression, FacEngine
+# 好 — 直接调 factor.v6，无中间函数
+from factor.v6 import FactorExpression, FacEngine
 panel = FactorExpression("cs_rank(ts_roc(CLOSE, 20))").evaluate_ranked(data)
-r = FacEngine.backtest(panel, assets, top_n=3, mode='full')
+r = FacEngine.backtest(panel, assets, top_n=3, mode='fast')
 
 # 坏 — 又包一层，Agent 需要学两套 API
 def my_backtest(data, b, s):
@@ -81,7 +110,7 @@ r = my_backtest(data, buy_expr, sell_expr)
 signal = stateful_signal(data, buy_expr, sell_expr, extra_features=ef)
 r = SigEngine.backtest(signal, data, mode='fast', start_date=start_date)
 
-# 好 — factor.v4 显式传参
+# 好 — factor.v6 显式传参
 r = FacEngine.backtest(panel, assets, top_n=3, mode='full',
     bench_label='399317.SZ', fee_config={'commission_rate': 0.0003})
 
@@ -90,16 +119,16 @@ def stateful_engine(data, buy, sell):
     return stateful_signal(data, buy, sell, extra_features=extra_features)  # extra_features 从哪来？
 ```
 
-### 4. 能用 v4 就用 v4
+### 4. 能主线就用主线
 
-ft2 已有功能的不要手写：
+ft2 已有功能的不要手写。主线版本：`core`（v3）、`signals.v4`、`factor.v6`、`utils.gp.v51`、`utils.mcts.v2`。
 
 ```python
-# 好 — 用 v4 现成函数
+# 好 — 用现成函数
 from signals.v4.validate import signal_correlation
 corr = signal_correlation(signals, data)
 
-from factor.v4 import FactorExpression
+from factor.v6 import FactorExpression
 panel = FactorExpression("cs_rank(ts_roc(CLOSE, 20))").evaluate_ranked(data)
 
 # 坏 — 自实现同样逻辑
@@ -113,21 +142,25 @@ def my_momentum(data):
 ### 5. 保持 import 链简单
 
 ```python
-# 好 — 直接从 v4 顶层导入
+# 好 — 直接从顶层导入
 from signals.v4 import stateful_signal, SigEngine
-from factor.v4 import FacEngine, FactorExpression
+from factor.v6 import FacEngine, FactorExpression
+from utils.gp.v51 import GPEngineV51
+from utils.mcts.v2 import MCTSEngine
+from utils.search import SeedSpec, SearchReport, ExpressionRecord, InMemoryArchive
 
 # 坏 — 多层 import 跳转
 from signals.v4.expression import stateful_signal
 from signals.v4.engine import SigEngine
-from factor.v4.engine import FacEngine
-from factor.v4.expression import FactorExpression
+from factor.v6.expression import FactorExpression
+from utils.gp.v51.engine import GPEngineV51
 ```
 
 ### 6. 调用链不超过 2 层
 
 ```
-  模板 -> signals.v4          ✓ 好
-  模板 -> factor.v4           ✓ 好
-  模板 -> 自封装层 -> v4      ✗ 中间层无新增价值
+  模板 -> signals.v4            ✓ 好
+  模板 -> factor.v6             ✓ 好
+  模板 -> utils.gp.v51          ✓ 好（搜索直接注入评估硬件，不经 v5 包装层）
+  模板 -> 自封装层 -> v4        ✗ 中间层无新增价值
 ```

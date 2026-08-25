@@ -495,7 +495,7 @@ nb.export_html()  # → 输出到当前脚本所在目录
 5. **三种回测模式** — `full` (AccountManager, 精确), `fast` (FastAccount, 8~28x), `vector` (矩阵运算, 73x)
    - full: 完整 TradeRecord + snapshots，用于最终验证和报告
    - fast: 事件驱动 + 价格缓存，通用策略兜底
-   - vector: 跳过事件循环，仅 factor/v4 因子轮动，适合扫描/GP 初筛
+   - vector: 跳过事件循环，仅 factor/v5（冻结）因子轮动，适合扫描/GP 初筛
 6. **初始快照独立** — `init_snapshot(start_time前一根真实bar)` 作为 `snapshots[0]`，分析层零推断、零补偿
 7. **缓存实例化隔离** — `_cache`/`bar_data_set`/`account` 归 Engine 实例所有，多引擎天然隔离，无需 `account.reset()`
 8. **基准＝真实策略** — `BenchHolder` 走与主策略相同的引擎+数据+账户通道，对比结果无偏差
