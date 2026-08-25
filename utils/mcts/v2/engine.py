@@ -29,6 +29,7 @@ from .config import EngineConfig, ActionConfig
 from .dedup import SubtreeHasher, FrequentSubtreeMonitor
 from .cache import SimpleFitnessCache
 from utils.ast.surgery import _canonicalize_key, _expr_str
+from utils.ast.v2.dsl import ast_node_count
 from utils.ast.constraints import ConstraintManager
 from utils.search import SearchReport, SeedSpec, ExpressionRecord
 from .selection import SelectionStrategy, BayesianUCB
@@ -107,6 +108,11 @@ class MCTSEngine:
         # 种子（契约1 直接用 SeedSpec，缺省 'CLOSE' 兜底）
         self.metric = metric or ''
         self.seeds: List[SeedSpec] = list(seeds) if seeds else [SeedSpec(expression='CLOSE')]
+        # [新增] 2026-08-25 P0-C: 种子父签名映射（lineage 透传，relay 已规范化 parent_sigs）
+        self._seed_parent_sigs = {
+            str(s.expression): tuple((s.meta or {}).get('lineage', {}).get('parent_sigs', []))
+            for s in self.seeds
+        }
 
         # 统计
         self.stats = {
@@ -221,13 +227,16 @@ class MCTSEngine:
             if node.parent is not None:
                 parent_sig = node.parent.signature or _canonicalize_key(node.parent.tree)
                 parent_sigs = (parent_sig,)
+            elif node.is_seed:
+                # [新增] 2026-08-25 P0-C: 种子节点保留接力谱系（lineage 透传）
+                parent_sigs = self._seed_parent_sigs.get(node.expression, ())
             record = ExpressionRecord(
                 signature=sig,
                 expression=node.expression,
                 parent_sigs=parent_sigs,
                 edge='mcts_expand',
                 depth=node.depth,
-                node_count=len(node.tree.body.__dict__) if hasattr(node.tree, 'body') else 0,
+                node_count=ast_node_count(node.tree),
                 fitness=node.fitness,
                 metric=self.metric,
                 source='mcts/v2',

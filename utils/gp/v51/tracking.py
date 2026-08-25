@@ -15,6 +15,7 @@ import numpy as np
 import ast as ast_module
 
 from .config import Individual
+from utils.ast.surgery import _canonicalize_key
 
 
 # ============================================================
@@ -97,7 +98,14 @@ class BestTracker:
             self._add_to_pool(ind)
 
     def _add_to_pool(self, ind: Individual):
-        sig = getattr(ind, '_sig', str(ind.expression_str)[:60])
+        # [修复] 2026-08-25 统一签名体系：优先 _sig → Individual.signature → canonicalize key
+        # 与 _register_to_archive 的签名一致（原 expression_str[:60] 截断与 archive 不一致）
+        sig = getattr(ind, '_sig', '') or getattr(ind, 'signature', '')
+        if not sig:
+            try:
+                sig = _canonicalize_key(ind.tree)
+            except Exception:
+                sig = str(ind.expression_str)[:60]  # 非法树兜底
 
         # [新增] 2026-08-25 契约5 多样性去重：注入 diversity 时用距离判断
         if self._diversity is not None and self.best_pool:

@@ -17,6 +17,7 @@ import random
 import logging
 
 from utils.ast.v2.dsl import parse_expression, ast_depth, ast_node_count
+from utils.ast.surgery import _canonicalize_key
 
 logger = logging.getLogger(__name__)
 
@@ -167,12 +168,21 @@ class Individual:
 
     @staticmethod
     def from_expr(expr_str: str, generation: int = 0, is_seed: bool = False) -> 'Individual':
-        """从表达式字符串创建个体"""
+        """从表达式字符串创建个体
+
+        [修复] 2026-08-25 填 signature（canonicalize key）：统一 GP 签名体系，
+        BestTracker 去重 / to_search_report meta / archive 注册三方对齐。
+        """
         tree = parse_expression(expr_str)
+        try:
+            sig = _canonicalize_key(tree)
+        except Exception:
+            sig = expr_str  # 非法树兜底
         return Individual(
             tree=tree, expression_str=expr_str,
             depth=ast_depth(tree), node_count=ast_node_count(tree),
             generation=generation, is_seed=is_seed,
+            signature=sig,
         )
 
 

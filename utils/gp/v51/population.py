@@ -91,6 +91,8 @@ class PopulationManager:
                 continue
             ind.fitness = self._evaluate(ind)
             ind._seed_source = getattr(spec, 'source', '')  # [契约1] 保留溯源
+            # [新增] 2026-08-25 P0-C: 保留种子父签名（lineage 透传，relay 已规范化 parent_sigs）
+            ind._seed_parent_sigs = tuple((spec.meta or {}).get('lineage', {}).get('parent_sigs', []))
             population.append(ind)
         # motif 种子补足配额（str，来源 motif 库，source 标 'motif'）
         for expr in motif_exprs[:max(0, seed_count - len(seed_specs))]:

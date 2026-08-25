@@ -312,7 +312,8 @@ class GPEngineV51:
             record = ExpressionRecord(
                 signature=sig,
                 expression=_expr_str(ind.tree),
-                parent_sigs=(),  # GP 种群进化无显式父→子边
+                # [新增] 2026-08-25 P0-C: 种子个体保留接力谱系（lineage 透传）
+                parent_sigs=getattr(ind, '_seed_parent_sigs', ()) or (),
                 edge='gp_evolve',
                 depth=ind.depth,
                 node_count=ind.node_count,
