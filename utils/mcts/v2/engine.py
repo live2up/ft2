@@ -44,12 +44,12 @@ class MCTSEngine:
     """
 
     def __init__(self,
-                 # ── 核心注入（必须）──
+                 # ── 1. 评估管道（契约3，必须）──
                  evaluator,              # evaluator(tree) → evaluated
                  fitness,                # fitness.compute(evaluated) → score
-                 action_config: ActionConfig,            # 动作空间边界
+                 action_config: ActionConfig,            # 搜索空间边界
 
-                 # ── 可选策略注入──
+                 # ── 2. 可替换策略（Protocol，可选，None=默认）──
                  selection: Optional[SelectionStrategy] = None,  # 默认 BayesianUCB
                  validator=None,                         # ValidationStrategy（可选）
                  # [P0] 2026-08-25 统一参数命名: constraint_mgr→constraint_manager
@@ -58,20 +58,18 @@ class MCTSEngine:
                  cfg_grammar=None,  # [兼容] 旧参数，自动包装进 ConstraintManager
                  semantic_validator=None,  # [兼容] 旧参数，自动包装进 ConstraintManager
                  subtree_monitor: Optional[FrequentSubtreeMonitor] = None,
-
-                 # ── [P1] 2026-08-25 状态管理器可注入 ──
-                 best_tracker: Optional[BestTracker] = None,
                  cache=None,  # FitnessCache Protocol 实现，None=SimpleFitnessCache
 
-                 # ── [P2] 2026-08-25 契约6 因子归档（可选）──
-                 archive=None,
+                 # ── 3. 状态管理器（Protocol，可选，None=默认）──
+                 best_tracker: Optional[BestTracker] = None,
+                 archive=None,           # 契约6 ExpressionArchive
+                 diversity=None,         # 契约5 DiversitySpec（相似度折扣用，None=内部创建 StructuralDiversity）
 
-                 # ── 引擎参数──
+                 # ── 4. 运行参数（值类型，可选）──
                  config: Optional[EngineConfig] = None,
-                 # ── 种子（[契约1] List[SeedSpec]，不再兼容 str）──
-                 seeds: Optional[List[SeedSpec]] = None,
-                 # ── 评分体系标签（[契约2] 用于 SearchReport 输出）──
-                 metric: str = '',
+                 seeds: Optional[List[SeedSpec]] = None,   # 契约1 List[SeedSpec]
+                 metric: str = '',                          # 契约2 评分标签
+                 random_seed: Optional[int] = None,         # 统一随机种子，优先级 > config.seed
                  ):
         # 必需
         self.evaluator = evaluator
@@ -95,6 +93,10 @@ class MCTSEngine:
         # [P2] 2026-08-25 契约6 因子归档（可选）
         self.archive = archive
 
+        # [基础协议] 2026-08-25 契约5 多样性度量（可选）：
+        # 注入时供 _compute_similarity_discount 使用，不注入时内部创建 StructuralDiversity
+        self._diversity = diversity
+
         # [P1] 2026-08-25 状态管理器可外部注入（None=默认实例，向后兼容）
         self.best_tracker = best_tracker or BestTracker(
             best_pool_size=self.config.best_pool_size,
@@ -106,8 +108,9 @@ class MCTSEngine:
         # [P1] 2026-08-25 缓存可外部注入（None=SimpleFitnessCache，向后兼容）
         self._cache = cache or SimpleFitnessCache()
 
-        # 随机数
-        self._rng = random.Random(self.config.seed)
+        # [基础协议] 2026-08-25 统一随机种子: random_seed 优先，回退 config.seed
+        # 原因: 与 GP v51 的 random_seed= 构造参数对齐
+        self._rng = random.Random(random_seed if random_seed is not None else self.config.seed)
 
         # 种子（[契约1] 2026-08-13 直接用 SeedSpec，缺省 'CLOSE' 兜底）
         self.metric = metric or ''
@@ -317,12 +320,17 @@ class MCTSEngine:
         仅池≥3 才计算；基于子树哈希 Jaccard 相似度；<80% 不扣，≥80% 轻度扣。
         [归位] 2026-08-17 子树哈希度量归位到契约 5（utils/search/diversity.py
         的 StructuralDiversity），行为与旧版 SubtreeHasher 实现完全一致。
+        [基础协议] 2026-08-25 优先使用注入的 diversity（契约5），不注入时内部创建。
         """
         pool = self.best_tracker.top()
         if len(pool) < 3:
             return 1.0
-        from utils.search.diversity import StructuralDiversity
-        div = StructuralDiversity()
+        # [基础协议] 2026-08-25 优先用注入的 diversity，回退到内部创建
+        if self._diversity is not None:
+            div = self._diversity
+        else:
+            from utils.search.diversity import StructuralDiversity
+            div = StructuralDiversity()
         max_sim = 0.0
         for best_node in pool[:5]:  # Top-5 冠军
             try:
