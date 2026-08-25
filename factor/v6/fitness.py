@@ -31,6 +31,8 @@ import pandas as pd
 from typing import Dict, Optional, Tuple
 
 from .engine import FacEngine
+# [新增] 2026-08-25 契约3 多指标载体（compute_report 返回）
+from utils.search.evaluator import FitnessReport
 
 
 class FitnessCalculator:
@@ -216,34 +218,53 @@ class IndustryFitness(FitnessCalculator):
 
         return True, stats
 
-    def compute(self, factor_values: np.ndarray) -> float:
-        """主入口: 自适应评估
+    def compute_report(self, factor_values: np.ndarray) -> FitnessReport:
+        """主入口: 自适应评估（多指标版，契约3 compute_report）
+
+        [新增] 2026-08-25 从 compute() 重构：保留所有中间指标到 meta，
+        供诊断（为什么被拒）/报告/多样性消费。compute() 内部调本方法取 .score。
+
+        meta 约定键:
+          N / valid / icir / hr / yearly_stability / ic_gate_passed / sharpe
 
         N < 50:   废因子过滤 → 快速Sharpe
         N 50~100: IC门控(宽松) → 快速Sharpe
         N ≥ 100:  IC门控(严格) → 快速Sharpe
 
-        注意: factor_values 必须与 future_returns 行列对齐（compute 开头显式校验）。
+        注意: factor_values 必须与 future_returns 行列对齐（开头显式校验）。
         """
         self._assert_aligned(factor_values)
 
         if not self._validate(factor_values):
-            return -999.0
+            return FitnessReport(score=-999.0, meta={'valid': False})
 
         N = factor_values.shape[1]
+        meta = {'N': N, 'valid': True}
 
         # IC门控(N ≥ 50时)
         if N >= 50:
             passed, stats = self._ic_gate(factor_values, N)
+            meta.update(stats)  # icir / hr / yearly_stability
+            meta['ic_gate_passed'] = passed
             if not passed:
-                return -999.0
+                return FitnessReport(score=-999.0, meta=meta)
 
         # Pipeline Sharpe
         try:
-            return self._pipeline_sharpe(factor_values)
+            sharpe = self._pipeline_sharpe(factor_values)
         except Exception as e:
             logger.debug(f"IndustryFitness 快速Sharpe失败: {e}")
-            return -999.0
+            sharpe = -999.0
+        meta['sharpe'] = sharpe
+        return FitnessReport(score=sharpe, meta=meta)
+
+    def compute(self, factor_values: np.ndarray) -> float:
+        """主入口: 自适应评估（单指标版，契约3 compute）
+
+        [重构] 2026-08-25 内部调 compute_report 取 .score，避免重复计算。
+        引擎只消费 float，多指标在 compute_report 里。
+        """
+        return self.compute_report(factor_values).score
 
     @property
     def mode_label(self) -> str:
