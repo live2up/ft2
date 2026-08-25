@@ -14,8 +14,10 @@ import time
 import numpy as np
 
 from .config import Individual, TreeGenConfig
-from utils.ast.surgery import _expr_str
-from utils.search import SearchReport, SeedSpec
+from utils.ast.surgery import _expr_str, _canonicalize_key
+from utils.search import SearchReport, SeedSpec, ExpressionRecord
+# [新增] 2026-08-25 契约5/6 消费
+from utils.search.diversity import StructuralDiversity
 
 from .config import EvolutionConfig
 from .selection import SelectionStrategy, selection_for_config
@@ -67,12 +69,24 @@ class GPEngineV51:
                  island_manager: IslandManager = None,
                  stagnation_detector: StagnationDetector = None,
                  constraint_manager = None,
+                 # ── [新增] 2026-08-25 P1: 状态管理器可注入 ──
+                 best_tracker: BestTracker = None,
+                 population_manager: PopulationManager = None,
+                 # ── [新增] 2026-08-25 P2: 契约5 多样性度量（注入 best_tracker 时生效）──
+                 diversity=None,
+                 # ── [新增] 2026-08-25 P2: 契约6 因子归档 ──
+                 archive=None,
                  # ── 种子（[契约1] List[SeedSpec]，不再用 str）──
                  seeds: List[SeedSpec] = None,
                  # ── 评分体系标签（[契约2] 用于 SearchReport）──
                  metric: str = '',
                  random_seed: int = None):
-        """全部 DI，无隐式依赖。data 由调用方闭包进 evaluator（契约3 收敛）。"""
+        """全部 DI，无隐式依赖。data 由调用方闭包进 evaluator（契约3 收敛）。
+
+        [新增] 2026-08-25 P1: best_tracker/population_manager 可外部注入（None=默认实例）。
+        [新增] 2026-08-25 P2: diversity（契约5）注入 best_tracker 做多样性去重。
+        [新增] 2026-08-25 P2: archive（契约6）注入后每次评估自动注册 ExpressionRecord。
+        """
 
         self.evo_config = evo_config or EvolutionConfig()
         self.tree_config = tree_config or TreeGenConfig()
@@ -81,8 +95,6 @@ class GPEngineV51:
         self.rng = np.random.default_rng(random_seed)
 
         # ── 策略注入 ──
-        # [重构] 2026-08-17 两段式：evaluator(tree)→面板 + fitness.compute(面板)→分数
-        # 均外部注入（None=评估判 -999），废弃残缺的 DefaultGPFEvaluator 默认值。
         s_cfg = self.evo_config
         self.evaluator = evaluator
         self.fitness = fitness
@@ -112,9 +124,16 @@ class GPEngineV51:
             StagnationDetector(threshold=s_cfg.stagnation_threshold))
         self.constraint_manager = constraint_manager  # None = 不启用约束
 
-        # ── 状态管理器 ──
-        self.best_tracker = BestTracker()
-        self.population = PopulationManager(
+        # ── [新增] 2026-08-25 P2: 契约6 因子归档（可选）──
+        self.archive = archive
+
+        # ── 状态管理器（P1: 可外部注入）──
+        # [新增] 2026-08-25 best_tracker 支持契约5 diversity 注入做多样性去重
+        self.best_tracker = best_tracker or BestTracker(
+            max_pool_size=s_cfg.population_size,
+            diversity=diversity,
+        )
+        self.population = population_manager or PopulationManager(
             tree_config=self.tree_config, rng=self.rng,
             evaluator=self.evaluator, fitness=self.fitness,
             quick_filter=self.quick_filter,
@@ -194,6 +213,9 @@ class GPEngineV51:
 
             # 2e. 记录最优
             self.best_tracker.update(flat_pop)
+            # [新增] 2026-08-25 P2: 契约6 评估后注册 ExpressionRecord
+            if self.archive is not None:
+                self._register_to_archive(flat_pop)
 
             gen_et = time.time() - gen_start
             if verbose and gen % 5 == 0:
@@ -269,6 +291,32 @@ class GPEngineV51:
     # ════════════════════════════════════════════════════════════════════════
     # 内部方法
     # ════════════════════════════════════════════════════════════════════════
+
+    # ── [新增] 2026-08-25 P2: 契约6 因子归档注册 ──
+
+    def _register_to_archive(self, population: List[Individual]):
+        """将种群中有效个体注册到 ExpressionArchive（契约6）。
+
+        [新增] 2026-08-25 引擎消费契约6：每次评估后自动注册，
+        建立实时 DAG 谱系。archive 为 None 时无操作。
+        """
+        for ind in population:
+            if ind.fitness is None or ind.fitness < -900:
+                continue
+            sig = getattr(ind, '_sig', '') or _canonicalize_key(ind.tree)
+            record = ExpressionRecord(
+                signature=sig,
+                expression=_expr_str(ind.tree),
+                parent_sigs=(),  # GP 种群进化无显式父→子边
+                edge='gp_evolve',
+                depth=ind.depth,
+                node_count=ind.node_count,
+                fitness=ind.fitness,
+                metric=self.metric,
+                source='gp/v51',
+                meta={'generation': ind.generation, 'is_seed': ind.is_seed},
+            )
+            self.archive.register(record)
 
     def _get_motif_seeds(self) -> List[str]:
         """获取 Motif 种子（v5 _get_motif_seeds 简化版）"""

@@ -1,23 +1,21 @@
 """
 utils/search/evaluator.py — 契约3：评估管道规范
 =============================================================================
-[新增] 2026-08-13 依据《规范架构.md》契约3 实现。待审核，未接入任何引擎。
+[新增] 2026-08-13 依据《规范架构.md》契约3 实现。
+[收敛] 2026-08-17 GP v51 评估器签名已收敛为 evaluator(tree)，与 MCTS v2 一致。
 
 定位:
   契约3 是唯一真正跨内核复用的"硬件"——tree → 因子面板 → 分数。
   本文件只定义协议（数据流约定），不绑定任何具体类/实现。
 
-数据流（统一签名）:
+数据流（统一签名，GP v51 + MCTS v2 均已符合）:
   evaluator(tree)      → np.ndarray      # 因子面板 (T, N)
   fitness.compute(面板) → float           # 分数
-
-现状差异（待收敛，属契约3 自身的既有改动，与 LLM 无关）:
-  - MCTS v2: evaluator(tree) + fitness.compute(...)   ✅ 已符合
-  - GP v51:  evaluator(data, individual, engine)        ⚠️ 需收敛为 tree
 
 说明:
   协议只约束"调用形状"，不约束内部实现。接入时各内核用自己的实现
   注入即可（评估/求值器可替换，与 GP/MCTS 现有 DI 模式一致）。
+  data 由调用方闭包（make_evaluator(data) → evaluator(tree)），引擎不持有 data。
 """
 
 from typing import Any, Protocol, runtime_checkable

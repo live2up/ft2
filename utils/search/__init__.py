@@ -1,11 +1,12 @@
 """
-utils/search/ — 规范架构的公共契约实现（契约1-5）
+utils/search/ — 规范架构的公共契约实现（契约1-6）
 =============================================================================
 [新增] 2026-08-13 依据《规范架构.md》实现。
 [更新] 2026-08-17 契约5（多样性度量）落地；GP/MCTS 已接入契约1/2/3。
+[更新] 2026-08-25 契约6（因子记录 + 因子存储）落地；统一因子发现的数据层。
 
 本包只定义"边界格式 + 语义约定"，不定义消费策略。
-本包 import 不触发任何引擎（orchestrator / diversity 均用延迟 import 保证此点）。
+本包 import 不触发任何引擎（orchestrator / diversity / archive 均用延迟 import 保证此点）。
 
 模块一览:
   seed_spec.py      契约1: SeedSpec 种子接力格式 + 缓存指纹
@@ -13,12 +14,13 @@ utils/search/ — 规范架构的公共契约实现（契约1-5）
   evaluator.py      契约3: 评估管道协议（tree → 面板 → 分数）
   llm_interface.py  契约4: LLMProvider 协议 + LLM 输出解析 + FeedbackSpec
   diversity.py      契约5: 多样性度量（Structural/Value/TreeEdit）
+  archive.py        契约6: ExpressionRecord 表达式记录 + ExpressionArchive 归档协议
   orchestrator.py   编排层（非契约）: relay() 实现 GP↔MCTS 互喂种子，延迟 import 引擎
 
 接入约定:
   各内核（GP/MCTS/LLM/空间工程师）通过本包消费种子、产出报告、复用评估
-  协议；接入点由各内核自定，本包不规定"怎么做"。
-  注意：本包 import 不触发任何引擎（orchestrator / diversity 用延迟 import 保证此点）。
+  协议、注册因子记录；接入点由各内核自定，本包不规定"怎么做"。
+  注意：本包 import 不触发任何引擎（orchestrator / diversity / archive 用延迟 import 保证此点）。
 """
 
 from .seed_spec import (
@@ -55,6 +57,13 @@ from .diversity import (
     ValueDiversity,
     TreeEditDiversity,
 )
+from .archive import (
+    ExpressionRecord,
+    ExpressionArchive,
+    InMemoryArchive,
+)
+# [新增] 2026-08-25 引擎插件协议（非契约，消费契约1/2）
+from .engine_spec import SearchEngine
 
 __all__ = [
     # 契约1
@@ -71,4 +80,8 @@ __all__ = [
     'parse_llm_seeds', 'feedback_specs_from_report',
     # 契约5
     'DiversitySpec', 'StructuralDiversity', 'ValueDiversity', 'TreeEditDiversity',
+    # 契约6
+    'ExpressionRecord', 'ExpressionArchive', 'InMemoryArchive',
+    # 引擎协议
+    'SearchEngine',
 ]

@@ -1,16 +1,49 @@
 """
-utils/gp/v51/population.py — 种群管理器
+utils/gp/v51/population.py — 种群管理器 + 协议
 =============================================================================
 [新增] 2026-08-10 从 v5 engine._fill_one_population / _next_generation 等提取。
+[新增] 2026-08-25 提取 PopulationStrategy Protocol，使种群管理可替换。
 """
 
-from typing import List, Optional, Callable, Any
+from typing import List, Optional, Callable, Any, Protocol, runtime_checkable
 import copy
 import numpy as np
 
 from .config import Individual, TreeGenConfig
 from .evaluator import evaluate_individual
 
+
+# ============================================================
+# [新增] 2026-08-25 PopulationStrategy Protocol — 种群管理插件协议
+# 替换场景：稳态→代际→精英→多目标排序
+# ============================================================
+
+@runtime_checkable
+class PopulationStrategy(Protocol):
+    """种群管理协议：初始化 + 代际更替。
+
+    引擎通过 fill_population() 初始化，通过 next_generation() 进化。
+    """
+
+    def fill_population(self, target_size: int, seed_ratio: float = 0.1,
+                        seeds: List = None,
+                        motif_seeds: List[str] = None) -> List[Individual]:
+        """初始化种群。"""
+        ...
+
+    def next_generation(self, population: List[Individual],
+                        config, selection, crossover, mutation,
+                        explore_ratio: float = 0.15,
+                        elite_ratio: float = 0.1,
+                        random_inject_ratio: float = 0.03,
+                        gen: int = 0) -> List[Individual]:
+        """生成下一代。"""
+        ...
+
+
+# ============================================================
+# 默认实现
+# ============================================================
 
 class PopulationManager:
     """种群初始化 + 代际管理

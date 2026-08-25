@@ -1,12 +1,47 @@
 """
-utils/gp/v51/stagnation.py — 停滞检测 + 算子自适应
+utils/gp/v51/stagnation.py — 停滞检测 + 协议
 =============================================================================
 [新增] 2026-08-10 从 v5 engine._adapt_operators 提取。
+[新增] 2026-08-25 提取 StagnationStrategy Protocol，使停滞检测可替换。
 """
 
-from typing import Dict, Optional
+from typing import Dict, Optional, Protocol, runtime_checkable
 import numpy as np
 
+
+# ============================================================
+# [新增] 2026-08-25 StagnationStrategy Protocol — 停滞检测插件协议
+# 替换场景：固定阈值→自适应→贝叶斯优化→early stopping
+# ============================================================
+
+@runtime_checkable
+class StagnationStrategy(Protocol):
+    """停滞检测协议：监控搜索进展，动态调整算子概率。
+
+    引擎每代调用 update()，获取动态调整后的交叉/变异概率。
+    """
+
+    def update(self, gen_best_fitness: float) -> Dict[str, float]:
+        """输入当前代最优 fitness，返回动态调整后的算子概率。
+
+        Returns:
+            {'mutation_prob': float, 'crossover_prob': float}
+        """
+        ...
+
+    @property
+    def stagnant_gens(self) -> int:
+        """当前连续停滞代数。"""
+        ...
+
+    def reset(self) -> None:
+        """重置状态。"""
+        ...
+
+
+# ============================================================
+# 默认实现
+# ============================================================
 
 class StagnationDetector:
     """停滞检测器

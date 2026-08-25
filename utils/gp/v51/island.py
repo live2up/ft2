@@ -1,16 +1,48 @@
 """
-utils/gp/v51/island.py — 岛屿模型管理器
+utils/gp/v51/island.py — 岛屿模型管理器 + 协议
 =============================================================================
 [新增] 2026-08-10 从 v5 engine._migrate 提取。
+[新增] 2026-08-25 提取 IslandStrategy Protocol，使岛屿模型可替换。
 num_islands=1 → 关闭岛屿模型，等价于单一种群。
 """
 
-from typing import List, Optional
+from typing import List, Optional, Protocol, runtime_checkable
 import copy as _copy
 import numpy as np
 
 from .config import Individual
 
+
+# ============================================================
+# [新增] 2026-08-25 IslandStrategy Protocol — 岛屿模型插件协议
+# 替换场景：单岛→多岛→自适应迁移策略→拓扑岛屿
+# ============================================================
+
+@runtime_checkable
+class IslandStrategy(Protocol):
+    """岛屿模型协议：种群分割 + 周期性迁移。
+
+    实现者自由选择迁移拓扑（环形/星形/全连接）和选择策略。
+    """
+
+    @property
+    def enabled(self) -> bool:
+        """是否启用岛屿模型（num_islands>1）。"""
+        ...
+
+    def split(self, population: List[Individual]) -> List[List[Individual]]:
+        """将种群分割到各岛屿。"""
+        ...
+
+    def migrate(self, current_gen: int,
+                islands: List[List[Individual]]) -> List[List[Individual]]:
+        """周期性迁移：各岛屿交换个体。"""
+        ...
+
+
+# ============================================================
+# 默认实现
+# ============================================================
 
 class IslandManager:
     """岛屿模型：多子种群并行进化 + 周期性迁移。

@@ -1,10 +1,11 @@
 """
-utils/gp/v51/motif.py — Motif 库（高频 AST 子结构复用）
+utils/gp/v51/motif.py — Motif 库 + 协议
 =============================================================================
 [新增] 2026-08-10 从 v5 engine._update_motif_library / _get_motif_seeds 提取。
+[新增] 2026-08-25 提取 MotifStrategy Protocol，使 Motif 库可替换。
 """
 
-from typing import List, Dict, Set, Optional
+from typing import List, Dict, Set, Optional, Protocol, runtime_checkable
 from collections import Counter
 import hashlib
 import ast as ast_module
@@ -12,6 +13,36 @@ import numpy as np
 
 from .config import Individual
 
+
+# ============================================================
+# [新增] 2026-08-25 MotifStrategy Protocol — Motif 库插件协议
+# 替换场景：频率统计→IC加权→结构签名→外部预训练 motif
+# ============================================================
+
+@runtime_checkable
+class MotifStrategy(Protocol):
+    """Motif 库协议：跟踪高频子结构，产出复用种子。
+
+    引擎在每代结束后调用 update()，在初始化时调用 get_seeds()。
+    """
+
+    def update(self, population: List[Individual], current_gen: int) -> None:
+        """从种群中提取/更新 motif 库。"""
+        ...
+
+    def get_seeds(self, count: int, max_depth: int = 6) -> List[str]:
+        """获取 top-k 高频子结构作为种子表达式。"""
+        ...
+
+    @property
+    def size(self) -> int:
+        """当前 motif 库大小。"""
+        ...
+
+
+# ============================================================
+# 默认实现
+# ============================================================
 
 class MotifLibrary:
     """高频子结构库：跟踪子树出现频率，发现有效 pattern 复用为种子。

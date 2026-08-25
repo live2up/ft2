@@ -1,21 +1,49 @@
 """
-core/actions.py — MCTS 搜索动作空间（7 种局部变换，v1 搬运）
+core/actions.py — MCTS 搜索动作空间（7 种局部变换）+ 协议
 =============================================================================
 
 [搬运] 2026-08-06 从 utils/mcts/v1/actions.py 搬运，逻辑不变。
 [收敛] 2026-08-07 手术函数改从 utils/ast.surgery 导入（原 ast_utils.py 已删除）。
+[新增] 2026-08-25 提取 ActionSpace Protocol，使动作空间可替换。
 """
 
 import ast
 import copy
 import random
-from typing import Optional, List, Tuple
+from typing import Optional, List, Tuple, Protocol, runtime_checkable
 
 from utils.ast.surgery import (
     _simplify_ast, _collect_replaceable, _replace_subtree,
     _walk_nodes,
 )
 from .config import ActionConfig
+
+
+# ============================================================
+# [新增] 2026-08-25 ActionSpace Protocol — 动作空间插件协议
+# 替换场景：7种AST动作→语义感知动作→LLM引导动作
+# ============================================================
+
+@runtime_checkable
+class ActionSpace(Protocol):
+    """动作空间协议：定义可用的局部变换操作。
+
+    引擎在 expand 时调用 get_available_actions() 获取可用动作列表，
+    通过 apply_action() 执行具体变换。
+    """
+
+    def get_available_actions(self, config: ActionConfig,
+                              enable_graft: bool = False) -> List[str]:
+        """获取可用动作名列表。"""
+        ...
+
+    def apply_action(self, action_name: str,
+                     tree: ast.Expression,
+                     config: ActionConfig,
+                     rng: random.Random,
+                     best_pool: Optional[List] = None) -> Optional[ast.Expression]:
+        """执行动作，返回新 AST 树。失败返回 None。"""
+        ...
 
 
 # ============================================================

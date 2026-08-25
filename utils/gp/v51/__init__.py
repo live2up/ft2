@@ -23,5 +23,20 @@ utils/gp/v51/__init__.py — GP v51 公开 API
 """
 from .config import EvolutionConfig, Individual
 from .engine import GPEngineV51
+# [新增] 2026-08-25 P0: 导出内部插件 Protocol
+from .island import IslandStrategy, IslandManager
+from .motif import MotifStrategy, MotifLibrary
+from .stagnation import StagnationStrategy, StagnationDetector
+from .tracking import BestTrackerProtocol, DirectionTrackerProtocol, BestTracker, DirectionTracker
+from .population import PopulationStrategy, PopulationManager
 
-__all__ = ['GPEngineV51', 'EvolutionConfig', 'Individual']
+__all__ = [
+    'GPEngineV51', 'EvolutionConfig', 'Individual',
+    # P0 Protocol 导出
+    'IslandStrategy', 'IslandManager',
+    'MotifStrategy', 'MotifLibrary',
+    'StagnationStrategy', 'StagnationDetector',
+    'BestTrackerProtocol', 'DirectionTrackerProtocol',
+    'BestTracker', 'DirectionTracker',
+    'PopulationStrategy', 'PopulationManager',
+]

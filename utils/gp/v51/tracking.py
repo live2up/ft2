@@ -1,12 +1,14 @@
 """
-utils/gp/v51/tracking.py — 最优追踪器 + 方向追踪器 + 代际快照
+utils/gp/v51/tracking.py — 最优追踪器 + 方向追踪器 + 协议
 =============================================================================
 [新增] 2026-08-10 从 v5 engine 中提取追踪逻辑。
+[新增] 2026-08-25 提取 BestTrackerProtocol/DirectionTrackerProtocol，
+  并在 BestTracker 中增加可选 DiversitySpec 注入（契约5 消费）。
 BestTracker: 对标 MCTS v2 BestTracker，管理 global_best + best_pool。
 DirectionTracker: 语义签名分组 + 方向权重自适应（v5 _structural_skeleton / _expr_signature）。
 """
 
-from typing import List, Dict, Optional, Tuple
+from typing import List, Dict, Optional, Tuple, Protocol, runtime_checkable, Any
 import copy as _copy
 from collections import defaultdict
 import numpy as np
@@ -15,17 +17,78 @@ import ast as ast_module
 from .config import Individual
 
 
+# ============================================================
+# [新增] 2026-08-25 BestTrackerProtocol — 最优追踪插件协议
+# 替换场景：签名去重→结构多样性去重→值相关性去重
+# ============================================================
+
+@runtime_checkable
+class BestTrackerProtocol(Protocol):
+    """最优追踪协议：维护 global_best + best_pool。
+
+    引擎每次评估后调用 update()，通过 top()/best_fitness() 查询。
+    """
+
+    def update(self, population: List[Individual]) -> None:
+        """从种群中更新最优池。"""
+        ...
+
+    def top(self, k: int = 5) -> List[Individual]:
+        """返回前 k 个个体。"""
+        ...
+
+    @property
+    def best_fitness(self) -> float:
+        """全局最优 fitness。"""
+        ...
+
+
+@runtime_checkable
+class DirectionTrackerProtocol(Protocol):
+    """方向追踪协议：分类表达式到方向标签，记录各方向最优。"""
+
+    def classify(self, individual: Individual) -> str:
+        """分类到方向标签。"""
+        ...
+
+    def update_generation(self, gen: int, population: List[Individual]) -> None:
+        """记录每代各方向最优 fitness。"""
+        ...
+
+    def direction_report(self) -> Dict[str, Dict]:
+        """生成方向报告。"""
+        ...
+
+
+# ============================================================
+# 默认实现
+# ============================================================
+
 class BestTracker:
     """全局最优追踪器（对标 MCTS v2 BestTracker）。
 
     单一职责：维护 global_best + best_pool（top-k 去重）。
+
+    [新增] 2026-08-25 支持可选 DiversitySpec 注入（契约5）：
+      - 不注入时：用 _sig 字符串精确匹配去重（原行为，向后兼容）
+      - 注入时：用 diversity.distance() 做近似去重（相似度 > 阈值视为同结构）
     """
 
-    def __init__(self, max_pool_size: int = 50):
+    def __init__(self, max_pool_size: int = 50,
+                 diversity=None, diversity_threshold: float = 0.15):
+        """
+        Args:
+            max_pool_size: 最优池容量
+            diversity: 契约5 DiversitySpec 实例（可选，None=用签名去重）
+            diversity_threshold: 多样性距离阈值，<此值视为同结构（仅 diversity 注入时生效）
+        """
         self.global_best: Optional[Individual] = None
         self.best_pool: List[Individual] = []
         self.max_pool_size = max_pool_size
         self._sig_seen: set = set()
+        # [新增] 2026-08-25 契约5 可选注入
+        self._diversity = diversity
+        self._diversity_threshold = diversity_threshold
 
     def update(self, population: List[Individual]):
         for ind in population:
@@ -35,21 +98,41 @@ class BestTracker:
 
     def _add_to_pool(self, ind: Individual):
         sig = getattr(ind, '_sig', str(ind.expression_str)[:60])
-        if sig in self._sig_seen:
-            # 同签名选最优
-            for existing in self.best_pool:
-                if getattr(existing, '_sig', '') == sig:
-                    if ind.fitness > (existing.fitness or -999.0):
-                        existing.fitness = ind.fitness
-                        existing.expression_str = ind.expression_str
-                        existing.tree = ind.tree
-                    return
-            return  # duplicate sig, already in pool
 
-        self._sig_seen.add(sig)
-        self.best_pool.append(_copy.deepcopy(ind))
-        self.best_pool.sort(key=lambda x: x.fitness or -999.0, reverse=True)
-        self.best_pool = self.best_pool[:self.max_pool_size]
+        # [新增] 2026-08-25 契约5 多样性去重：注入 diversity 时用距离判断
+        if self._diversity is not None and self.best_pool:
+            for existing in self.best_pool:
+                try:
+                    dist = self._diversity.distance(ind.tree, existing.tree)
+                    if dist < self._diversity_threshold:
+                        # 结构近似，选最优保留
+                        if ind.fitness > (existing.fitness or -999.0):
+                            existing.fitness = ind.fitness
+                            existing.expression_str = ind.expression_str
+                            existing.tree = ind.tree
+                        return
+                except Exception:
+                    continue
+            # 通过多样性检查，加入池
+            self.best_pool.append(_copy.deepcopy(ind))
+            self.best_pool.sort(key=lambda x: x.fitness or -999.0, reverse=True)
+            self.best_pool = self.best_pool[:self.max_pool_size]
+        else:
+            # 原行为：签名精确匹配去重
+            if sig in self._sig_seen:
+                for existing in self.best_pool:
+                    if getattr(existing, '_sig', '') == sig:
+                        if ind.fitness > (existing.fitness or -999.0):
+                            existing.fitness = ind.fitness
+                            existing.expression_str = ind.expression_str
+                            existing.tree = ind.tree
+                        return
+                return
+
+            self._sig_seen.add(sig)
+            self.best_pool.append(_copy.deepcopy(ind))
+            self.best_pool.sort(key=lambda x: x.fitness or -999.0, reverse=True)
+            self.best_pool = self.best_pool[:self.max_pool_size]
 
         if self.global_best is None or ind.fitness > (self.global_best.fitness or -999.0):
             self.global_best = _copy.deepcopy(ind)

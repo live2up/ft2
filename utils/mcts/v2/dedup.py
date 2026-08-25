@@ -1,15 +1,46 @@
 """
-core/dedup.py — AST 子树同构检测 + 频繁子树监控（v1 搬运）
+core/dedup.py — AST 子树同构检测 + 频繁子树监控 + 协议
 =============================================================================
 
 [搬运] 2026-08-06 从 utils/mcts/v1/dedup.py 搬运，逻辑不变。
+[新增] 2026-08-25 提取 SubtreeMonitor Protocol，使子树监控可替换。
 """
 
 import ast as ast_module
 import hashlib
 import math
-from typing import Dict, List, Set, Optional
+from typing import Dict, List, Set, Optional, Protocol, runtime_checkable
 
+
+# ============================================================
+# [新增] 2026-08-25 SubtreeMonitor Protocol — 子树监控插件协议
+# 替换场景：频率回避→结构签名去重→语义相似度过滤
+# ============================================================
+
+@runtime_checkable
+class SubtreeMonitor(Protocol):
+    """子树监控协议：跟踪子树出现频率，对频繁子树施加回避压力。
+
+    引擎在 expand 后调用 register()，在 expand 中调用 is_frequent()/get_avoidance_weight()。
+    """
+
+    def register(self, tree: ast_module.AST) -> None:
+        """注册一棵树的子树到频率表。"""
+        ...
+
+    def is_frequent(self, subtree_hash: str) -> bool:
+        """判断子树哈希是否达到频率阈值。"""
+        ...
+
+    def get_avoidance_weight(self, subtree_hash: str,
+                             base_weight: float = 1.0) -> float:
+        """获取回避权重（0~1，越低越应回避）。"""
+        ...
+
+
+# ============================================================
+# SubtreeHasher — AST 子树哈希计算器
+# ============================================================
 
 class SubtreeHasher:
     """AST 子树哈希计算器（AlphaAgent 方案）"""

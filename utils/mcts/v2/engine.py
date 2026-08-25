@@ -28,9 +28,9 @@ from .best_tracker import BestTracker
 from .config import EngineConfig, ActionConfig
 from .dedup import SubtreeHasher, FrequentSubtreeMonitor
 from .cache import SimpleFitnessCache
-from utils.ast.surgery import _canonicalize_key
+from utils.ast.surgery import _canonicalize_key, _expr_str
 from utils.ast.constraints import ConstraintManager
-from utils.search import SearchReport, SeedSpec
+from utils.search import SearchReport, SeedSpec, ExpressionRecord
 from .selection import SelectionStrategy, BayesianUCB
 
 
@@ -52,10 +52,19 @@ class MCTSEngine:
                  # ── 可选策略注入──
                  selection: Optional[SelectionStrategy] = None,  # 默认 BayesianUCB
                  validator=None,                         # ValidationStrategy（可选）
-                 constraint_mgr: Optional[ConstraintManager] = None,  # [新] 分级约束
+                 # [P0] 2026-08-25 统一参数命名: constraint_mgr→constraint_manager
+                 constraint_manager: Optional[ConstraintManager] = None,
+                 constraint_mgr=None,  # [兼容] 旧参数名，优先级低于 constraint_manager
                  cfg_grammar=None,  # [兼容] 旧参数，自动包装进 ConstraintManager
                  semantic_validator=None,  # [兼容] 旧参数，自动包装进 ConstraintManager
                  subtree_monitor: Optional[FrequentSubtreeMonitor] = None,
+
+                 # ── [P1] 2026-08-25 状态管理器可注入 ──
+                 best_tracker: Optional[BestTracker] = None,
+                 cache=None,  # FitnessCache Protocol 实现，None=SimpleFitnessCache
+
+                 # ── [P2] 2026-08-25 契约6 因子归档（可选）──
+                 archive=None,
 
                  # ── 引擎参数──
                  config: Optional[EngineConfig] = None,
@@ -74,25 +83,28 @@ class MCTSEngine:
         self.validator = validator
         self.monitor = subtree_monitor
 
-        # 约束系统统一走 ConstraintManager（分级约束，版本无关）
-        # [收敛] 2026-08-09 旧的 cfg_grammar/semantic_validator 参数自动包装，
-        # 新代码用 constraint_mgr=default_manager(...) 直接注入。
+        # [P0] 2026-08-25 统一参数命名: constraint_manager 优先，旧 constraint_mgr 兼容
+        # 原因: 与 GP v51 的 constraint_manager= 命名对齐，旧名保留向后兼容
+        cm_arg = constraint_manager if constraint_manager is not None else constraint_mgr
         self.cm = self._build_constraint_manager(
-            constraint_mgr, cfg_grammar, semantic_validator)
+            cm_arg, cfg_grammar, semantic_validator)
 
         # 参数
         self.config = config or EngineConfig()
 
-        # 状态
-        self.best_tracker = BestTracker(
+        # [P2] 2026-08-25 契约6 因子归档（可选）
+        self.archive = archive
+
+        # [P1] 2026-08-25 状态管理器可外部注入（None=默认实例，向后兼容）
+        self.best_tracker = best_tracker or BestTracker(
             best_pool_size=self.config.best_pool_size,
             enable_diverse_pool=self.config.enable_diverse_pool,
-            signature_fn=self._structural_signature,   # [修复] 2026-08-07 对齐 v1 去重签名
+            signature_fn=self._structural_signature,
         )
         self.trees: List[MCTSTree] = []
 
-        # 缓存
-        self._cache = SimpleFitnessCache()
+        # [P1] 2026-08-25 缓存可外部注入（None=SimpleFitnessCache，向后兼容）
+        self._cache = cache or SimpleFitnessCache()
 
         # 随机数
         self._rng = random.Random(self.config.seed)
@@ -159,6 +171,9 @@ class MCTSEngine:
                 self.best_tracker.update(child, trees=self.trees)
                 if self.monitor is not None:
                     self.monitor.register(child.tree)
+                # [P2] 2026-08-25 契约6: 评估后注册 ExpressionRecord
+                if self.archive is not None:
+                    self._register_to_archive(child)
 
             # 统计 + 日志 + 早停（v1 对齐）
             self._record_stats()
@@ -217,6 +232,39 @@ class MCTSEngine:
                 self.best_tracker.update(root, trees=self.trees)
                 if self.monitor is not None:
                     self.monitor.register(root.tree)
+                # [P2] 2026-08-25 契约6: 种子评估后也注册
+                if self.archive is not None:
+                    self._register_to_archive(root)
+
+    # ── [P2] 2026-08-25 契约6 因子归档注册 ──
+
+    def _register_to_archive(self, node: MCTSNode):
+        """将节点注册到 ExpressionArchive（契约6）。
+
+        [新增] 2026-08-25 引擎消费契约6：每次评估后自动注册，
+        建立实时 DAG 谱系。archive 为 None 时无操作。
+        """
+        if node.fitness is None or node.fitness < -900:
+            return
+        sig = node.signature or _canonicalize_key(node.tree)
+        parent_sigs = ()
+        if node.parent is not None:
+            parent_sig = node.parent.signature or _canonicalize_key(node.parent.tree)
+            parent_sigs = (parent_sig,)
+        record = ExpressionRecord(
+            signature=sig,
+            expression=node.expression,
+            parent_sigs=parent_sigs,
+            edge='mcts_expand',
+            depth=node.depth,
+            node_count=len(node.tree.body.__dict__) if hasattr(node.tree, 'body') else 0,
+            fitness=node.fitness,
+            metric=self.metric,
+            source='mcts/v2',
+            meta={'visits': node.visit_count, 'is_seed': node.is_seed,
+                  'outdegree': node.outdegree, 'generation': node.generation},
+        )
+        self.archive.register(record)
 
     def _evaluate_node(self, node: MCTSNode) -> float:
         """评估单节点（含缓存 + 相似度折扣），返回 score
