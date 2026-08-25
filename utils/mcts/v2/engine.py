@@ -52,11 +52,7 @@ class MCTSEngine:
                  # ── 2. 可替换策略（Protocol，可选，None=默认）──
                  selection: Optional[SelectionStrategy] = None,  # 默认 BayesianUCB
                  validator=None,                         # ValidationStrategy（可选）
-                 # [P0] 2026-08-25 统一参数命名: constraint_mgr→constraint_manager
                  constraint_manager: Optional[ConstraintManager] = None,
-                 constraint_mgr=None,  # [兼容] 旧参数名，优先级低于 constraint_manager
-                 cfg_grammar=None,  # [兼容] 旧参数，自动包装进 ConstraintManager
-                 semantic_validator=None,  # [兼容] 旧参数，自动包装进 ConstraintManager
                  subtree_monitor: Optional[FrequentSubtreeMonitor] = None,
                  cache=None,  # FitnessCache Protocol 实现，None=SimpleFitnessCache
 
@@ -76,28 +72,25 @@ class MCTSEngine:
         self.fitness = fitness
         self.action_config = action_config
 
-        # 策略（v2 显式注入，无隐藏默认值）
+        # 策略（显式注入，无隐藏默认值）
         self.selection = selection or BayesianUCB()
         self.validator = validator
         self.monitor = subtree_monitor
 
-        # [P0] 2026-08-25 统一参数命名: constraint_manager 优先，旧 constraint_mgr 兼容
-        # 原因: 与 GP v51 的 constraint_manager= 命名对齐，旧名保留向后兼容
-        cm_arg = constraint_manager if constraint_manager is not None else constraint_mgr
-        self.cm = self._build_constraint_manager(
-            cm_arg, cfg_grammar, semantic_validator)
+        # 约束管理器直接注入（统一走 ConstraintManager，不再包装旧参数）
+        self.cm = constraint_manager
 
         # 参数
         self.config = config or EngineConfig()
 
-        # [P2] 2026-08-25 契约6 因子归档（可选）
+        # 契约6 因子归档（可选）
         self.archive = archive
 
-        # [基础协议] 2026-08-25 契约5 多样性度量（可选）：
+        # 契约5 多样性度量（可选）：
         # 注入时供 _compute_similarity_discount 使用，不注入时内部创建 StructuralDiversity
         self._diversity = diversity
 
-        # [P1] 2026-08-25 状态管理器可外部注入（None=默认实例，向后兼容）
+        # 状态管理器可外部注入（None=默认实例）
         self.best_tracker = best_tracker or BestTracker(
             best_pool_size=self.config.best_pool_size,
             enable_diverse_pool=self.config.enable_diverse_pool,
@@ -105,18 +98,17 @@ class MCTSEngine:
         )
         self.trees: List[MCTSTree] = []
 
-        # [P1] 2026-08-25 缓存可外部注入（None=SimpleFitnessCache，向后兼容）
+        # 缓存可外部注入（None=SimpleFitnessCache）
         self._cache = cache or SimpleFitnessCache()
 
-        # [基础协议] 2026-08-25 统一随机种子: random_seed 优先，回退 config.seed
-        # 原因: 与 GP v51 的 random_seed= 构造参数对齐
+        # 统一随机种子: random_seed 优先，回退 config.seed
         self._rng = random.Random(random_seed if random_seed is not None else self.config.seed)
 
-        # 种子（[契约1] 2026-08-13 直接用 SeedSpec，缺省 'CLOSE' 兜底）
+        # 种子（契约1 直接用 SeedSpec，缺省 'CLOSE' 兜底）
         self.metric = metric or ''
         self.seeds: List[SeedSpec] = list(seeds) if seeds else [SeedSpec(expression='CLOSE')]
 
-        # 统计（对齐 v1 stats 结构）
+        # 统计
         self.stats = {
             'best_fitness': [],
             'avg_fitness': [],
@@ -195,34 +187,6 @@ class MCTSEngine:
     # ================================================================
     # 内部方法
     # ================================================================
-
-    def _build_constraint_manager(self, constraint_mgr, cfg_grammar,
-                                  semantic_validator) -> Optional[ConstraintManager]:
-        """构建统一约束管理器（单入口）
-
-        优先级: constraint_manager（新 API）> 旧 constraint_mgr/cfg_grammar/semantic_validator 自动包装 > None
-
-        [收敛] 2026-08-09 旧的"语法白名单 + 语义校验"双参数收敛为
-        utils/ast/constraints.py 的 ConstraintManager 分级约束；旧参数保留
-        向后兼容（自动包装），新代码用 constraint_manager=default_manager(...) 注入。
-        """
-        if constraint_mgr is not None:
-            return constraint_mgr
-        if cfg_grammar is None and semantic_validator is None:
-            return None
-
-        # 旧参数包装：语法层 + 语义层（级别按 SEMANTIC = 两段都启用）
-        from utils.ast.constraints import (ConstraintLevel, SyntaxConstraint,
-                                           SemanticConstraint)
-        cm = ConstraintManager(level=ConstraintLevel.SEMANTIC)
-        if cfg_grammar is not None:
-            allowed = getattr(cfg_grammar, 'allowed_functions', None)
-            cm.add(SyntaxConstraint(allowed_functions=allowed))
-        if semantic_validator is not None:
-            md = getattr(semantic_validator, 'max_depth', 6)
-            mv = getattr(semantic_validator, 'min_variables', 1)
-            cm.add(SemanticConstraint(max_depth=md, min_variables=mv))
-        return cm
 
     def _evaluate_seeds(self):
         """评估所有种子节点，建立初始最优池（v1 对齐：含 backprop + pool + monitor）"""

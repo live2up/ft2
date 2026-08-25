@@ -70,8 +70,8 @@ class BestTracker:
     单一职责：维护 global_best + best_pool（top-k 去重）。
 
     [新增] 2026-08-25 支持可选 DiversitySpec 注入（契约5）：
-      - 不注入时：用 _sig 字符串精确匹配去重（原行为，向后兼容）
-      - 注入时：用 diversity.distance() 做近似去重（相似度 > 阈值视为同结构）
+      - 不注入时：用 _sig 字符串精确匹配去重（精确去重，速度快）
+      - 注入时：用 diversity.distance() 做近似去重（相似度 > 阈值视为同结构，更鲁棒）
     """
 
     def __init__(self, max_pool_size: int = 50,

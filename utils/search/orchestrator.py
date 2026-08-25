@@ -4,6 +4,8 @@ utils/search/orchestrator.py — 接力编排器（契约1/2 的消费方）
 [新增] 2026-08-17 实现「GP ↔ MCTS 互喂种子」的编排循环。
 [重构] 2026-08-25 P1: 改为引擎无关模式，通过 SearchEngine Protocol
   统一接入任意引擎，消除 _run_gp/_run_mcts 硬编码分支。
+[清理] 2026-08-25 删除旧 API (gp_kwargs/mcts_kwargs/order) 兼容层。
+  v2 未进入生产，只保留 engines 新 API。
 
 定位：
   - 这是「编排层」，不是新契约。它消费契约1（SeedSpec）与契约2（SearchReport），
@@ -18,11 +20,7 @@ utils/search/orchestrator.py — 接力编排器（契约1/2 的消费方）
   - 跨 metric 安全：种子接力传的是表达式，下一引擎自动重估（符合 §2.6），
     编排器不直接复用旧 score 做决策。
 
-[重构] 2026-08-25 新 API:
-  engines: List[EngineSpec] — 每个阶段一个引擎规格（类+kwargs）
-  旧 API (gp_kwargs/mcts_kwargs/order) 保留向后兼容，内部转换为新格式。
-
-用法示例（新 API）:
+用法示例:
     >>> from utils.gp.v51 import GPEngineV51
     >>> from utils.mcts.v2 import MCTSEngine
     >>> from utils.search.orchestrator import relay, EngineSpec
@@ -35,14 +33,6 @@ utils/search/orchestrator.py — 接力编排器（契约1/2 的消费方）
     ...     ],
     ...     rounds=2, top_k=20,
     ... )
-
-用法示例（旧 API，向后兼容）:
-    >>> result = relay(
-    ...     evaluator=evaluator, fitness=fitness, metric='sharpe_top_n3',
-    ...     gp_kwargs={'evo_config': cfg},
-    ...     mcts_kwargs={'action_config': acfg},
-    ...     rounds=2, top_k=20,
-    ... )
 """
 
 from dataclasses import dataclass, field
@@ -53,14 +43,13 @@ from .report import SearchReport
 
 
 # ============================================================
-# 引擎规格（新 API）
+# 引擎规格
 # ============================================================
 
 @dataclass
 class EngineSpec:
     """单个引擎阶段的规格说明。
 
-    [新增] 2026-08-25 P1: 引擎无关编排的基石。
     cls 实现 SearchEngine Protocol，kwargs 不含 evaluator/fitness/seeds/metric
     （编排器统一注入）。
     """
@@ -129,7 +118,6 @@ def _run_engine(engine_spec: EngineSpec, evaluator, fitness,
                 metric: str, seeds: List[SeedSpec]) -> SearchReport:
     """通用引擎执行器（引擎无关）。
 
-    [新增] 2026-08-25 P1: 替代 _run_gp/_run_mcts 硬编码分支。
     任何实现 SearchEngine Protocol 的引擎都通过此函数执行。
     """
     engine = engine_spec.cls(
@@ -143,58 +131,27 @@ def _run_engine(engine_spec: EngineSpec, evaluator, fitness,
     return engine.to_search_report(metric)
 
 
-def _legacy_to_specs(gp_kwargs, mcts_kwargs, order) -> List[EngineSpec]:
-    """旧 API (gp_kwargs/mcts_kwargs/order) → 新 API (List[EngineSpec])
-
-    [新增] 2026-08-25 P1: 向后兼容层，旧调用方零改动。
-    """
-    from utils.gp.v51 import GPEngineV51
-    from utils.mcts.v2 import MCTSEngine
-
-    specs = []
-    for name in order:
-        if name == 'gp':
-            specs.append(EngineSpec(cls=GPEngineV51, kwargs=dict(gp_kwargs or {}),
-                                    name='gp/v51'))
-        elif name == 'mcts':
-            specs.append(EngineSpec(cls=MCTSEngine, kwargs=dict(mcts_kwargs or {}),
-                                    name='mcts/v2'))
-    return specs
-
-
 # ============================================================
 # 主入口
 # ============================================================
 
 def relay(evaluator, fitness, metric: str = '',
-          # ── 新 API ──
-          engines: Optional[List[EngineSpec]] = None,
-          # ── 旧 API（向后兼容，engines 优先）──
-          gp_kwargs: Optional[Dict[str, Any]] = None,
-          mcts_kwargs: Optional[Dict[str, Any]] = None,
-          order: Optional[List[str]] = None,
-          # ── 公共参数 ──
+          engines: List[EngineSpec] = None,
           rounds: int = 2,
           top_k: int = 20,
           initial_seeds: Optional[List[SeedSpec]] = None,
           ) -> RelayResult:
     """接力编排主入口（引擎无关）。
 
-    [重构] 2026-08-25 P1: 新增 engines 参数，支持任意 SearchEngine 实现。
-    旧 API (gp_kwargs/mcts_kwargs/order) 保留向后兼容。
-
     Args:
         evaluator: evaluator(tree) → 面板（契约3 第一段，data 已闭包）。
         fitness: fitness.compute(面板) → float（契约3 第二段）。
         metric: 评分体系标签（不透明字符串），统一注入所有引擎，
             保证产出的 best_pool 同 metric、score 可比。
-        engines: 引擎规格列表（新 API）。每个 EngineSpec 含引擎类和 kwargs。
+        engines: 引擎规格列表。每个 EngineSpec 含引擎类和 kwargs。
             引擎类必须实现 SearchEngine Protocol。
             不含 evaluator/fitness/seeds/metric（编排器统一注入）。
-        gp_kwargs: GPEngineV51 的额外构造参数（旧 API，向后兼容）。
-        mcts_kwargs: MCTSEngine 的额外构造参数（旧 API，向后兼容）。
-        order: 引擎交替顺序（旧 API），默认 ['gp', 'mcts']。
-        rounds: 接力阶段数。阶段交替顺序由 engines/order 循环。
+        rounds: 接力阶段数。阶段交替顺序由 engines 循环。
         top_k: 每阶段取前 top_k 个冠军作为下一阶段种子（去重后）。
         initial_seeds: 首阶段的初始种子（可选），不传则首阶段从零开始。
 
@@ -202,31 +159,18 @@ def relay(evaluator, fitness, metric: str = '',
         RelayResult（含每阶段历史 + 最终冠军池 + 总计统计）。
 
     Raises:
-        ValueError: 参数冲突 / rounds<1 / 旧 API mcts_kwargs 缺 action_config。
+        ValueError: engines 为空 / rounds<1。
     """
     if rounds < 1:
         raise ValueError(f'rounds 必须 >= 1，收到 {rounds}')
-
-    # ── 引擎规格解析：新 API 优先，旧 API 兜底 ──
-    if engines is not None:
-        engine_specs = engines
-    else:
-        # 旧 API 兼容
-        order = order or ['gp', 'mcts']
-        if not order or any(e not in ('gp', 'mcts') for e in order):
-            raise ValueError(f'order 只能含 "gp"/"mcts"，收到 {order}')
-        if 'action_config' not in (mcts_kwargs or {}):
-            raise ValueError('mcts_kwargs 必须包含 action_config（MCTS v2 必需参数）')
-        engine_specs = _legacy_to_specs(gp_kwargs, mcts_kwargs, order)
-
-    if not engine_specs:
-        raise ValueError('至少需要一个引擎规格（engines 或 gp_kwargs/mcts_kwargs）')
+    if not engines:
+        raise ValueError('engines 不能为空，至少需要一个引擎规格')
 
     current_seeds = list(initial_seeds) if initial_seeds else []
     result = RelayResult()
 
     for i in range(rounds):
-        spec = engine_specs[i % len(engine_specs)]
+        spec = engines[i % len(engines)]
         report = _run_engine(spec, evaluator, fitness, metric, current_seeds)
 
         # 截断去重 → 下一阶段种子

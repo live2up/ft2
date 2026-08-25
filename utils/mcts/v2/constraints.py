@@ -1,22 +1,18 @@
 """
-utils/mcts/v2/constraints.py — 约束兼容层（收敛到 utils/ast/constraints.py）
+utils/mcts/v2/constraints.py — 约束统一入口（转发到 utils/ast/constraints.py）
 =============================================================================
 
 [收敛] 2026-08-09 分级约束系统统一到 utils/ast/constraints.py（版本无关，
-对齐 surgery.py 定位）。本文件保留为薄壳兼容层，保证旧类名/旧 import 路径
-（`from utils.mcts.v2.constraints import CFGGrammar, SemanticValidator`）不破坏。
+对齐 surgery.py 定位）。本文件作为 MCTS v2 的便捷 import 入口，转发全部
+约束能力，避免调用方直接 import utils.ast.constraints 的深层路径。
 
-新旧映射:
-  CFGGrammar        → SyntaxConstraint   （语法层：函数白名单）
-  SemanticValidator → SemanticConstraint （语义层：深度/变量/恒等冗余/嵌套）
-  新增能力（本层透传）:
-    ConstraintLevel / ConstraintManager / BaseConstraint / TypeConstraint /
-    FinancialSemanticConstraint / default_manager —— 分级约束调度系统
+[清理] 2026-08-25 删除旧类名兼容（CFGGrammar/SemanticValidator 别名）。
+v2 未进入生产，不再保留 v1 时代的旧类名。
 
-推荐新用法（直接走统一入口）:
-  from utils.ast.constraints import ConstraintManager, ConstraintLevel, default_manager
+推荐用法:
+  from utils.mcts.v2.constraints import ConstraintManager, ConstraintLevel, default_manager
   cm = default_manager(level=ConstraintLevel.SYNTAX, allowed_functions=func_set)
-  engine = MCTSEngine(..., constraint_mgr=cm)
+  engine = MCTSEngine(..., constraint_manager=cm)
 """
 
 # 统一入口：全部约束能力来自 utils/ast/constraints.py（版本无关、零依赖）
@@ -31,13 +27,8 @@ from utils.ast.constraints import (
     default_manager,
 )
 
-# 旧类名兼容（v1 提升前的名字；本质是 SyntaxConstraint / SemanticConstraint）
-CFGGrammar = SyntaxConstraint
-SemanticValidator = SemanticConstraint
-
 __all__ = [
     'ConstraintLevel', 'ConstraintManager', 'BaseConstraint',
     'SyntaxConstraint', 'SemanticConstraint', 'TypeConstraint',
     'FinancialSemanticConstraint', 'default_manager',
-    'CFGGrammar', 'SemanticValidator',
 ]

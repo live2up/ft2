@@ -13,13 +13,16 @@ utils/mcts/v2/ — MCTS 搜索引擎 v2（扁平模块，对齐 GP v5 风格）
 [重构] 2026-08-06 基于 v1 事故教训：BestTracker 收敛全局最优、UCB 选择策略独立、
   场景策略（fitness/validation）归属于应用层。
 
-[新增] 2026-08-13 遵守 utils/search 四契约：
-  - 契约1 SeedSpec：engine.seeds 参数直接接收 List[SeedSpec]（不再兼容 str）
+[新增] 2026-08-13 遵守 utils/search 契约：
+  - 契约1 SeedSpec：engine.seeds 参数直接接收 List[SeedSpec]
   - 契约2 SearchReport：engine.to_search_report(metric) 产出统一报告
-  - 契约3 评估管道：evaluator(tree)/fitness.compute 已符合协议（零改动）
+  - 契约3 评估管道：evaluator(tree)/fitness.compute 已符合协议
   - 契约4 LLM 接口：引擎不感知，接力发生在编排层（SeedSpec 文件）
+  - 契约5 DiversitySpec：diversity= 可选注入（相似度折扣）
+  - 契约6 ExpressionArchive：archive= 可选注入（评估后自动注册）
 
-  破坏性变更见 mcts/v2/升级不兼容.md。
+[清理] 2026-08-25 删除旧参数兼容层（constraint_mgr/cfg_grammar/semantic_validator）。
+  v2 未进入生产，只保留 constraint_manager= 新 API。
 """
 from .engine import MCTSEngine
 from .config import EngineConfig
