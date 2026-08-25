@@ -282,15 +282,22 @@ lib.save('./discovered/gp_round_001.json')
 lib2 = FactorLibrary.load('./discovered/gp_round_001.json')
 ```
 
-### 7. 公式库
+### 7. 公式库（v5/v6 双副本，历史经验资产）
 
 ```python
+# v6 主线（推荐）
+from factor.v6.formulas import ALPHA101, ALPHA191, BASIC_FACTORS, INDUSTRY_ALPHA, ALPHA158
+# v5 冻结层（同副本）
 from factor.v5.formulas import ALPHA101, ALPHA191, BASIC_FACTORS
 
-len(ALPHA101)       # 101   WorldQuant 101 Alpha
-len(ALPHA191)       # 171   国泰安 191 Alpha
-len(BASIC_FACTORS)  # 20    因子原子基元
+len(ALPHA101)        # 101   WorldQuant 101 Alpha
+len(ALPHA191)        # 191   国泰安 191 Alpha（v5 完整版）
+len(BASIC_FACTORS)   # 20    因子原子基元
+len(INDUSTRY_ALPHA)  # 16    行业轮动因子
+len(ALPHA158)        # 158   Qlib Alpha158
 ```
+
+> 公式库为纯数据（表达式+分类），2026-08-25 从 v5 复制到 v6 双副本保留历史经验。
 
 ### 8. LLM 因子生成
 
