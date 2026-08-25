@@ -144,7 +144,12 @@ def get_full_default_weights() -> dict:
 
 @dataclass
 class Individual:
-    """GP 个体"""
+    """GP 个体
+
+    [新增] 2026-08-25 expression property：满足 IndividualLike 协议
+    （orchestrator/archive 只依赖 expression/fitness/depth 三个字段）。
+    内部仍用 expression_str 字段，expression 是只读别名。
+    """
     tree: ast.Expression
     fitness: float = -999.0
     expression_str: str = ''
@@ -154,6 +159,11 @@ class Individual:
     is_seed: bool = False
     age: int = 1
     signature: str = ''
+
+    @property
+    def expression(self) -> str:
+        """表达式字符串（IndividualLike 协议字段，别名 expression_str）"""
+        return self.expression_str
 
     @staticmethod
     def from_expr(expr_str: str, generation: int = 0, is_seed: bool = False) -> 'Individual':

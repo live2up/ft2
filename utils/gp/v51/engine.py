@@ -8,7 +8,7 @@ utils/gp/v51/engine.py — GP v51 主引擎（薄编排器，约 300 行，vs v5
   - 单次 run() 编排：init → loop(generate,evaluate,track,migrate) → report
 """
 
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Optional
 import dataclasses
 import time
 import numpy as np
@@ -54,38 +54,36 @@ class GPEngineV51:
     """
 
     def __init__(self,
-                 evo_config: EvolutionConfig = None,
-                 tree_config: TreeGenConfig = None,
-                 # ── 可替换策略 ──
+                 # ── 1. 评估管道（契约3，必须）──
                  evaluator: Evaluator = None,
                  fitness: Fitness = None,
+                 # ── 2. 搜索空间（引擎专属，必须）──
+                 tree_config: TreeGenConfig = None,
+                 # ── 3. 可替换策略（Protocol，可选，None=默认）──
                  quick_filter: QuickFilter = None,
                  selection: SelectionStrategy = None,
                  crossover: CrossoverOperator = None,
                  mutation: MutationOperator = None,
-                 # ── 可选组件 ──
+                 constraint_manager = None,
+                 # ── 可选组件（Protocol，可选，None=关闭）──
                  direction_tracker: DirectionTracker = None,
                  motif_library: MotifLibrary = None,
                  island_manager: IslandManager = None,
                  stagnation_detector: StagnationDetector = None,
-                 constraint_manager = None,
-                 # ── [新增] 2026-08-25 P1: 状态管理器可注入 ──
+                 # ── 4. 状态管理器（Protocol，可选，None=默认）──
                  best_tracker: BestTracker = None,
                  population_manager: PopulationManager = None,
-                 # ── [新增] 2026-08-25 P2: 契约5 多样性度量（注入 best_tracker 时生效）──
-                 diversity=None,
-                 # ── [新增] 2026-08-25 P2: 契约6 因子归档 ──
-                 archive=None,
-                 # ── 种子（[契约1] List[SeedSpec]，不再用 str）──
-                 seeds: List[SeedSpec] = None,
-                 # ── 评分体系标签（[契约2] 用于 SearchReport）──
-                 metric: str = '',
-                 random_seed: int = None):
+                 diversity=None,     # 契约5 DiversitySpec（注入 best_tracker 时生效）
+                 archive=None,       # 契约6 ExpressionArchive
+                 # ── 5. 运行参数（值类型，可选）──
+                 evo_config: EvolutionConfig = None,
+                 seeds: List[SeedSpec] = None,   # 契约1 List[SeedSpec]
+                 metric: str = '',                # 契约2 评分标签
+                 random_seed: int = None):        # 统一随机种子
         """全部 DI，无隐式依赖。data 由调用方闭包进 evaluator（契约3 收敛）。
 
-        [新增] 2026-08-25 P1: best_tracker/population_manager 可外部注入（None=默认实例）。
-        [新增] 2026-08-25 P2: diversity（契约5）注入 best_tracker 做多样性去重。
-        [新增] 2026-08-25 P2: archive（契约6）注入后每次评估自动注册 ExpressionRecord。
+        [重构] 2026-08-25 构造参数顺序对齐基础协议 5 类分组（评估管道→搜索空间
+        →可替换策略→状态管理器→运行参数）。全部关键字调用，顺序调整零影响。
         """
 
         self.evo_config = evo_config or EvolutionConfig()
@@ -233,6 +231,13 @@ class GPEngineV51:
             self._print_summary(report)
 
         return report
+
+    def best(self) -> Optional[Individual]:
+        """返回全局最优个体（SearchEngine Protocol）。
+
+        [新增] 2026-08-25 补齐 SearchEngine 协议形状（原只有 top()）。
+        """
+        return self.best_tracker.global_best
 
     def top(self, k: int = 5) -> List[Individual]:
         return self.best_tracker.top(k)
