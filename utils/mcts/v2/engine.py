@@ -197,11 +197,11 @@ class MCTSEngine:
                                   semantic_validator) -> Optional[ConstraintManager]:
         """构建统一约束管理器（单入口）
 
-        优先级: constraint_mgr（新 API）> 旧 cfg_grammar/semantic_validator 自动包装 > None
+        优先级: constraint_manager（新 API）> 旧 constraint_mgr/cfg_grammar/semantic_validator 自动包装 > None
 
         [收敛] 2026-08-09 旧的"语法白名单 + 语义校验"双参数收敛为
         utils/ast/constraints.py 的 ConstraintManager 分级约束；旧参数保留
-        向后兼容（自动包装），新代码用 constraint_mgr=default_manager(...) 注入。
+        向后兼容（自动包装），新代码用 constraint_manager=default_manager(...) 注入。
         """
         if constraint_mgr is not None:
             return constraint_mgr
@@ -243,28 +243,33 @@ class MCTSEngine:
 
         [新增] 2026-08-25 引擎消费契约6：每次评估后自动注册，
         建立实时 DAG 谱系。archive 为 None 时无操作。
+        [修复] 2026-08-25 加 try/except 防御：自定义 archive register() 抛异常
+        不应中断 MCTS 主循环，archive 是辅助记录不是搜索核心。
         """
         if node.fitness is None or node.fitness < -900:
             return
-        sig = node.signature or _canonicalize_key(node.tree)
-        parent_sigs = ()
-        if node.parent is not None:
-            parent_sig = node.parent.signature or _canonicalize_key(node.parent.tree)
-            parent_sigs = (parent_sig,)
-        record = ExpressionRecord(
-            signature=sig,
-            expression=node.expression,
-            parent_sigs=parent_sigs,
-            edge='mcts_expand',
-            depth=node.depth,
-            node_count=len(node.tree.body.__dict__) if hasattr(node.tree, 'body') else 0,
-            fitness=node.fitness,
-            metric=self.metric,
-            source='mcts/v2',
-            meta={'visits': node.visit_count, 'is_seed': node.is_seed,
-                  'outdegree': node.outdegree, 'generation': node.generation},
-        )
-        self.archive.register(record)
+        try:
+            sig = node.signature or _canonicalize_key(node.tree)
+            parent_sigs = ()
+            if node.parent is not None:
+                parent_sig = node.parent.signature or _canonicalize_key(node.parent.tree)
+                parent_sigs = (parent_sig,)
+            record = ExpressionRecord(
+                signature=sig,
+                expression=node.expression,
+                parent_sigs=parent_sigs,
+                edge='mcts_expand',
+                depth=node.depth,
+                node_count=len(node.tree.body.__dict__) if hasattr(node.tree, 'body') else 0,
+                fitness=node.fitness,
+                metric=self.metric,
+                source='mcts/v2',
+                meta={'visits': node.visit_count, 'is_seed': node.is_seed,
+                      'outdegree': node.outdegree, 'generation': node.generation},
+            )
+            self.archive.register(record)
+        except Exception:
+            pass
 
     def _evaluate_node(self, node: MCTSNode) -> float:
         """评估单节点（含缓存 + 相似度折扣），返回 score
