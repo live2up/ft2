@@ -26,7 +26,8 @@ from .node import MCTSNode
 from .tree import MCTSTree
 from .best_tracker import BestTracker
 from .config import EngineConfig, ActionConfig
-from .dedup import SubtreeHasher, FrequentSubtreeMonitor
+# [下沉] 2026-08-25 SubtreeHasher/FrequentSubtreeMonitor 下沉到 utils/ast/signature.py
+from utils.ast.signature import SubtreeHasher, FrequentSubtreeMonitor
 from .cache import SimpleFitnessCache
 from utils.ast.surgery import _canonicalize_key, _expr_str
 from utils.ast.v2.dsl import ast_node_count

@@ -16,7 +16,8 @@ import random
 from typing import Dict, List, Optional, Set
 
 from .node import MCTSNode
-from .dedup import SubtreeHasher, FrequentSubtreeMonitor
+# [下沉] 2026-08-25 SubtreeHasher/FrequentSubtreeMonitor 下沉到 utils/ast/signature.py
+from utils.ast.signature import SubtreeHasher, FrequentSubtreeMonitor
 from .actions import apply_action, get_available_actions
 from utils.ast.surgery import _simplify_ast, _canonicalize_key, _expr_str
 from .config import ActionConfig

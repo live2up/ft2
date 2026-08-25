@@ -10,12 +10,12 @@ utils/search/diversity.py — 契约 5：多样性度量（DiversitySpec）
 设计原则（对齐契约 5）：
   - 只定「度量」形状 distance(a, b) → float（0=完全相同，越大越不同），
     用法（折扣/惩罚/硬过滤/新颖性奖励）由各引擎自定。
-  - StructuralDiversity 延迟 import mcts/v2 的 SubtreeHasher，保证
+  - StructuralDiversity 延迟 import utils/ast 的 SubtreeHasher，保证
     「import utils.search 不触发任何引擎」，且行为与 MCTS v2 现有折扣 100% 一致。
 
-归属说明：
-  - SubtreeHasher 本质是 AST 工具，暂居 mcts/v2/dedup.py（历史遗留）；
-    未来下沉 utils/ast 后，本模块与 mcts/v2 都引用它，此处延迟 import 无需改动。
+归属说明（2026-08-25 已下沉）：
+  - SubtreeHasher 是纯 AST 工具，已下沉到 utils/ast/signature.py（方案 B），
+    契约层（utils/search）与算法层（utils/mcts/v2）同向依赖它，反向依赖已消除。
 """
 
 from typing import Protocol, runtime_checkable
@@ -36,12 +36,14 @@ class StructuralDiversity:
     similarity =     |hash_a ∩ hash_b| / |hash_a ∪ hash_b|
 
     输入 a, b 是 ast.Expression 或 ast.AST 子树。
-    子树哈希复用 mcts/v2/dedup.py 的 SubtreeHasher（变量规范化 + 常量舍入），
+    子树哈希复用 utils/ast/signature.py 的 SubtreeHasher（变量规范化 + 常量舍入），
     行为与 MCTS v2 的 _compute_similarity_discount 完全一致。
     """
 
     def _hashes(self, tree) -> set:
-        from utils.mcts.v2.dedup import SubtreeHasher  # 延迟 import，保持本包不触发引擎
+        # [下沉] 2026-08-25 SubtreeHasher 下沉到 utils/ast/signature.py，
+        # 契约层不再反向依赖算法层（utils/mcts/v2）。
+        from utils.ast.signature import SubtreeHasher
         hasher = SubtreeHasher()
         return set(hasher.extract_all_subtrees(tree))
 

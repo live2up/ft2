@@ -30,7 +30,9 @@ from .node import MCTSNode
 from .tree import MCTSTree
 from .best_tracker import BestTracker
 # [新增] 2026-08-25 P0+P3: 导出内部插件 Protocol
-from .dedup import SubtreeMonitor, SubtreeHasher, FrequentSubtreeMonitor
+from .dedup import SubtreeMonitor
+# [下沉] 2026-08-25 SubtreeHasher/FrequentSubtreeMonitor 下沉到 utils/ast/signature.py
+from utils.ast.signature import SubtreeHasher, FrequentSubtreeMonitor
 from .cache import FitnessCache, SimpleFitnessCache
 from .actions import ActionSpace
 
