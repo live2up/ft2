@@ -63,7 +63,7 @@ from .archive import (
     InMemoryArchive,
 )
 # [新增] 2026-08-25 引擎插件协议（非契约，消费契约1/2）
-from .engine_spec import SearchEngine
+from .engine_spec import SearchEngine, IndividualLike
 
 __all__ = [
     # 契约1
@@ -83,5 +83,5 @@ __all__ = [
     # 契约6
     'ExpressionRecord', 'ExpressionArchive', 'InMemoryArchive',
     # 引擎协议
-    'SearchEngine',
+    'SearchEngine', 'IndividualLike',
 ]
