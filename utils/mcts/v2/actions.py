@@ -84,12 +84,16 @@ def _funcs_with_same_arity(func_name: str, allowed: set) -> List[str]:
     meta = _get_func_arity(func_name)
     if meta is None:
         return []
-    return [f for f in allowed
+    # [修复] 2026-08-26 set 遍历顺序依赖 PYTHONHASHSEED，导致同样 seed 结果不可复现；
+    # 用 sorted() 固定顺序，消除不可控随机（探索性随机由 random_seed 显式控制）。
+    return [f for f in sorted(allowed)
             if f != func_name and _get_func_arity(f) == meta]
 
 
 def _unary_functions(allowed: set) -> List[str]:
-    return [f for f in allowed
+    # [修复] 2026-08-26 set 遍历顺序依赖 PYTHONHASHSEED，导致同样 seed 结果不可复现；
+    # 用 sorted() 固定顺序，消除不可控随机（探索性随机由 random_seed 显式控制）。
+    return [f for f in sorted(allowed)
             if (meta := _get_func_arity(f)) is not None
             and meta[0] == 1]
 

@@ -98,3 +98,7 @@ class ActionConfig:
             raise ValueError("allowed_variables 不能为空")
         if not self.allowed_functions:
             raise ValueError("allowed_functions 不能为空")
+        # [修复] 2026-08-26 源头有序化：allowed_functions 原为 set（无序），
+        # 遍历顺序依赖 PYTHONHASHSEED 导致同样 seed 结果不可复现。
+        # 统一转 sorted list，从源头根治（下游 actions.py 遍历即为确定顺序）。
+        self.allowed_functions = sorted(self.allowed_functions)
