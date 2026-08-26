@@ -17,7 +17,7 @@ import random
 import logging
 
 from utils.ast.v2.dsl import parse_expression, ast_depth, ast_node_count
-from utils.ast.surgery import _canonicalize_key
+from utils.ast.surgery import _canonicalize_key, _expr_str
 
 logger = logging.getLogger(__name__)
 
@@ -165,6 +165,26 @@ class Individual:
     def expression(self) -> str:
         """表达式字符串（IndividualLike 协议字段，别名 expression_str）"""
         return self.expression_str
+
+    def __post_init__(self):
+        """[修复] 2026-08-25 自动填充派生字段。
+
+        Individual(tree=...) 直接构造时 expression_str 保持默认空串，
+        导致 quick_filter 读空串永远拒绝 → fill_population 随机填充死循环
+        （CPU 100% 不退出）。from_expr 路径已填全，此处只补缺省。
+        """
+        if self.tree is not None:
+            if not self.expression_str:
+                self.expression_str = _expr_str(self.tree) or ''
+            if self.depth <= 0:
+                self.depth = ast_depth(self.tree)
+            if self.node_count <= 0:
+                self.node_count = ast_node_count(self.tree)
+            if not self.signature:
+                try:
+                    self.signature = _canonicalize_key(self.tree)
+                except Exception:
+                    self.signature = ''
 
     @staticmethod
     def from_expr(expr_str: str, generation: int = 0, is_seed: bool = False) -> 'Individual':

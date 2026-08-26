@@ -145,7 +145,8 @@ class PopulationManager:
 
                 c1, c2 = crossover.crossover(p1, p2, self.tree_config, rng, gen)
                 for child in (c1, c2):
-                    if child and self._constraint_check(child) and self.quick_filter.accept(child):
+                    # [修复] 2026-08-25 quick_filter=None 时跳过过滤（与 fill_population 一致）
+                    if child and self._constraint_check(child) and (self.quick_filter is None or self.quick_filter.accept(child)):
                         child.fitness = self._evaluate(child)
                         new_pop.append(child)
                         if len(new_pop) >= pop_size:
@@ -157,7 +158,8 @@ class PopulationManager:
                 # 变异
                 _, parent = selection.select(sorted_pop, self._fitness_array(sorted_pop), rng)
                 child = mutation.mutate(parent, self.tree_config, rng, gen)
-                if self._constraint_check(child) and self.quick_filter.accept(child):
+                # [修复] 2026-08-25 quick_filter=None 时跳过过滤
+                if self._constraint_check(child) and (self.quick_filter is None or self.quick_filter.accept(child)):
                     child.fitness = self._evaluate(child)
                 else:
                     child.fitness = -999.0
@@ -170,7 +172,8 @@ class PopulationManager:
         for i in range(inject_count):
             tree = _random_tree_explore(self.tree_config, self.max_depth)
             ind = Individual(tree=tree)
-            if self._constraint_check(ind) and self.quick_filter.accept(ind):
+            # [修复] 2026-08-25 quick_filter=None 时跳过过滤
+            if self._constraint_check(ind) and (self.quick_filter is None or self.quick_filter.accept(ind)):
                 ind.fitness = self._evaluate(ind)
                 # 替换最差的非精英
                 worst_idx = np.argmin([x.fitness or -999.0 for x in new_pop[elite_count:]])
