@@ -75,7 +75,13 @@ class DefaultCrossoverOperator:
     def crossover(self, parent1: Individual, parent2: Individual,
                   config: TreeGenConfig, rng: np.random.Generator,
                   gen: int) -> Tuple[Optional[Individual], Optional[Individual]]:
-        """子树交换：从 parent2 取子树插入 parent1 的随机位置。"""
+        """子树交换：从 parent2 取子树插入 parent1 的随机位置。
+
+        [已知限制] 2026-08-31（v5 原逻辑，暂不改行为）：child2 是 parent2 的
+        深拷贝（克隆）而非对称交叉产物——parent1 被换出的原子树未回插到
+        parent2，交叉的探索效率约为标准双向交换的一半。如需双向化，需先让
+        _replace_subtree 支持跨树节点定位（当前按对象身份 `is` 匹配）。
+        """
         child_tree = copy.deepcopy(parent1.tree)
         donor_tree = parent2.tree
 
@@ -181,8 +187,19 @@ class MutationPipeline:
                 new_tree = _mutate_insert_condition(config, individual.tree,
                                                     max_depth=self.insert_cond_kwargs.get('max_depth', 3))
         except Exception:
-            return Individual(tree=individual.tree, fitness=-999.0,
-                              generation=individual.generation + 1)
+            # [修复] 2026-08-31 变异失败不再判 -999：原逻辑返回原树但
+            # fitness=-999，好父代一旦变异失败就被错杀成无效个体，且该
+            # 个体进入种群后不会再被重评。现语义=变异失败退化为父代克隆：
+            # 深拷贝（避免与父代共享子树、被后续变异污染）并保留父代
+            # fitness；expression_str/depth/node_count/signature 直接继承
+            # 父代已算好的值（不触发 __post_init__ 重算，父代字段必已就绪）。
+            return Individual(tree=copy.deepcopy(individual.tree),
+                              fitness=individual.fitness,
+                              expression_str=individual.expression_str,
+                              depth=individual.depth,
+                              node_count=individual.node_count,
+                              generation=individual.generation + 1,
+                              signature=individual.signature)
 
         new_tree = _simplify_ast(new_tree)
         return Individual(

@@ -119,7 +119,12 @@ class GPEngineV51:
                           rng=self.rng)
             if s_cfg.num_islands > 1 else IslandManager(num_islands=1))
         self.stagnation_detector = stagnation_detector or (
-            StagnationDetector(threshold=s_cfg.stagnation_threshold))
+            # [修复] 2026-08-31 停滞恢复基线从 EvolutionConfig 注入。
+            # 原硬编码 0.3/0.5：用户设 crossover_prob=0.7 时，停滞恢复/调整
+            # 仍从 0.5 出发，静默覆盖用户配置。
+            StagnationDetector(threshold=s_cfg.stagnation_threshold,
+                               base_mut_prob=s_cfg.mutation_prob,
+                               base_cross_prob=s_cfg.crossover_prob))
         self.constraint_manager = constraint_manager  # None = 不启用约束
 
         # ── [新增] 2026-08-25 P2: 契约6 因子归档（可选）──
@@ -172,20 +177,25 @@ class GPEngineV51:
             self._gen = gen
             gen_start = time.time()
 
-            # 2a. 每岛独立进化
-            for i, island_pop in enumerate(islands):
-                # 停滞检测 → 动态调整概率
-                op_probs = self.stagnation_detector.update(
-                    self.best_tracker.best_fitness)
+            # 2a. 停滞检测 → 动态调整概率（每代一次）
+            # [修复] 2026-08-31 移出岛循环：原代码在 `for i, island_pop` 内调用
+            # update()，num_islands>1 时每代被调用 N 次、传入同一个全局最优值，
+            # 停滞计数每代 +N（4 岛时 gen0 即触顶 threshold=3），AW-MEP 语义
+            # 完全失真。现改为每代仅调用一次，各岛共享同一组动态概率。
+            op_probs = self.stagnation_detector.update(
+                self.best_tracker.best_fitness)
 
+            # 2b. 每岛独立进化
+            for i, island_pop in enumerate(islands):
                 # 生成下一代（使用动态概率覆盖 config 中的静态概率）
+                # [修复] 2026-08-31 dynamic_cfg 只填 PopulationManager 实际消费的
+                # 字段（population_size/crossover_prob/mutation_prob）。
+                # 原重复填充的 elite_ratio/explore_ratio/random_inject_ratio
+                # 是死字段（next_generation 已用显式参数接收），徒增混淆。
                 dynamic_cfg = EvolutionConfig(
                     population_size=len(island_pop),
                     crossover_prob=op_probs['crossover_prob'],
                     mutation_prob=op_probs['mutation_prob'],
-                    elite_ratio=s_cfg.elite_ratio,
-                    explore_ratio=s_cfg.explore_ratio,
-                    random_inject_ratio=s_cfg.random_inject_ratio,
                 )
 
                 new_island = self.population.next_generation(
@@ -198,18 +208,18 @@ class GPEngineV51:
                     gen=gen)
                 islands[i] = new_island
 
-            # 2b. 岛屿迁移
+            # 2c. 岛屿迁移
             islands = self.island_manager.migrate(gen, islands)
 
-            # 2c. 方向追踪
+            # 2d. 方向追踪
             flat_pop = [ind for island in islands for ind in island]
             self.direction_tracker.update_generation(gen, flat_pop)
 
-            # 2d. Motif 库更新
+            # 2e. Motif 库更新
             if self.motif_library:
                 self.motif_library.update(flat_pop, gen)
 
-            # 2e. 记录最优
+            # 2f. 记录最优
             self.best_tracker.update(flat_pop)
             # [新增] 2026-08-25 P2: 契约6 评估后注册 ExpressionRecord
             if self.archive is not None:

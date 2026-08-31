@@ -262,7 +262,5 @@ class DirectionTracker:
     def directions(self) -> List[str]:
         return list(self._DIRECTIONS)
 
-
-GenerationSnapshot = type('GenerationSnapshot', (), {
-    '__init__': lambda self, fitnesses, best_fit, gen, pop: None
-})
+# [修复] 2026-08-31 删除 GenerationSnapshot 死代码：原为 type() 动态构造的
+# 伪类（__init__ 为无操作 lambda），无任何使用方，误导阅读。

@@ -5,7 +5,7 @@ utils/gp/v51/motif.py — Motif 库 + 协议
 [新增] 2026-08-25 提取 MotifStrategy Protocol，使 Motif 库可替换。
 """
 
-from typing import List, Dict, Set, Optional, Protocol, runtime_checkable
+from typing import List, Dict, Set, Optional, Tuple, Protocol, runtime_checkable
 from collections import Counter
 import hashlib
 import ast as ast_module
@@ -61,7 +61,10 @@ class MotifLibrary:
 
         self._subtree_counter: Counter = Counter()
         self._motif_pool: List[Tuple[str, int]] = []   # [(subtree_str, count), ...]
-        self._fitness_index: Dict[str, float] = {}      # subtree_str → avg_fitness
+        # [修复] 2026-08-31 删除 _fitness_index 死代码：该"子树→平均fitness"
+        # 索引从未被任何读取方消费（get_seeds 排序纯按频率），且其增量均值
+        # 算法有误（(old_avg+new)/2 是有偏 EMA）。将来若做"质量加权 motif"
+        # 再重新实现。
         self._max_depth: int = 6
 
     def update(self, population: List[Individual], current_gen: int):
@@ -70,15 +73,16 @@ class MotifLibrary:
             return
 
         # 收集有效个体的子树
+        # [已知差异] 2026-08-31（v5→v51 迁移漂移，暂不改行为）：v5 从
+        # "Top 30% 个体"提取 motif；v51 的门槛是 fitness >= min_fitness
+        # （默认 0.0，远宽于 Top 30%）。如需对齐 v5，调用方把 min_fitness
+        # 设为当代种群的 Top30% 分位值即可。
         for ind in population:
             if ind.fitness is None or ind.fitness < self.min_fitness:
                 continue
             subtrees = self._extract_subtrees(ind.tree, max_depth=3)
             for st in subtrees:
                 self._subtree_counter[st] += 1
-                # 跟踪平均 fitness
-                old_avg = self._fitness_index.get(st, ind.fitness)
-                self._fitness_index[st] = (old_avg + ind.fitness) / 2
 
         # 按频率排序，保留 top-k
         self._motif_pool = self._subtree_counter.most_common(self.max_library_size)

@@ -53,17 +53,23 @@ class StagnationDetector:
                  mut_boost: float = 0.15,
                  cross_decay: float = 0.10,
                  max_mut_prob: float = 0.7,
-                 min_cross_prob: float = 0.2):
+                 min_cross_prob: float = 0.2,
+                 base_mut_prob: float = 0.3,
+                 base_cross_prob: float = 0.5):
         self.threshold = threshold
         self.mut_boost = mut_boost       # 每代停滞增加变异率
         self.cross_decay = cross_decay   # 每代停滞减少交叉率
         self.max_mut_prob = max_mut_prob
         self.min_cross_prob = min_cross_prob
+        # [修复] 2026-08-31 停滞恢复基线由调用方注入（引擎从 EvolutionConfig 传入）。
+        # 原硬编码 0.3/0.5 会在用户设 crossover_prob=0.7 时静默覆盖用户配置。
+        self.base_mut_prob = base_mut_prob
+        self.base_cross_prob = base_cross_prob
 
         self._stagnant_gens: int = 0
         self._best_fitness: float = -999.0
-        self._current_mut: float = 0.3   # 当前动态变异率
-        self._current_cross: float = 0.5 # 当前动态交叉率
+        self._current_mut: float = base_mut_prob    # 当前动态变异率
+        self._current_cross: float = base_cross_prob  # 当前动态交叉率
 
     def update(self, gen_best_fitness: float) -> Dict[str, float]:
         """返回 {'mutation_prob': ..., 'crossover_prob': ...} 动态调整后概率。"""
@@ -71,8 +77,8 @@ class StagnationDetector:
             self._best_fitness = gen_best_fitness
             self._stagnant_gens = 0
             # 恢复基线
-            self._current_mut = 0.3
-            self._current_cross = 0.5
+            self._current_mut = self.base_mut_prob
+            self._current_cross = self.base_cross_prob
         else:
             self._stagnant_gens += 1
 
@@ -94,5 +100,5 @@ class StagnationDetector:
     def reset(self):
         self._stagnant_gens = 0
         self._best_fitness = -999.0
-        self._current_mut = 0.3
-        self._current_cross = 0.5
+        self._current_mut = self.base_mut_prob
+        self._current_cross = self.base_cross_prob

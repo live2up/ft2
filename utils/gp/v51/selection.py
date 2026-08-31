@@ -48,7 +48,10 @@ class TournamentSelection:
             ind = population[idx]
             score = ind.fitness if ind.fitness is not None else -999.0
             if self.age_enabled and hasattr(ind, 'age'):
-                score -= ind.age * self.age_penalty_lr
+                # [修复] 2026-08-31 年龄惩罚对齐 v5 乘法语义（AI.md §7:
+                # fitness *= 1/(1+lr*age)）。原 v51 迁移时误写为减法
+                # `score -= age * lr`，对高分个体的惩罚力度失真。
+                score = score / (1.0 + self.age_penalty_lr * ind.age)
             if score > best_score:
                 best_score = score
                 best_idx = idx
@@ -75,20 +78,34 @@ class LexicaseSelection:
         cases = list(range(n_cases))
         rng.shuffle(cases)
 
-        sig_seen: dict = {} if self.max_per_sig else {}
+        # [修复] 2026-08-31 原 `{} if self.max_per_sig else {}` 两分支同值无意义；
+        # 且 max_per_sig=None 时 _filter_by_sig 内 `seen[key] < None` 会 TypeError。
+        # 现语义：max_per_sig 为 None/0 时彻底跳过签名去重（见下方调用条件）。
+        sig_seen: dict = {}
 
         for case in cases:
             if len(alive) <= 1:
                 break
 
-            col_values = fitnesses[alive, case] if fitnesses.ndim > 1 else fitnesses[alive]
+            # [修复] 2026-08-31 1D fitnesses 兼容：PopulationManager._fitness_array
+            # 传入的是 1D 标量数组，原代码 `fitnesses[a, case]` 对 1D 数组双索引
+            # 直接 IndexError（config.lexicase=True 时引擎必崩）。1D 视为单 case。
+            if fitnesses.ndim > 1:
+                col_values = fitnesses[alive, case]
+            else:
+                col_values = fitnesses[alive]
             best_val = np.max(col_values)
             threshold = best_val - self.epsilon
 
-            new_alive = [a for a in alive if fitnesses[a, case] >= threshold]
+            if fitnesses.ndim > 1:
+                new_alive = [a for a in alive if fitnesses[a, case] >= threshold]
+            else:
+                new_alive = [a for a in alive if fitnesses[a] >= threshold]
 
             # 签名去重
-            if sig_seen and new_alive:
+            # [修复] 2026-08-31 原 `if sig_seen and new_alive` 在首轮循环后恒真，
+            # max_per_sig=None 时也会进 _filter_by_sig（TypeError 风险）。
+            if self.max_per_sig and sig_seen and new_alive:
                 new_alive = self._filter_by_sig(new_alive, population, sig_seen)
 
             if new_alive:

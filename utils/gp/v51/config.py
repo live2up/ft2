@@ -48,6 +48,10 @@ class TreeGenConfig:
     var_weights: Optional[Dict[str, float]] = None
     var_allowlist: Optional[set] = None
     func_allowlist: Optional[set] = None
+    # [已知缺口] 2026-08-31 v51 尚未消费（v5→v51 迁移时 EMA 方向权重闭环
+    # 未实现，DirectionTracker 只做日志/报告）：设 adaptive=True 目前静默
+    # 无效果。字段保留以兼容 v5 调用方；实现路径=DirectionTracker 补 EMA
+    # 回写 TreeGenConfig 权重，或确认不需要后删除该三字段。
     adaptive: bool = False
     adaptive_lr: float = 0.3
     adaptive_every: int = 3
