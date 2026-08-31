@@ -196,13 +196,25 @@ class MutationPipeline:
             # （child.fitness = self._evaluate(child)），继承的 fitness 在引擎
             # 路径上会被覆盖。本修复的真实收益是"树不共享 + 派生字段免重算"，
             # 并保证 mutate() 契约层面不产出无效个体。
-            return Individual(tree=copy.deepcopy(individual.tree),
-                              fitness=individual.fitness,
-                              expression_str=individual.expression_str,
-                              depth=individual.depth,
-                              node_count=individual.node_count,
-                              generation=individual.generation + 1,
-                              signature=individual.signature)
+            # [修复] 2026-08-31 M1+M2：失败克隆是父代的同树孪生体，按精英语义
+            # 处理——age=parent.age+1（v5 精英 age+1 同款，区别于新子代的
+            # age=1，防 -999 个体借变异失败反复"复壮"稀释年龄惩罚）；并继承
+            # 谱系元数据 is_seed/_seed_source/_seed_parent_sigs，保证失败
+            # 路径不切断 relay/archive 的种子溯源。
+            child = Individual(tree=copy.deepcopy(individual.tree),
+                               fitness=individual.fitness,
+                               expression_str=individual.expression_str,
+                               depth=individual.depth,
+                               node_count=individual.node_count,
+                               generation=individual.generation + 1,
+                               is_seed=individual.is_seed,
+                               age=individual.age + 1,
+                               signature=individual.signature)
+            # 非 dataclass 字段用 setattr 透传（Individual 无 _seed_* 槽位）
+            for _attr in ('_seed_source', '_seed_parent_sigs'):
+                if hasattr(individual, _attr):
+                    setattr(child, _attr, getattr(individual, _attr))
+            return child
 
         new_tree = _simplify_ast(new_tree)
         return Individual(

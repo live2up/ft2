@@ -5,11 +5,12 @@ utils/gp/v51/motif.py — Motif 库 + 协议
 [新增] 2026-08-25 提取 MotifStrategy Protocol，使 Motif 库可替换。
 """
 
-from typing import List, Dict, Set, Optional, Tuple, Protocol, runtime_checkable
+# [修复] 2026-08-31 清理未用导入：hashlib/numpy 及 typing Dict/Set/Optional
+# 均无任何消费方（全文仅 import 行命中），删除避免误导。Tuple 仍被
+# _motif_pool 的类型标注使用，保留。
+from typing import List, Tuple, Protocol, runtime_checkable
 from collections import Counter
-import hashlib
 import ast as ast_module
-import numpy as np
 
 from .config import Individual
 

@@ -191,12 +191,17 @@ class GPEngineV51:
                 # [修复] 2026-08-31 dynamic_cfg 删除死字段：elite_ratio/
                 # explore_ratio/random_inject_ratio 已由 next_generation 的
                 # 显式参数接收，填充进 config 徒增混淆。
-                # [已知缺口] 2026-08-31 population_size/crossover_prob 被
-                # next_generation 实际消费；mutation_prob 尚未被消费——变异
-                # 是 crossover 分支的 else 兜底（实际概率≈1−crossover_prob），
-                # StagnationDetector.mut_boost 的变异增强半边因此静默失效。
-                # 接线方案待定，字段暂保留以记录停滞检测输出的动态值。
-                dynamic_cfg = EvolutionConfig(
+                # [修复] 2026-08-31 I2 接线完成：population.next_generation 已
+                # 恢复 v5 三分支（r<cp 交叉 / r<cp+mp 变异 / 否则克隆），
+                # mutation_prob 现被实际消费，StagnationDetector.mut_boost
+                # 的变异增强半边重新生效。
+                # [修复] 2026-08-31 改用 dataclasses.replace 在 s_cfg 基础上
+                # 覆盖动态概率：原 EvolutionConfig(population_size=..., ...)
+                # 裸构造会让 lexicase/num_islands/max_depth 等未被显式传入的
+                # 字段回落 dataclass 默认值，静默丢失用户配置（C1 精英配额
+                # 判定需要读真实 lexicase/num_islands）。
+                dynamic_cfg = dataclasses.replace(
+                    s_cfg,
                     population_size=len(island_pop),
                     crossover_prob=op_probs['crossover_prob'],
                     mutation_prob=op_probs['mutation_prob'],

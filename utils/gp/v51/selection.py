@@ -4,7 +4,7 @@ utils/gp/v51/selection.py — 亲本选择策略
 [新增] 2026-08-10 对齐 MCTS v2 的 SelectionStrategy 协议模式。
 """
 
-from typing import Protocol, List, Optional, Tuple
+from typing import Protocol, List, Tuple
 import numpy as np
 
 from .config import Individual
@@ -47,7 +47,11 @@ class TournamentSelection:
         for idx in candidates:
             ind = population[idx]
             score = ind.fitness if ind.fitness is not None else -999.0
-            if self.age_enabled and hasattr(ind, 'age'):
+            # [修复] 2026-08-31 加 score > -999.0 守卫对齐 v5（v5 L306
+            # `if self._age_enabled and raw_fitness > -999.0`）：-999 无效个体
+            # 不参与年龄惩罚，否则 -999 会被惩罚为 ≈-951，污染锦标赛排序
+            # （无效个体反而可能与低分有效个体竞争）。age_enabled 时生效。
+            if self.age_enabled and hasattr(ind, 'age') and score > -999.0:
                 # [修复] 2026-08-31 年龄惩罚对齐 v5 乘法语义（AI.md §7:
                 # fitness *= 1/(1+lr*age)）。原 v51 迁移时误写为减法
                 # `score -= age * lr`，对高分个体的惩罚力度失真。
@@ -60,13 +64,20 @@ class TournamentSelection:
 
 
 class LexicaseSelection:
-    """ε-Lexicase 选择（v5 _lexicase_select 独立化）"""
+    """ε-Lexicase 选择（v5 _lexicase_select 独立化）
+
+    [重构] 2026-08-31 删除 max_per_sig 参数与 _filter_by_sig 死锁块：
+    elite_max_per_sig 的 v5 语义是「精英方向配额」（_next_generation 精英段）
+    +「每方向代表抽样」（_lexicase_select 内），不是逐 case 过滤。v51 迁移时
+    误把第三个新机制塞进本类（sig_seen 初值恒空 dict → 条件 `sig_seen and`
+    死锁；key 用 _sig 但 v51 无人设置 → 退化为唯一 idx 不去重）。配额语义
+    已回迁 population.next_generation 精英段，本类回归纯 ε-Lexicase。
+    """
 
     name: str = 'lexicase'
 
-    def __init__(self, epsilon: float = 0.05, max_per_sig: Optional[int] = 1):
+    def __init__(self, epsilon: float = 0.05):
         self.epsilon = epsilon
-        self.max_per_sig = max_per_sig
 
     def select(self, population: List[Individual],
                fitnesses: np.ndarray, rng: np.random.Generator) -> Tuple[int, Individual]:
@@ -77,14 +88,6 @@ class LexicaseSelection:
         n_cases = fitnesses.shape[1] if fitnesses.ndim > 1 else 1
         cases = list(range(n_cases))
         rng.shuffle(cases)
-
-        # [修复] 2026-08-31 原 `{} if self.max_per_sig else {}` 两分支同值无意义，
-        # 删除该表达式。
-        # [已知缺口] 2026-08-31 签名去重当前实际不生效：sig_seen 初值恒为空
-        # dict（falsy），而下方调用条件要求它非空，_filter_by_sig 又是唯一
-        # 写入方，构成"鸡生蛋"死锁——去重永远不会触发（详见下方调用处注释）。
-        # 接线方案待定，暂保留该结构。
-        sig_seen: dict = {}
 
         for case in cases:
             if len(alive) <= 1:
@@ -105,44 +108,24 @@ class LexicaseSelection:
             else:
                 new_alive = [a for a in alive if fitnesses[a] >= threshold]
 
-            # 签名去重
-            # [修复] 2026-08-31 增加 self.max_per_sig 守卫：max_per_sig=None/0
-            # 时跳过 _filter_by_sig，避免其内部 `seen[key] < None` 的 TypeError。
-            # [已知缺口] 2026-08-31 该调用目前仍永远不触发：sig_seen 初值空
-            # dict 恒 falsy，而 _filter_by_sig 是唯一写入方，条件中的
-            # `sig_seen and` 与守卫共同构成死锁。原注释"首轮循环后恒真"与
-            # 事实不符——原代码 sig_seen 同样恒空，从未进过 filter。去重真正
-            # 生效还需：(1) 移除条件中的 `sig_seen and`；(2) key 改用
-            # Individual.signature（v51 无任何代码设置 _sig 属性，当前 key
-            # 退化为唯一 idx）。接线方案待定。
-            if self.max_per_sig and sig_seen and new_alive:
-                new_alive = self._filter_by_sig(new_alive, population, sig_seen)
-
             if new_alive:
                 alive = new_alive
 
         winner_idx = int(rng.choice(alive)) if alive else int(rng.integers(0, N))
         return winner_idx, population[winner_idx]
 
-    def _filter_by_sig(self, indices, population, seen):
-        result = []
-        for idx in indices:
-            keystr = str(getattr(population[idx], '_sig', idx))
-            if keystr not in seen:
-                seen[keystr] = 0
-            if seen[keystr] < self.max_per_sig:
-                seen[keystr] += 1
-                result.append(idx)
-        return result if result else indices  # fallback: 不去重
-
 
 # ── 工厂函数 ──
 
 def selection_for_config(config: 'EvolutionConfig') -> SelectionStrategy:
-    """根据配置创建选择策略。"""
+    """根据配置创建选择策略。
+
+    [修复] 2026-08-31 不再向 LexicaseSelection 传 max_per_sig：该参数已随
+    _filter_by_sig 死锁块一并删除，elite_max_per_sig 配额语义由
+    population.next_generation 精英段消费。
+    """
     if config.lexicase:
-        return LexicaseSelection(epsilon=config.epsilon,
-                                  max_per_sig=config.elite_max_per_sig)
+        return LexicaseSelection(epsilon=config.epsilon)
     return TournamentSelection(tournament_size=config.tournament_size,
                                 age_enabled=config.age_enabled,
                                 age_penalty_lr=config.age_penalty_lr)

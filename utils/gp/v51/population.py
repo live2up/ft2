@@ -133,12 +133,60 @@ class PopulationManager:
         sorted_pop = sorted(population, key=lambda x: x.fitness or -999.0, reverse=True)
         elite_count = max(1, int(pop_size * elite_ratio))
 
-        new_pop = [copy.deepcopy(ind) for ind in sorted_pop[:elite_count]]
+        # [修复] 2026-08-31 C1：精英方向配额回迁 v5 语义（v5 L816-850）。
+        # v5 原逻辑：num_islands>1 或 lexicase 时按 signature 分组，每方向
+        # 最多 elite_max_per_sig 个代表进精英席（防冠军及其常数微调变体
+        # 全数占据精英、压制多样性）；None = 不限制；单模式保持纯 fitness
+        # 排序。v51 迁移时该机制被误搬成 LexicaseSelection 内的死锁过滤器
+        # （已删），此处补回正确位置。
+        if getattr(config, 'elite_max_per_sig', None) is not None and \
+                (getattr(config, 'num_islands', 1) > 1 or getattr(config, 'lexicase', False)):
+            sig_top: dict = {}
+            no_sig: list = []
+            for ind in sorted_pop:
+                sig = ind.signature
+                if not sig and ind.expression_str:
+                    # [对齐 v5] signature 空但表达式存在时现场算
+                    try:
+                        from utils.ast.surgery import _canonicalize_key
+                        sig = _canonicalize_key(ind.tree)
+                    except Exception:
+                        sig = ''
+                if sig:
+                    lst = sig_top.setdefault(sig, [])
+                    if len(lst) < config.elite_max_per_sig:
+                        lst.append(ind)
+                else:
+                    no_sig.append(ind)
+            elite_candidates = []
+            for lst in sig_top.values():
+                elite_candidates.extend(lst)
+            elite_candidates.sort(key=lambda x: x.fitness, reverse=True)
+            elite_candidates.extend(no_sig)
+            elites = elite_candidates[:min(elite_count, len(elite_candidates))]
+        else:
+            elites = sorted_pop[:min(elite_count, len(sorted_pop))]
+
+        # [修复] 2026-08-31 精英年龄显式 +1（v5 L840 age=elite.age+1 语义）：
+        # 原全局 age+=1 循环已删（见文件尾注释），deepcopy 会保留旧 age，
+        # 这里必须显式递增，否则精英年龄冻结为 1。
+        new_pop = []
+        for ind in elites:
+            elite_copy = copy.deepcopy(ind)
+            if hasattr(elite_copy, 'age'):
+                elite_copy.age += 1
+            new_pop.append(elite_copy)
         rng = self.rng
 
-        # 交叉 + 变异
+        # 交叉 + 变异 + 克隆（v5 三分支）
         while len(new_pop) < pop_size:
-            if rng.random() < config.crossover_prob and len(new_pop) + 1 < pop_size:
+            r = rng.random()
+            # [修复] 2026-08-31 恢复 v5 三分支（v5 engine L855-862 语义）：
+            # 原 v51 只有交叉 else 变异两分支，实际变异率 = 1-crossover_prob
+            # （默认 0.5），config.mutation_prob 被静默忽略，停滞检测的变异
+            # 增强半边失效。v5 语义：r<cp 交叉、r<cp+mp 变异、否则克隆亲本。
+            # v51 即产即评，克隆分支必须显式评估（v5 是延迟统一评估）。
+            if r < config.crossover_prob and len(new_pop) + 1 < pop_size:
                 # 选择两个亲本
                 _, p1 = selection.select(sorted_pop, self._fitness_array(sorted_pop), rng)
                 _, p2 = selection.select(sorted_pop, self._fitness_array(sorted_pop), rng)
@@ -154,7 +202,7 @@ class PopulationManager:
                     elif child:
                         child.fitness = -999.0
                         new_pop.append(child)
-            else:
+            elif r < config.crossover_prob + config.mutation_prob:
                 # 变异
                 _, parent = selection.select(sorted_pop, self._fitness_array(sorted_pop), rng)
                 child = mutation.mutate(parent, self.tree_config, rng, gen)
@@ -163,6 +211,16 @@ class PopulationManager:
                     child.fitness = self._evaluate(child)
                 else:
                     child.fitness = -999.0
+                new_pop.append(child)
+            else:
+                # 克隆（保留亲本基因，v5 第三分支）
+                _, parent = selection.select(sorted_pop, self._fitness_array(sorted_pop), rng)
+                child = Individual(tree=copy.deepcopy(parent.tree),
+                                   generation=parent.generation + 1)
+                # [修复] 2026-08-31 v51 即产即评：克隆树与父代同构（父代入种群
+                # 时已过约束/快速过滤），无需重复过滤，但必须显式评估补 fitness
+                # （v5 是延迟评估，此处不能照抄只构造不评估）。
+                child.fitness = self._evaluate(child)
                 new_pop.append(child)
 
         # 随机注入
@@ -179,11 +237,13 @@ class PopulationManager:
                 worst_idx = np.argmin([x.fitness or -999.0 for x in new_pop[elite_count:]])
                 new_pop[elite_count + int(worst_idx)] = ind
 
-        # 年龄更新
-        for ind in new_pop:
-            if hasattr(ind, 'age'):
-                ind.age += 1
-
+        # [修复] 2026-08-31 删除原全局 `for ind in new_pop: ind.age += 1`
+        # 循环（off-by-one 根因）：该循环叠加 Individual 默认 age=1，导致
+        # 新子代实际年龄从 2 起步。现改回 v5 显式设龄语义：
+        #   - 精英：deepcopy 后显式 age+1（见 elite_copy 处理）
+        #   - 交叉/变异/克隆子代：默认 age=1（v5 L856 `child.age = 1`）
+        #   - 随机注入：默认 age=1
+        # 失败克隆（operators.py）按精英语义 age=parent.age+1（同树孪生体）。
         return new_pop[:pop_size]
 
     @staticmethod
