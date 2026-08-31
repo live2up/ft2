@@ -78,9 +78,12 @@ class LexicaseSelection:
         cases = list(range(n_cases))
         rng.shuffle(cases)
 
-        # [修复] 2026-08-31 原 `{} if self.max_per_sig else {}` 两分支同值无意义；
-        # 且 max_per_sig=None 时 _filter_by_sig 内 `seen[key] < None` 会 TypeError。
-        # 现语义：max_per_sig 为 None/0 时彻底跳过签名去重（见下方调用条件）。
+        # [修复] 2026-08-31 原 `{} if self.max_per_sig else {}` 两分支同值无意义，
+        # 删除该表达式。
+        # [已知缺口] 2026-08-31 签名去重当前实际不生效：sig_seen 初值恒为空
+        # dict（falsy），而下方调用条件要求它非空，_filter_by_sig 又是唯一
+        # 写入方，构成"鸡生蛋"死锁——去重永远不会触发（详见下方调用处注释）。
+        # 接线方案待定，暂保留该结构。
         sig_seen: dict = {}
 
         for case in cases:
@@ -103,8 +106,15 @@ class LexicaseSelection:
                 new_alive = [a for a in alive if fitnesses[a] >= threshold]
 
             # 签名去重
-            # [修复] 2026-08-31 原 `if sig_seen and new_alive` 在首轮循环后恒真，
-            # max_per_sig=None 时也会进 _filter_by_sig（TypeError 风险）。
+            # [修复] 2026-08-31 增加 self.max_per_sig 守卫：max_per_sig=None/0
+            # 时跳过 _filter_by_sig，避免其内部 `seen[key] < None` 的 TypeError。
+            # [已知缺口] 2026-08-31 该调用目前仍永远不触发：sig_seen 初值空
+            # dict 恒 falsy，而 _filter_by_sig 是唯一写入方，条件中的
+            # `sig_seen and` 与守卫共同构成死锁。原注释"首轮循环后恒真"与
+            # 事实不符——原代码 sig_seen 同样恒空，从未进过 filter。去重真正
+            # 生效还需：(1) 移除条件中的 `sig_seen and`；(2) key 改用
+            # Individual.signature（v51 无任何代码设置 _sig 属性，当前 key
+            # 退化为唯一 idx）。接线方案待定。
             if self.max_per_sig and sig_seen and new_alive:
                 new_alive = self._filter_by_sig(new_alive, population, sig_seen)
 

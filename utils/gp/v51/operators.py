@@ -187,12 +187,15 @@ class MutationPipeline:
                 new_tree = _mutate_insert_condition(config, individual.tree,
                                                     max_depth=self.insert_cond_kwargs.get('max_depth', 3))
         except Exception:
-            # [修复] 2026-08-31 变异失败不再判 -999：原逻辑返回原树但
-            # fitness=-999，好父代一旦变异失败就被错杀成无效个体，且该
-            # 个体进入种群后不会再被重评。现语义=变异失败退化为父代克隆：
-            # 深拷贝（避免与父代共享子树、被后续变异污染）并保留父代
-            # fitness；expression_str/depth/node_count/signature 直接继承
-            # 父代已算好的值（不触发 __post_init__ 重算，父代字段必已就绪）。
+            # [修复] 2026-08-31 变异失败退化为父代克隆：深拷贝父代树（避免
+            # 与父代共享 AST 子树、被后续变异就地污染），并继承父代
+            # fitness/expression_str/depth/node_count/signature（不触发
+            # __post_init__ 重算，父代字段必已就绪）。
+            # 说明：原注释"-999 错杀好父代/进入种群后不再重评"与调用链事实
+            # 不符——PopulationManager.next_generation 对变异子代无条件重评
+            # （child.fitness = self._evaluate(child)），继承的 fitness 在引擎
+            # 路径上会被覆盖。本修复的真实收益是"树不共享 + 派生字段免重算"，
+            # 并保证 mutate() 契约层面不产出无效个体。
             return Individual(tree=copy.deepcopy(individual.tree),
                               fitness=individual.fitness,
                               expression_str=individual.expression_str,
