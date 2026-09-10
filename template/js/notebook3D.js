@@ -474,11 +474,9 @@ const GenericChart = {
                     const isBarChart = chartType === 'bar';
                     // [重构] 2026-05-30 使用共享规则：xAxis/yAxis/grid/legend/tooltip
                     option.xAxis = { type: 'category', boundaryGap: CHART_AXIS_RULES.xAxis.boundaryGap(chartType), data: extracted.xAxis };
-                    // [新增] 2026-09-10 对数尺度：仅自动适应数据范围，不强制scale从0起步
+                    // [新增] 2026-09-10 对数尺度：仅非区间收益、非bar时可用
                     const useLog = logScale.value && !intervalCompare.value && chartType !== 'bar';
-                    option.yAxis = useLog
-                        ? { type: 'log' }
-                        : { type: 'value', scale: CHART_AXIS_RULES.yAxis.scale(chartType) };
+                    option.yAxis = { type: 'value', scale: CHART_AXIS_RULES.yAxis.scale(chartType) };
                     option.grid = CHART_AXIS_RULES.grid.build(showDataZoom.value);
                     option.legend = CHART_AXIS_RULES.legend.build(rawSeries);
                     option.tooltip = CHART_AXIS_RULES.tooltip.build();
@@ -538,6 +536,43 @@ const GenericChart = {
                         option.yAxis = {
                             type: 'value', scale: false,
                             axisLabel: { formatter: '{value}%' }
+                        };
+                    }
+
+                    // [新增] 2026-09-10 对数视觉变换：数据取 log10，y 轴保持 value 类型自动适应数据范围
+                    // 不用原生 type:'log'：其刻度固定为 10 的幂（1,10,100...），窄幅净值曲线（如 1.0~1.2）
+                    // 会被拉到 1→10 全区间导致曲线压扁；数据变换后轴按 log 值范围自适应，
+                    // 轴标签/tooltip 反解回原值，视觉上呈现等比刻度（复合增长曲线近似直线）
+                    if (useLog) {
+                        const toLog = v => {
+                            let num = v;
+                            if (Array.isArray(v) && v.length >= 2) num = parseFloat(v[1]);
+                            else if (typeof v === 'object' && v !== null && !Array.isArray(v)) num = parseFloat(v.value || v[1] || 0);
+                            num = parseFloat(num);
+                            return (!isNaN(num) && num > 0) ? Math.log10(num) : null;  // 非>0值断线
+                        };
+                        displaySeries = Array.from(rawSeries).map(s => ({
+                            name: s.name, type: s.type, stack: s.stack,
+                            data: (s.data || []).map(toLog)
+                        }));
+                        // 原值格式化：按数量级控制小数位
+                        const fmtOrig = o => {
+                            const abs = Math.abs(o);
+                            return abs >= 100 ? o.toFixed(0) : (abs >= 10 ? o.toFixed(1) : o.toFixed(2));
+                        };
+                        // 轴按 log 值自适应（scale:true），标签反解为原值 → 等比刻度
+                        option.yAxis = { type: 'value', scale: true, axisLabel: { formatter: v => fmtOrig(Math.pow(10, v)) } };
+                        // tooltip 反解回原值（本仓库 echarts 版本无 valueFormatter，用 formatter）
+                        option.tooltip = {
+                            trigger: 'axis', axisPointer: { type: 'shadow' },
+                            formatter: params => {
+                                let res = (params[0] && (params[0].axisValueLabel || params[0].name)) || '';
+                                params.forEach(p => {
+                                    if (p.value == null || isNaN(p.value)) return;
+                                    res += '<br/>' + (p.marker || '') + p.seriesName + ': ' + fmtOrig(Math.pow(10, p.value));
+                                });
+                                return res;
+                            }
                         };
                     }
 
