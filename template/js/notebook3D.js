@@ -462,6 +462,7 @@ const GenericChart = {
         const showDataZoom = ref(false);
         const showBarLabel = ref(true);         // Bar/柱状图：显示数值标签
         const showScatterLabel = ref(false);    // Scatter/散点图：显示名称标签
+        const logScale = ref(false);            // Y轴对数尺度
         const { isFullscreen, toggleFullscreen } = useFullscreen();
 
         const { chartRef, updateChart } = useChart(props, {
@@ -473,7 +474,9 @@ const GenericChart = {
                     const isBarChart = chartType === 'bar';
                     // [重构] 2026-05-30 使用共享规则：xAxis/yAxis/grid/legend/tooltip
                     option.xAxis = { type: 'category', boundaryGap: CHART_AXIS_RULES.xAxis.boundaryGap(chartType), data: extracted.xAxis };
-                    option.yAxis = { type: 'value', scale: CHART_AXIS_RULES.yAxis.scale(chartType) };
+                    // [新增] 2026-09-10 对数尺度：仅在非区间收益模式且非bar时可用
+                    const useLog = logScale.value && !intervalCompare.value && chartType !== 'bar';
+                    option.yAxis = { type: useLog ? 'log' : 'value', scale: CHART_AXIS_RULES.yAxis.scale(chartType) };
                     option.grid = CHART_AXIS_RULES.grid.build(showDataZoom.value);
                     option.legend = CHART_AXIS_RULES.legend.build(rawSeries);
                     option.tooltip = CHART_AXIS_RULES.tooltip.build();
@@ -636,7 +639,7 @@ const GenericChart = {
             }
         });
 
-        watch([showDataZoom, showBarLabel, showScatterLabel], updateChart);
+        watch([showDataZoom, showBarLabel, showScatterLabel, logScale], updateChart);
 
         // [重构] 2026-08-12 区间收益逻辑移入 useIntervalCompare composable
         // 原 handleDataZoom/watch(intervalCompare)/onUnmounted 清理三块被统一收纳
@@ -667,12 +670,13 @@ const GenericChart = {
             }
             if (ctype === 'line' || ctype === 'area') {
                 btns.push({ id: 'pct', label: '%', title: '区间收益', active: intervalCompare.value, onClick: () => intervalCompare.value = !intervalCompare.value });
+                btns.push({ id: 'log', label: '𝒍𝒐𝒈', title: '对数尺度', active: logScale.value, onClick: () => logScale.value = !logScale.value });
             }
             btns.push({ id: 'zoom', label: '⇄', title: '滚动轴', active: showDataZoom.value, onClick: () => showDataZoom.value = !showDataZoom.value });
             return btns;
         });
 
-        return { chartRef, showDataZoom, showBarLabel, isFullscreen, toggleFullscreen, intervalCompare, toolbarButtons, chartType: computed(() => { const charts = props.cell.content?.charts; return charts?.series?.[0]?.type || 'line'; }) };
+        return { chartRef, showDataZoom, showBarLabel, logScale, isFullscreen, toggleFullscreen, intervalCompare, toolbarButtons, chartType: computed(() => { const charts = props.cell.content?.charts; return charts?.series?.[0]?.type || 'line'; }) };
     },
     template: `
         <div class="cell-chart" :class="{ 'chart-zoomed': isFullscreen }">
