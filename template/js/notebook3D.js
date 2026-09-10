@@ -474,9 +474,11 @@ const GenericChart = {
                     const isBarChart = chartType === 'bar';
                     // [重构] 2026-05-30 使用共享规则：xAxis/yAxis/grid/legend/tooltip
                     option.xAxis = { type: 'category', boundaryGap: CHART_AXIS_RULES.xAxis.boundaryGap(chartType), data: extracted.xAxis };
-                    // [新增] 2026-09-10 对数尺度：仅在非区间收益模式且非bar时可用
+                    // [新增] 2026-09-10 对数尺度：仅自动适应数据范围，不强制scale从0起步
                     const useLog = logScale.value && !intervalCompare.value && chartType !== 'bar';
-                    option.yAxis = { type: useLog ? 'log' : 'value', scale: CHART_AXIS_RULES.yAxis.scale(chartType) };
+                    option.yAxis = useLog
+                        ? { type: 'log' }
+                        : { type: 'value', scale: CHART_AXIS_RULES.yAxis.scale(chartType) };
                     option.grid = CHART_AXIS_RULES.grid.build(showDataZoom.value);
                     option.legend = CHART_AXIS_RULES.legend.build(rawSeries);
                     option.tooltip = CHART_AXIS_RULES.tooltip.build();
