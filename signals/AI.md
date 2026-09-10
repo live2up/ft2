@@ -1,95 +1,129 @@
 # signals 模块 AI 助手指南
 
-> **版本：v4 | 更新日期：2026-06-22**
+> **版本：v5 | 更新日期：2026-09-10**
 
 ## 项目定位
 
-择时信号 + 因子轮动研究模块。基于 Python `ast` 模块构建 DSL，LLM 原生友好。
+择时信号研究模块。基于 Python `ast` 模块构建 DSL，LLM 原生友好。
 
 ## 版本说明
 
 | 版本 | 状态 | 说明 |
 |------|------|------|
-| **v4** | **主力** | Python AST DSL + `utils/ast` 公共基础设施, 72 原语, SigEngine |
-| v3 | 保留 | 仅供历史测试对照，自研 Parser + FeatureSpace |
+| **v5** | **主力** | 直连 `utils.ast.v2`，无兼容壳，88 原语 + 1 宏, SigEngine |
+| v4 | **🔒 冻结** | 兼容重导出壳 `utils.ast`（v1→v2 桥接），仅供历史检验 |
+| v3 | 已删除 | 2026-09-10 移除，自研体系被 v5 完全替代 |
 
-## v4 核心架构
+## v5 核心架构
 
 ```
-v4:  Python ast.parse() → 72 原语实时计算 → 连续/0/1信号 → SigEngine
+v5:  Python ast.parse() → utils.ast.v2 88 原语实时计算 → 连续/0/1信号 → SigEngine
                             │
-                    utils/ast (公共基础设施)
-                     ├── functions.py  (72原语注册表)
-                     ├── variables.py  (70+变量前缀白名单)
+                    utils/ast/v2 (权威基础设施)
+                     ├── spec.py       (AstExpression 基类 + 构建器/GLM规格)
                      ├── dsl.py        (AST解析/求值/安全校验)
+                     ├── registry.py   (88 原语 + beta宏 + 变量)
                      ├── resolver.py   (CsResolver 截面函数解算)
-                     ├── expr_base.py  (AstExpression 基类)
-                     └── spec.py       (构建器/GLM规格)
+                     └── functions.py  (原语实现 + 变量 + 宏)
 ```
 
 ## 依赖关系
 
 ```
-                    signals/v4/               factor/v4/
-                  Expression               FactorExpression
-                       │                          │
-                       └──────────┬───────────────┘
-                                  ▼
-                           utils/ast/
-                    (公共 DSL 基础设施: 解析/求值/安全)
-                                  │
-                                  ▼
-                             ft2.core
-                       (Engine/Account/Analyzer)
+              signals/v5/
+                  Expression
+                       │
+                       ▼
+              utils/ast/v2
+            (权威 DSL: 解析/求值/安全/截面)
+                       │
+                       ▼
+                   ft2.core
+             (Engine/Account/Analyzer)
 ```
 
-重要的是：**DSL 的权威实现已全部迁移到 `utils/ast`**。`signals/v4/ast_dsl.py` 和 `signals/v4/registry.py` 现在仅保留向后兼容的 re-export 壳。
+重要：**v5 直连 `utils.ast.v2`，无中间兼容层**。`signals/v4/` 的 `ast_dsl.py` 和 `registry.py` 仅为 v4→v2 的桥接壳，已归档不再更新。
 
-新代码推荐：`from utils.ast import register_function, register_variable`
+新代码推荐：`from utils.ast.v2 import register_function, register_variable`
+或 `from signals.v5 import Expression, SigEngine`（一站式）
+
+## utils/ast 版本说明
+
+`signals/v5` 依赖的 `utils/ast` 有两个版本：
+
+| 目录 | 状态 | 说明 |
+|------|------|------|
+| **`v2/`** | **✅ 唯一权威** | 88 原语 + beta 宏，所有消费方统一 import |
+| `v1/` | **🔒 冻结** | 仅供历史检验，80 原语，无引用方，仅留档 |
+
+### v1 → v2 关键变化
+
+| 维度 | v1 (冻结) | v2 (权威) |
+|------|-----------|-----------|
+| 原语数 | 80 | **88** (+ beta 宏) |
+| 架构文件 | `expr_base.py` + `variables.py` | `spec.py` (合并) + `functions.py` (合并 variables) |
+| 注册入口 | 分散 + `registry.py` 重导出 | `registry.py` 统一入口 (`register()` 一站式) |
+| 回归函数 | `ts_regression(y,x,d,rettype)` | `reg_slope/intercept/resid/predict/rsq` + `ts_slope/intercept/resid/predict/rsq` |
+| 截面 | `cs_rank/zscore/scale/winsorize/quantile` | + `cs_normalize` |
+| 新增原语 | — | `ts_autocorr/ts_step/ts_hump/ts_scale/ts_quantile/ts_ar_resid/neg/sin/cos/gauss/p4/softsign/square_sigmoid/max/min` |
+| 宏系统 | 无 | beta 宏 (`ts_cov(x,y,d)/(ts_std(y,d)**2)`) |
+
+**v2 架构细节**（AI 只需读 `registry.py` + `dsl.py` + `spec.py`）：
+
+```
+utils/ast/v2/
+├── registry.py   ★ 核心 — 函数表/变量表/宏表 + register() 热注册
+├── dsl.py        ★ 常用 — parse/evaluate/validate/安全校验/截面排名
+├── spec.py       ★ 常用 — AstExpression 基类 + 构建器/LLM规格
+├── resolver.py   按需   — CsResolver 截面嵌套解算
+└── functions.py  实现 — 纯 numba 计算细节（不需读）
+```
+
+权威原语清单：`from utils.ast.v2.registry import FUNC_REGISTRY`
 
 ## 目录结构
 
 ```
 signals/
-├── v4/                     # 主力 ←
-│   ├── ast_dsl.py          # [兼容重导出] 权威源 → utils/ast/dsl.py
-│   ├── registry.py         # [兼容重导出] 权威源 → utils/ast/registry.py + variables.py
-│   ├── expression.py       # Expression 类 (继承 AstExpression)
-│   ├── engine.py           # SigEngine (fast/full 双模式)
-│   ├── market_breadth.py   # 市场宽度特征 (calc_* 核心函数)
-│   ├── wf_result.py        # WalkForwardResult 数据类 (v4 独立)
-│   ├── search/             # GP遗传算法 + 网格搜索
-│   │   ├── gp.py           # GPSearch (基于 Python ast)
-│   │   └── grid.py         # GridSearch (参数网格)
-│   ├── validate/           # 信号验证
+├── v5/                     # 主力 ← 直连 utils.ast.v2
+│   ├── expression.py       # Expression (继承 utils.ast.v2.spec.AstExpression)
+│   ├── engine.py           # SigEngine (从 v4 原样迁移)
+│   ├── registry.py         # 便捷重导出 → utils.ast.v2
+│   ├── market_breadth.py   # 市场宽度特征
+│   ├── wf_result.py        # WalkForwardResult
+│   ├── search/             # GP遗传 + 网格搜索 (基于 utils.gp.v5)
+│   │   ├── gp.py           # SigGPEngine (utils.gp.v5 核心)
+│   │   └── grid.py         # GridSearch
+│   ├── validate/           # 信号验证 (从 v4 升级)
 │   │   ├── single.py       # validate_single
 │   │   ├── compare.py      # compare_signals / signal_correlation
 │   │   └── walkforward.py  # validate_walkforward
 │   └── __init__.py         # 统一导出
-├── v3/                     # 保留 (仅供历史测试对照)
+├── v4/                     # 🔒 冻结 (兼容重导出壳，仅历史检验)
+├── v3/                     # 已删除 (2026-09-10)
 ```
 
 ---
 
-## 核心 API (v4)
+## 核心 API (v5)
 
 ### 0. 导入规范
 
 ```python
-from signals.v4 import Expression, SigEngine
+from signals.v5 import Expression, SigEngine
 
 # 表达式 → 信号 → 回测 → 报告 (一站式)
 expr = Expression("rsi(CLOSE, 14) > 0.3")
 signal = expr.generate(data)
 analyzer = SigEngine.backtest(signal, data, mode='fast')
 analyzer = SigEngine.backtest(signal, data, mode='full', bench_label='399317.SZ')
-analyzer.to_notebook("V4 策略回测")
+analyzer.to_notebook("V5 策略回测")
 ```
 
 ### 1. Expression — 信号表达式 (核心)
 
 ```python
-from signals.v4 import Expression
+from signals.v5 import Expression
 
 # 单品种择时
 expr = Expression("rsi(CLOSE, 14) > 0.3")
@@ -108,7 +142,7 @@ expr.complexity   # 5
 ### 2. 回测 — SigEngine
 
 ```python
-from signals.v4 import SigEngine
+from signals.v5 import SigEngine
 
 # fast 模式: 搜索 (~25ms/次, 1566天单品种) — 内部走 core.Engine.run_fast() + FastAccount
 analyzer = SigEngine.backtest(signal, data, mode='fast', start_date='2020-01-01')
@@ -129,50 +163,48 @@ analyzer.to_notebook("策略回测")
 # 数据源 (8个)
 CLOSE  OPEN  HIGH  LOW  VOLUME  AMOUNT  VWAP  RETURNS
 
-# 时序统计 (25个)
-ts_mean(x, w)      ts_std(x, w)       ts_sum(x, w)
-ts_max(x, w)       ts_min(x, w)       ts_median(x, w)
-ts_delta(x, w)     ts_delay(x, w)     ts_rank(x, w)
-ts_corr(x, y, w)   ts_cov(x, y, w)    ts_skew(x, w)
-ts_kurt(x, w)      ts_argmax(x, w)    ts_argmin(x, w)
-ts_roc(x, w)       ts_zscore(x, w)    ts_av_diff(x, w)
-ts_logret(x)       ts_var(x, w)
-ts_decay_linear(x, w)    # 线性衰减加权
-ts_product(x, w)         # 滚动乘积 (复利)
-ts_regression(y, x, w, t)       # 回归: 0=β 1=α 2=残差 3=预测 4=R²
-ts_regression_residual(x, w)    # 对时间做线性回归的残差
+# 时序统计 (38个)
+ts_mean(x, w)      ts_std(x, w)       ts_sum(x, w)       ts_max(x, w)
+ts_min(x, w)       ts_median(x, w)    ts_delta(x, w)     ts_delay(x, w)
+ts_rank(x, w)      ts_corr(x, y, w)   ts_cov(x, y, w)    ts_skew(x, w)
+ts_kurt(x, w)      ts_argmax(x, w)    ts_argmin(x, w)    ts_roc(x, w)
+ts_zscore(x, w)    ts_autocorr(x, lag, d)  ts_step(x, d)   ts_hump(x, w)
+ts_scale(x, w)     ts_quantile(x, w, p) ts_av_diff(x, w) ts_decay_linear(x, w)
+ts_product(x, w)   ts_var(x, w)       ts_logret(x)
+# 双变量回归 reg_(y, x, d)
+reg_slope(y, x, d) reg_intercept(y, x, d) reg_resid(y, x, d)
+reg_predict(y, x, d) reg_rsq(y, x, d)
+# 单变量 x~t 趋势回归 ts_(x, window)
+ts_slope(x, w)     ts_intercept(x, w) ts_resid(x, w)   ts_predict(x, w)
+ts_rsq(x, w)       ts_ar_resid(x, order)
 
 # 截面算子 (6个)
-cs_rank(x)         cs_zscore(x)        cs_scale(x)
-cs_winsorize(x)    cs_quantile(x)
+cs_rank(x)         cs_zscore(x)       cs_scale(x)        cs_winsorize(x)
+cs_quantile(x)     cs_normalize(x)
 
 # 扩张统计 (4个, 无前向偏差)
-expanding_mean(x)        expanding_median(x)
-expanding_std(x)         expanding_percentile(x, p)
+expanding_mean(x)  expanding_median(x)  expanding_std(x)  expanding_percentile(x, p)
 
-# 特征计算 (22个, 从OHLCV实时算)
-rsi(CLOSE, period)       atr(HIGH, LOW, CLOSE, period)
-atr_sma(HIGH, LOW, CLOSE, period)   # SMA版ATR
-macd(CLOSE, fast, slow, signal)     adx(HIGH, LOW, CLOSE, period)
-cci(HIGH, LOW, CLOSE, period)       bb_width(CLOSE, period)
-ema(CLOSE, period)       tsf(CLOSE, period)
-kama(CLOSE, period)      trima(CLOSE, period)
-wma(CLOSE, period)       dema(CLOSE, period)
-hv(CLOSE, period)        natr(HIGH, LOW, CLOSE, period)
-var(CLOSE, period)       linearreg(CLOSE, period)
-stddev(CLOSE, period)    vol_ratio(CLOSE, VOLUME, short, long)
-amt_ratio(AMOUNT, short, long)
-wilder_smooth(x, period) # Wilder递推平滑
+# 特征计算 (21个, 从OHLCV实时算)
+rsi(CLOSE, period) atr(HIGH, LOW, CLOSE, period)  atr_sma(HIGH, LOW, CLOSE, period)
+macd(CLOSE, fast, slow, signal)  adx(HIGH, LOW, CLOSE, period)
+cci(HIGH, LOW, CLOSE, period)    bb_width(CLOSE, period)
+ema(CLOSE, period)               tsf(CLOSE, period)
+kama(CLOSE, period)              trima(CLOSE, period)
+wma(CLOSE, period)               dema(CLOSE, period)
+hv(CLOSE, period)                natr(HIGH, LOW, CLOSE, period)
+var(CLOSE, period)               linearreg(CLOSE, period)
+stddev(CLOSE, period)            vol_ratio(CLOSE, VOLUME, short, long)
+amt_ratio(AMOUNT, short, long)   wilder_smooth(x, period)
 
-# 信号函数
+# 信号函数 (1个)
 persist(expr, n)         # 连续 n 日同向才触发
-ts_scale(x, w)           # 滚动缩放到 ±1
-ts_quantile(x, w)        # 滚动分位数排名
 
-# 数学 (13个)
+# 数学 (19个)
 abs(x)  log(x)  sqrt(x)  sign(x)  exp(x)  tanh(x)  sigmoid(x)
-relu(x)  signed_power(x, e)  safe_max(x,y)  safe_min(x,y)
-ts_var(x, w)  ts_logret(x)
+relu(x)  softsign(x)  sin(x)  cos(x)  gauss(x)  p4(x)
+neg(x)  square_sigmoid(x)  signed_power(x, e)
+max(x, y)  min(x, y)  logret(x)
 
 # Python 原生运算符
 + - * / // % **            # 算术
@@ -217,8 +249,8 @@ a if cond else b           # 三元
 # 价格 Z-score (布林带位置)
 "(CLOSE - ts_mean(CLOSE, 50)) / ts_std(CLOSE, 50)"
 
-# 统计偏离
-"ts_regression(CLOSE, ts_mean(CLOSE, 20), 60, 2) / ts_std(CLOSE, 60)"
+# 统计偏离 (reg_rsq = R², regression的封装)
+"reg_rsq(CLOSE, ts_mean(CLOSE, 20), 60) / ts_std(CLOSE, 60)"
 
 # 多因子融合 (比率 + RSI + 量比)
 "0.5 * ((CLOSE / ts_mean(CLOSE, 50) - 1) * 100) + 0.3 * rsi(CLOSE, 14) + 0.2 * amt_ratio(AMOUNT, 5, 20)"
@@ -241,7 +273,7 @@ a if cond else b           # 三元
 ### 5. 临时自定义注册 (外部模板热添加)
 
 ```python
-from signals.v4 import register_function, register_variable, Expression
+from signals.v5 import register_function, register_variable, Expression
 
 # 注册自定义函数 (签名为 fn(*np.ndarray) -> np.ndarray)
 def my_smooth(x, fast=5, slow=20):
@@ -256,40 +288,87 @@ expr = Expression("MY_VAR > 0 and my_smooth(BREADTH_S, 5, 20) > 0")
 signal = expr.generate(data, extra_features={'MY_VAR': ..., 'BREADTH_S': ...})
 
 # 注销 (清理)
-from signals.v4 import unregister_function, unregister_variable
+from signals.v5 import unregister_function, unregister_variable
 unregister_function('my_smooth')
 unregister_variable('MY_VAR')
 ```
 
 > **注意**: 注册是进程级全局操作，重复注册会覆盖并警告。推荐脚本顶部注册、末尾注销。
+> 新代码推荐直接 `from utils.ast.v2 import register_function, register_variable`。
 
-### 6. V4 原语覆盖 (vs 竞品)
+### 6. V5 原语覆盖 (vs 竞品)
 
-| 类别 | WorldQuant | Hubble | AKQuant | ft2 V4 |
+| 类别 | WorldQuant | Hubble | AKQuant | ft2 V5 |
 |------|:--:|:--:|:--:|:--:|
-| 时序 | 24 | 4 | 12 | **27** |
+| 时序 | 24 | 4 | 12 | **32** |
 | 截面 | 6 | 2 | 2 | **6** |
-| 特征计算 | 0 | 0 | 0 | **22** |
+| 特征计算 | 0 | 0 | 0 | **21** |
 | 扩张统计 | 0 | 0 | 0 | **4** |
-| 数学/逻辑 | 26 | 4 | 7 | **13** |
-| **总计** | **56** | **10** | **21** | **72** |
+| 数学/逻辑 | 26 | 4 | 7 | **19** |
+| 回归 | — | — | — | **11** |
+| **总计** | **56** | **10** | **21** | **93** |
 
-> **注意**: 权威原语定义在 `utils/ast/functions.py` (FUNC_REGISTRY)，非 signals/v4/registry.py。
-> `signals/v4/registry.py` 仅为向后兼容的 re-export。新增原语请用 `register_function()` 注册到
-> `utils/ast`，而非 signals/v4。
+> **注意**: 部分函数跨类别（如 `persist` 既是信号也属时序），总计 **88 个唯一函数**。
+> 权威原语定义在 `utils/ast/v2/registry.py` (FUNC_REGISTRY)。
+> `signals/v4/registry.py` 仅为 v4→v2 的桥接壳（已归档）。新增原语请用 `register_function()` 注册到
+> `utils/ast.v2`。
 
 ---
 
 ## 安全模型
 
 ```
-ast.parse(expr) → 三层白名单校验 (实现在 utils/ast/dsl.py):
+ast.parse(expr) → 三层白名单校验 (实现在 utils/ast/v2/dsl.py):
   1. 节点类型白名单 (Import/Attribute/Lambda 等35种禁止)
-  2. 函数名白名单 (72个注册原语 + 临时注册)
+  2. 函数名白名单 (88个注册原语 + beta宏 + 临时注册)
   3. 变量名白名单 (70+合法变量前缀)
 
 LLM 生成 → ast.parse → 白名单校验 → 回测 → 报告，全链路安全。
 ```
+
+---
+
+## V4 → V5 迁移
+
+v5 从 v4 原样迁移，核心变化仅为 AST 源路径：
+
+| 维度 | v4 (归档) | v5 (主力) |
+|------|-----------|-----------|
+| AST 源 | `utils.ast` (v1→v2 桥接) | `utils.ast.v2` (直连) |
+| 表达式基类 | `utils.ast.AstExpression` | `utils.ast.v2.spec.AstExpression` |
+| 评估函数 | `utils.ast.dsl.evaluate` | `utils.ast.v2.dsl.evaluate` |
+| 注册表 | `utils.ast` | `utils.ast.v2` |
+| 搜索核心 | `utils.gp.v4` | `utils.gp.v5` |
+| 导入方式 | `from signals.v4 import ...` | `from signals.v5 import ...` |
+
+迁移成本：仅替换 import 路径，表达式语法、API 接口、引擎行为完全不变。
+
+---
+
+## 注意事项
+
+- **v5 主力**：`from signals.v5 import Expression, SigEngine`，直连 utils.ast.v2
+- utils/ast/v1 **🔒 冻结**，仅供历史检验，新代码禁止引用
+- v4 **🔒 冻结**，仅含兼容重导出壳，仅供历史检验
+- v3 已删除（2026-09-10），自研 Parser/FeatureSpace/Pipeline/Scoring/Monitor 均被 v5 替代
+- `evaluate_panel()` 确保索引对齐到 data 尾部
+- fast 模式内部走 `core.Engine.run_fast()` + `FastAccount`，不生成快照/交易记录；Sharpe 与 full 一致
+- **滚动窗口预热**: `ts_zscore(60)` 等滚动函数要求满窗口才输出有效值（前59天为 NaN→0）
+- **自定义注册**: `register_function()` / `register_variable()` 进程级全局，推荐脚本顶部注册、末尾注销。
+  新代码推荐直接使用 `from utils.ast.v2 import register_function, register_variable`
+- **88 原语覆盖 WorldQuant 时序算子的 96%+**，截面 100%。权威清单在 `utils/ast/v2/registry.py` (FUNC_REGISTRY)
+- 扩展新原语：写函数 → `register_function()` 注册 → LLM 即用（无需改 utils/ast/v2/functions.py）
+
+### 变量命名规范（对齐 ft2 外部调用准则）
+
+| 场景 | 规范写法 | 避免写法 |
+|------|---------|---------|
+| OHLCV 数据 | `data` | `ohlcv_df` / `klines` / `df` |
+| 信号序列 | `signal` | `sig` / `pred` / `signals` |
+| 表达式字符串 | `expr` / `buy_expr` / `sell_expr` | `formula` / `expr_str` |
+| 额外特征 | `extra_features` | `features` / `feats` / `ctx` |
+| 回测结果 | `analyzer` | `result` / `r` / `bt` |
+| 品种代码列表 | `symbols` | `codes` / `tickers` |
 
 ## 行业结构变量 (extra_features 注入)
 
@@ -305,44 +384,3 @@ LLM 生成 → ast.parse → 白名单校验 → 回测 → 报告，全链路�
 | `TAILUP/DOWN/NET` | 尾部极端行情密度 | 尾部风险信号 |
 | `VMED/VDISP/VSKEW` | 成交量结构 | 资金流向 |
 | `SECTOR_UP/AD` | 上涨比例/涨跌比 | 广度基础 |
-
----
-
-## V3 → V4 语法迁移
-
-| V3 | V4 |
-|----|-----|
-| `thr_0(ROC{5})` | `ROC_5 > 0` |
-| `thr_mean(ATR{7})` | `ATR_7 > expanding_mean(ATR_7)` |
-| `thr_roll_mean(EMA{20}, 30)` | `EMA_20 > ts_mean(EMA_20, 30)` |
-| `expr1 & expr2` | `(expr1) and (expr2)` |
-| `thr_zscore(EMA{20}, 60, 0.5)` | `EMA_20 > ts_mean(EMA_20, 60) + 0.5 * ts_std(EMA_20, 60)` |
-| `persist(expr, 3)` | `persist(expr, 3)` (不变) |
-| `if_then(cond, a, b)` | `a if cond else b` |
-| V3 DSL 表达式 | Python 原生表达式 |
-
----
-
-## 注意事项
-
-- **v4 主力**：`from signals.v4 import Expression, SigEngine`，探索灵活
-- v3 保留，仅供历史测试对照，回测已统一到 ft2.core
-- FeatureSpace 仍存在于 v3，可作为兼容层（`extra_features=dict`传入），但 v4 不需要
-- `evaluate_panel()` 确保索引对齐到 data 尾部（FeatureSpace 冷启动截断）
-- fast 模式内部走 `core.Engine.run_fast()` + `FastAccount`，不生成快照/交易记录；Sharpe 与 full 一致，`ctx.account` 接口统一
-- **滚动窗口预热**: `ts_zscore(60)` 等滚动函数要求满窗口才输出有效值（前59天为 NaN→0），避免早期样本不足时的假信号
-- **自定义注册**: `register_function()` / `register_variable()` 进程级全局，推荐脚本顶部注册、末尾注销。
-  新代码推荐直接使用 `from utils.ast import register_function, register_variable`
-- **72 原语覆盖 WorldQuant 时序算子的 96%**，截面 100%。权威清单在 `utils/ast/functions.py` (FUNC_REGISTRY)
-- 扩展新原语：写函数 → `register_function()` 注册 → LLM 即用（无需改 utils/ast/functions.py）
-
-### 变量命名规范（对齐 ft2 外部调用准则）
-
-| 场景 | 规范写法 | 避免写法 |
-|------|---------|---------|
-| OHLCV 数据 | `data` | `ohlcv_df` / `klines` / `df` |
-| 信号序列 | `signal` | `sig` / `pred` / `signals` |
-| 表达式字符串 | `expr` / `buy_expr` / `sell_expr` | `formula` / `expr_str` |
-| 额外特征 | `extra_features` | `features` / `feats` / `ctx` |
-| 回测结果 | `analyzer` | `result` / `r` / `bt` |
-| 品种代码列表 | `symbols` | `codes` / `tickers` |

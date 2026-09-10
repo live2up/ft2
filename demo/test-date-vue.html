@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <title>Vue date test</title>
+    <script src="../template/js/vue.global.prod.js"></script>
+</head>
+<body>
+    <div id="app">
+        <h3>Vue v-model date 测试</h3>
+        <input type="date" v-model="d1" style="padding:4px 6px;border:1px solid #e0e0e0;border-radius:4px;font-size:12px;">
+        <p>{{ d1 }}</p>
+        <input type="date" v-model="d2" style="padding:4px 6px;border:1px solid #e0e0e0;border-radius:4px;font-size:12px;min-width:200px;">
+        <p>{{ d2 }}</p>
+    </div>
+    <script>
+        const { createApp, ref } = Vue;
+        createApp({
+            setup() {
+                const d1 = ref('');
+                const d2 = ref('');
+                return { d1, d2 };
+            }
+        }).mount('#app');
+    </script>
+</body>
+</html>

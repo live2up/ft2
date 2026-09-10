@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <title>CSS date test</title>
+    <link rel="stylesheet" href="../template/js/notebook3D.css">
+    <script src="../template/js/vue.global.prod.js"></script>
+</head>
+<body>
+    <div id="app">
+        <h3>notebook3D.css + Vue v-model date 测试</h3>
+        <input type="date" v-model="d1" class="perf-date-input">
+        <p>{{ d1 }}</p>
+    </div>
+    <script>
+        const { createApp, ref } = Vue;
+        createApp({
+            setup() {
+                const d1 = ref('');
+                return { d1 };
+            }
+        }).mount('#app');
+    </script>
+</body>
+</html>

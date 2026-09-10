@@ -2,7 +2,7 @@
 
 > AI 助手自动加载。**根据任务领域，按需读取对应模块的 AI.md 以获取最新 API 速查、架构图和参数说明。**
 >
-> **版本：v4 | 更新日期：2026-08-25**
+> **版本：v5 | 更新日期：2026-09-10**
 
 ## 按需读取规则
 
@@ -15,11 +15,11 @@
 | GP 遗传编程（v51 组件化引擎） | `utils/gp/AI.md` |
 | MCTS 蒙特卡洛树搜索（v2 统一架构） | `utils/mcts/mcts架构.md` |
 | 搜索契约 / orchestrator 编排 / 因子归档 | `utils/search/__init__.py` + `utils/search/规范架构.md` |
-| DSL 原语 / AST 解析 / 变量注册 | `utils/ast/functions.py` + `utils/ast/variables.py` |
+| DSL 原语 / AST 解析 / 变量注册 | `utils/ast/v2/functions.py` + `utils/ast/v2/spec.py` |
 | 多模块交叉（如 信号回测→报告输出） | 按依赖顺序读取多个 AI.md |
 
 > `utils/` 各子模块（gp/mcts/search/ast）均有独立文档。
-> **新探索统一走 v6 评估硬件 + v51 GP / v2 MCTS**，v5 冻结仅维护兼容，v3/v4 已归档。
+> **新探索统一走 v6 评估硬件 + v51 GP / v2 MCTS**，v5 冻结仅维护兼容，v4 已归档，v3 已删除。
 
 ## 快速导入
 
@@ -32,8 +32,8 @@ from core import Engine, AccountAnalyzer, context, OrderSide, BenchHolder
 # ── 因子轮动（v6 主线） ──
 from factor.v6 import make_evaluator, IndustryFitness, FacEngine, FactorExpression
 
-# ── 择时信号（v4 主线） ──
-from signals.v4 import Expression, SigEngine, stateful_signal
+# ── 择时信号（v5 主线） ──
+from signals.v5 import Expression, SigEngine, stateful_signal
 
 # ── 搜索算法（v51 GP + v2 MCTS） ──
 from utils.gp.v51 import GPEngineV51
@@ -87,8 +87,8 @@ AI Agent 或外部项目调用 ft2 时，遵循以下原则保障上下文沟通
 直接调用 ft2 API，不要创建中间封装层：
 
 ```python
-# 好 — 直接调 signals.v4，无中间函数
-from signals.v4 import stateful_signal, SigEngine
+# 好 — 直接调 signals.v5，无中间函数
+from signals.v5 import stateful_signal, SigEngine
 signal = stateful_signal(data, buy_expr, sell_expr, max_hold=10)
 r = SigEngine.backtest(signal, data, mode='fast')
 # 好 — 直接调 factor.v6，无中间函数
@@ -121,11 +121,11 @@ def stateful_engine(data, buy, sell):
 
 ### 4. 能主线就用主线
 
-ft2 已有功能的不要手写。主线版本：`core`（v3）、`signals.v4`、`factor.v6`、`utils.gp.v51`、`utils.mcts.v2`。
+ft2 已有功能的不要手写。主线版本：`core`（v3）、`signals.v5`、`factor.v6`、`utils.gp.v51`、`utils.mcts.v2`。
 
 ```python
 # 好 — 用现成函数
-from signals.v4.validate import signal_correlation
+from signals.v5.validate import signal_correlation
 corr = signal_correlation(signals, data)
 
 from factor.v6 import FactorExpression
@@ -143,15 +143,15 @@ def my_momentum(data):
 
 ```python
 # 好 — 直接从顶层导入
-from signals.v4 import stateful_signal, SigEngine
+from signals.v5 import stateful_signal, SigEngine
 from factor.v6 import FacEngine, FactorExpression
 from utils.gp.v51 import GPEngineV51
 from utils.mcts.v2 import MCTSEngine
 from utils.search import SeedSpec, SearchReport, ExpressionRecord, InMemoryArchive
 
 # 坏 — 多层 import 跳转
-from signals.v4.expression import stateful_signal
-from signals.v4.engine import SigEngine
+from signals.v5.expression import stateful_signal
+from signals.v5.engine import SigEngine
 from factor.v6.expression import FactorExpression
 from utils.gp.v51.engine import GPEngineV51
 ```
@@ -159,7 +159,7 @@ from utils.gp.v51.engine import GPEngineV51
 ### 6. 调用链不超过 2 层
 
 ```
-  模板 -> signals.v4            ✓ 好
+  模板 -> signals.v5            ✓ 好
   模板 -> factor.v6             ✓ 好
   模板 -> utils.gp.v51          ✓ 好（搜索直接注入评估硬件，不经 v5 包装层）
   模板 -> 自封装层 -> v4        ✗ 中间层无新增价值
