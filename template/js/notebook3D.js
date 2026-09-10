@@ -2,6 +2,30 @@
  * Notebook Vue3 - Vue 3 组合式 API 版本的 Notebook 应用逻辑
  * 组件模式 + Composable 复用逻辑
  *
+ * ═══════════════════════════════════════════════════════════════════════════
+ * 图表附加功能总表（toolbar 按钮 + 交互增强）
+ * ═══════════════════════════════════════════════════════════════════════════
+ * | 组件         | 适用类型        | 按钮 | 功能                       | 备注                       |
+ * |--------------|-----------------|------|----------------------------|----------------------------|
+ * | GenericChart | line/area       | %    | 区间收益                   | 相对可见区间起点的累计收益% |
+ * |              |                 | log  | 对数尺度                   | 数据log10变换+轴自适应；    |
+ * |              |                 |      |                            | 与 % 互斥(2026-09-10)      |
+ * |              | bar             | V    | 显示数值标签               |                            |
+ * |              | scatter         | 名   | 显示名称标签               | 仅数据含 name 时显示按钮    |
+ * |              | line/bar/area/  | ⇄    | 滚动轴 dataZoom            | slider+inside 双模式       |
+ * |              | scatter/kline   |      |                            |                            |
+ * | PieChart     | pie             | V/%  | 显示数值 / 显示百分比      | 可同时开启                 |
+ * | HeatmapChart | heatmap         | V    | 显示数值                   | 另有缩放下拉框(slot)        |
+ * | StackedChart | bar/area 堆叠   | 归   | 归一化                     | 转为占比%,轴固定0-100      |
+ * |              |                 | V/%  | 显示数值 / 显示百分比      |                            |
+ * | PerfChart    | perf 业绩全景   | log  | 对数收益                   | 收益面板 %↔ln(v/base)×100； |
+ * |              |                 |      |                            | 收益/回撤随可见区间自动定基 |
+ * | GridChart    | grid 多子图     | %    | 区间收益（仅第一图）       | hasIntervalCompare 时显示； |
+ * |              |                 | log  | 对数尺度（仅第一图）       | 数据log10+轴反解；与%互斥   |
+ * |              |                 | ⇄    | 滚动轴                     | 联动全部子图               |
+ * | 全部组件      | —               | ⛶    | 全屏切换                   | 全局ESC退出                |
+ * ═══════════════════════════════════════════════════════════════════════════
+ *
  * v2.1 — 2026-06-02
  *   新增: PerfChart 业绩全景组件(超额收益/回撤/图例联动/区间选择)
  *   重构: 全屏统一 chart-zoomed、按钮统一 tool-btn
@@ -699,15 +723,16 @@ const GenericChart = {
                     return (d && d.name !== undefined) || (charts?.xAxis?.[0]?.data && charts.xAxis[0].data.length > 0);
                 });
                 if (hasNames) {
-                    btns.push({ id: 'name', label: 'N', title: '显示名称', active: showScatterLabel.value, onClick: () => showScatterLabel.value = !showScatterLabel.value });
+                    btns.push({ id: 'name', label: '名', title: '显示名称', active: showScatterLabel.value, onClick: () => showScatterLabel.value = !showScatterLabel.value });
                 }
             }
             if (ctype === 'bar') {
                 btns.push({ id: 'val', label: 'V', title: '显示数值', active: showBarLabel.value, onClick: () => showBarLabel.value = !showBarLabel.value });
             }
             if (ctype === 'line' || ctype === 'area') {
-                btns.push({ id: 'pct', label: '%', title: '区间收益', active: intervalCompare.value, onClick: () => intervalCompare.value = !intervalCompare.value });
-                btns.push({ id: 'log', label: '𝒍𝒐𝒈', title: '对数尺度', active: logScale.value, onClick: () => logScale.value = !logScale.value });
+                // [修复] 2026-09-10 百分比与log互斥：开启一个时自动关闭另一个
+                btns.push({ id: 'pct', label: '%', title: '区间收益', active: intervalCompare.value, onClick: () => { intervalCompare.value = !intervalCompare.value; if (intervalCompare.value) logScale.value = false; } });
+                btns.push({ id: 'log', label: '𝒍𝒐𝒈', title: '对数尺度', active: logScale.value, onClick: () => { logScale.value = !logScale.value; if (logScale.value) intervalCompare.value = false; } });
             }
             btns.push({ id: 'zoom', label: '⇄', title: '滚动轴', active: showDataZoom.value, onClick: () => showDataZoom.value = !showDataZoom.value });
             return btns;
@@ -965,7 +990,7 @@ const StackedChart = {
 
         const toolbarButtons = computed(() => [
             { id: 'fs', label: '⛶', title: isFullscreen.value ? '退出全屏' : '全屏', active: isFullscreen.value, onClick: toggleFullscreen },
-            { id: 'norm', label: 'N', title: '归一化', active: stackNormalize.value, onClick: () => stackNormalize.value = !stackNormalize.value },
+            { id: 'norm', label: '归', title: '归一化', active: stackNormalize.value, onClick: () => stackNormalize.value = !stackNormalize.value },
             { id: 'val', label: 'V', title: '显示数值', active: stackShowRaw.value, onClick: () => stackShowRaw.value = !stackShowRaw.value },
             { id: 'pct', label: '%', title: '显示百分比', active: stackShowPercent.value, onClick: () => stackShowPercent.value = !stackShowPercent.value },
         ]);
@@ -993,9 +1018,11 @@ const PerfChart = {
     setup(props) {
         const chartRef = ref(null);
         let chartInstance = null;
+        let _updateFn = null;                // [新增] 2026-09-10 updateChartData 引用，供 logScale watch 复用
         const { isFullscreen, toggleFullscreen } = useFullscreen();
         const datesRef = ref([]);            // [新增] 日期数组，供区间跳转使用
         const selectedRange = ref('all');    // [新增] 当前选中区间
+        const logScale = ref(false);         // [新增] 2026-09-10 对数收益切换（第一面板）
 
         // [新增] 2026-06-02 区间切换按钮 + 日期输入框
         const dateStart = ref('');
@@ -1050,6 +1077,16 @@ const PerfChart = {
             if (baseIndex >= values.length) baseIndex = values.length - 1;
             const baseValue = values[baseIndex];
             return values.map(v => baseValue !== 0 ? ((v - baseValue) / baseValue) * 100 : 0);
+        };
+
+        // [新增] 2026-09-10 对数收益：100*ln(v/base)，复合增长段在视觉上拉直为直线
+        const calculateLogReturns = (values, baseIndex) => {
+            if (!values || values.length === 0) return [];
+            if (baseIndex < 0) baseIndex = 0;
+            if (baseIndex >= values.length) baseIndex = values.length - 1;
+            const baseValue = values[baseIndex];
+            return values.map((v, i) => (i >= baseIndex && v > 0 && baseValue > 0)
+                ? parseFloat((Math.log(v / baseValue) * 100).toFixed(4)) : null);
         };
 
         const calculateDrawdown = (values, baseIndex) => {
@@ -1111,7 +1148,9 @@ const PerfChart = {
                 const baseIdx = startIdx > 0 ? startIdx - 1 : 0;
 
                 // 策略收益：以 baseIdx 为基准，baseIdx 之前 null，之后显示累计收益
-                const stratRets = calculateCumulativeReturns(stratData, baseIdx);
+                // [新增] 2026-09-10 log 模式切换为对数收益 100*ln(v/base)
+                const retCalc = logScale.value ? calculateLogReturns : calculateCumulativeReturns;
+                const stratRets = retCalc(stratData, baseIdx);
                 const fullStratRets = new Array(baseIdx).fill(null).concat(stratRets.slice(baseIdx));
                 const visibleStratRets = stratRets.slice(startIdx, endIdx + 1);
 
@@ -1128,7 +1167,7 @@ const PerfChart = {
                 let benchDD = null;
                 let fullBenchDD = null;
                 if (benchData) {
-                    const benchRets = calculateCumulativeReturns(benchData, baseIdx);
+                    const benchRets = retCalc(benchData, baseIdx);
                     const fullBenchRets = new Array(baseIdx).fill(null).concat(benchRets.slice(baseIdx));
                     visibleBenchRets = benchRets.slice(startIdx, endIdx + 1);
                     benchDD = calculateDrawdown(benchData.slice(startIdx, endIdx + 1), 0);
@@ -1207,7 +1246,7 @@ const PerfChart = {
                         { type: 'category', gridIndex: 1, data: fullDates, axisLabel: { show: false } }
                     ],
                     yAxis: [
-                        { gridIndex: 0, type: 'value', name: '收益率(%)', nameLocation: 'end', nameGap: 10,
+                        { gridIndex: 0, type: 'value', name: logScale.value ? '对数收益(%)' : '收益率(%)', nameLocation: 'end', nameGap: 10,
                           axisLabel: { formatter: '{value}%' } },
                         { gridIndex: 1, type: 'value', name: '回撤(%)', nameLocation: 'end', nameGap: 10,
                           axisLabel: { formatter: '{value}%' } }
@@ -1248,6 +1287,7 @@ const PerfChart = {
             };
 
             updateChartData(0, 100);
+            _updateFn = updateChartData;  // [新增] 2026-09-10 暴露引用供 logScale watch 复用
 
             // [新增] 2026-06-02 图例联动：策略↔回撤 同色联动，基准↔基准回撤 同色联动
             chartInstance.on('legendselectchanged', function(params) {
@@ -1300,8 +1340,19 @@ const PerfChart = {
             chartInstance?.dispose();
         });
 
+        // [新增] 2026-09-10 log 切换：保持当前可见区间重算（%↔对数收益）
+        watch(logScale, () => {
+            if (_updateFn && chartInstance) {
+                const opt = chartInstance.getOption();
+                const zoom = (opt.dataZoom || []).find(z => z.type === 'slider') || (opt.dataZoom || [])[0];
+                if (zoom) _updateFn(zoom.start, zoom.end);
+            }
+        });
+
         return { chartRef, chartId, isFullscreen, toggleFullscreen, selectedRange, jumpToRange, jumpToDateRange, dateStart, dateEnd, toolbarButtons: computed(() => [
             { id: 'fs', label: '⛶', title: isFullscreen.value ? '退出全屏' : '全屏', active: isFullscreen.value, onClick: toggleFullscreen },
+            // [新增] 2026-09-10 对数收益：第一面板 收益率% ↔ 对数收益 ln(v/base)×100
+            { id: 'log', label: '𝒍𝒐𝒈', title: '对数收益', active: logScale.value, onClick: () => logScale.value = !logScale.value },
         ]) };
     },
     template: `
@@ -1349,6 +1400,7 @@ const GridChart = {
         const hasIntervalCompare = computed(() =>
             ['line', 'area'].includes(firstGridType.value)
         );
+        const logScale = ref(false);            // [新增] 2026-09-10 第一子图对数尺度（与区间收益互斥）
         const { isFullscreen, toggleFullscreen } = useFullscreen();
 
         // [重构] 2026-08-12 区间收益逻辑移入 useIntervalCompare composable
@@ -1437,6 +1489,51 @@ const GridChart = {
                 }
             }
 
+            // [新增] 2026-09-10 Grid 对数尺度：第一子图数据 log10 变换，轴自适应+标签反解
+            // 与 GenericChart 同思路：不用原生 type:'log'（刻度固定10的幂，窄幅净值被压扁）
+            if (logScale.value && hasIntervalCompare.value && !intervalCompare.value) {
+                const fmtOrig = o => {
+                    const abs = Math.abs(o);
+                    return abs >= 100 ? o.toFixed(0) : (abs >= 10 ? o.toFixed(1) : o.toFixed(2));
+                };
+                const logSeriesIdx = new Set();  // 记录被变换的 seriesIndex，tooltip 反解用
+                // 强制第一 xAxis 为 category（同 % 模式，避免 time 类型错乱）
+                if (option.xAxis && Array.isArray(option.xAxis) && option.xAxis[0]) {
+                    option.xAxis[0] = { ...option.xAxis[0], type: 'category', boundaryGap: false };
+                }
+                option.series = (option.series || []).map((s, si) => {
+                    const idx = s.xAxisIndex ?? s.gridIndex ?? 0;
+                    if (idx !== 0) return s;
+                    logSeriesIdx.add(si);
+                    const toLog = v => {
+                        let num;
+                        if (Array.isArray(v) && v.length >= 2) num = parseFloat(v[1]);
+                        else if (typeof v === 'object' && v !== null) num = parseFloat(v.value || 0);
+                        else num = parseFloat(v);
+                        return (!isNaN(num) && num > 0) ? parseFloat(Math.log10(num).toFixed(6)) : null;  // 非>0值断线
+                    };
+                    return { ...s, data: (s.data || []).map(toLog) };
+                });
+                if (option.yAxis && Array.isArray(option.yAxis) && option.yAxis[0]) {
+                    option.yAxis[0] = { ...option.yAxis[0], type: 'value', scale: true,
+                                        axisLabel: { formatter: v => fmtOrig(Math.pow(10, v)) } };
+                }
+                // tooltip 反解第一子图 series 回原值（本仓库 echarts 无 valueFormatter）
+                option.tooltip = {
+                    trigger: 'axis', axisPointer: { type: 'shadow' },
+                    formatter: params => {
+                        let res = (params[0] && (params[0].axisValueLabel || params[0].name)) || '';
+                        params.forEach(p => {
+                            if (p.value == null || (typeof p.value === 'number' && isNaN(p.value))) return;
+                            const val = logSeriesIdx.has(p.seriesIndex) ? Math.pow(10, p.value) : p.value;
+                            const txt = typeof val === 'number' ? fmtOrig(val) : val;
+                            res += '<br/>' + (p.marker || '') + p.seriesName + ': ' + txt;
+                        });
+                        return res;
+                    }
+                };
+            }
+
             if (showDataZoom.value) {
                 const gridLen = (option.grid || []).length;
                 const allIdx = Array.from({length: gridLen}, (_, i) => i);
@@ -1472,7 +1569,7 @@ const GridChart = {
         // [优化] 2026-05-27 使用全局 resize 管理器防抖，避免多图表同时 resize 卡顿
         let unregisterResize = null;
 
-        watch([showDataZoom, intervalCompare], () => { if (chartInstance) chartInstance.setOption(buildGridOption(), true); });
+        watch([showDataZoom, intervalCompare, logScale], () => { if (chartInstance) chartInstance.setOption(buildGridOption(), true); });
 
         onMounted(() => {
             nextTick(() => initChart());
@@ -1494,13 +1591,15 @@ const GridChart = {
                 { id: 'fs', label: '⛶', title: isFullscreen.value ? '退出全屏' : '全屏', active: isFullscreen.value, onClick: toggleFullscreen },
             ];
             if (hasIntervalCompare.value) {
-                btns.push({ id: 'pct', label: '%', title: '区间收益（仅第一图）', active: intervalCompare.value, onClick: () => intervalCompare.value = !intervalCompare.value });
+                // [修复] 2026-09-10 百分比与log互斥：开启一个时自动关闭另一个
+                btns.push({ id: 'pct', label: '%', title: '区间收益（仅第一图）', active: intervalCompare.value, onClick: () => { intervalCompare.value = !intervalCompare.value; if (intervalCompare.value) logScale.value = false; } });
+                btns.push({ id: 'log', label: '𝒍𝒐𝒈', title: '对数尺度（仅第一图）', active: logScale.value, onClick: () => { logScale.value = !logScale.value; if (logScale.value) intervalCompare.value = false; } });
             }
             btns.push({ id: 'zoom', label: '⇄', title: '滚动轴', active: showDataZoom.value, onClick: () => showDataZoom.value = !showDataZoom.value });
             return btns;
         });
 
-        return { chartRef, showDataZoom, intervalCompare, hasIntervalCompare, isFullscreen, toggleFullscreen, toolbarButtons };
+        return { chartRef, showDataZoom, intervalCompare, hasIntervalCompare, logScale, isFullscreen, toggleFullscreen, toolbarButtons };
     },
     template: `
         <div class="cell-chart" :class="{ 'chart-zoomed': isFullscreen }">
