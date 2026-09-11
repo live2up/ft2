@@ -1388,53 +1388,36 @@ class AccountAnalyzer:
                 cmp_rows.append(excel_row)
 
         # ---------- Sheet 2: 每日资产（纯净值输出，与 to_notebook 对齐） ----------
+        # [重构] 2026-09-11 统一口径：策略净值 / 基准净值 / 累计收益率 / 基准累计收益率。
+        #   原「现金/股票市值/期货保证金/期货浮盈」拆分列属期货混合账户语义，且对指数/纯股票策略
+        #   恒为 0；改为与 to_notebook 的 nav_values/bench_vals 同源，消除两份输出的口径分歧。
         assets = self._daily_assets
         dates_sorted = sorted(assets.keys())
-        asset_rows = []
+        first_nav = assets[dates_sorted[0]] if dates_sorted else 0.0
+        # 基准净值按策略日期前向填充对齐（基准起始日晚于策略时，之前为空由图表断线）
+        bench_seq = []
         if has_bench:
             bench_ref = dict(self._bench_assets)
             b_dates = sorted(bench_ref.keys())
             ptr, last_v = 0, None
-            seq = []
             for dt in dates_sorted:
                 while ptr < len(b_dates) and b_dates[ptr] <= dt:
                     last_v = bench_ref[b_dates[ptr]]
                     ptr += 1
-                seq.append(last_v)
-            b0 = next((v for v in seq if v is not None), None)
-            if b0:
-                for dt in dates_sorted:
-                    nav = assets[dt]
-                    bv = seq[dates_sorted.index(dt)]
-                    bench_cum = round(bv / b0 - 1, 6) if bv is not None else None
-                    asset_rows.append({
-                        '日期': dt.strftime('%Y-%m-%d'),
-                        '策略净值': round(nav, 2),
-                        '基准净值': round(bv, 2) if bv is not None else None,
-                        '累计收益率': round(nav / assets[dates_sorted[0]] - 1, 6),
-                        '基准累计收益率': bench_cum,
-                    })
-            else:
-                for dt in dates_sorted:
-                    nav = assets[dt]
-                    asset_rows.append({
-                        '日期': dt.strftime('%Y-%m-%d'),
-                        '策略净值': round(nav, 2),
-                        '基准净值': None,
-                        '累计收益率': round(nav / assets[dates_sorted[0]] - 1, 6),
-                        '基准累计收益率': None,
-                    })
-        else:
-            first_nav = assets[dates_sorted[0]]
-            for dt in dates_sorted:
-                nav = assets[dt]
-                asset_rows.append({
-                    '日期': dt.strftime('%Y-%m-%d'),
-                    '策略净值': round(nav, 2),
-                    '基准净值': None,
-                    '累计收益率': round(nav / first_nav - 1, 6),
-                    '基准累计收益率': None,
-                })
+                bench_seq.append(last_v)
+        bench_base = next((v for v in bench_seq if v is not None), None)
+        asset_rows = []
+        for i, dt in enumerate(dates_sorted):
+            nav = assets[dt]
+            bv = bench_seq[i] if (has_bench and i < len(bench_seq)) else None
+            has_bv = bool(bench_base) and bv is not None
+            asset_rows.append({
+                '日期': dt.strftime('%Y-%m-%d'),
+                '策略净值': round(nav, 2),
+                '基准净值': round(bv, 2) if has_bv else None,
+                '累计收益率': round(nav / first_nav - 1, 6) if first_nav else None,
+                '基准累计收益率': round(bv / bench_base - 1, 6) if has_bv else None,
+            })
 
         # ---------- Sheet 3: 交易记录 ----------
         trade_rows = []
@@ -1513,7 +1496,7 @@ class AccountAnalyzer:
             """估算显示宽度：中文/全角按 2 计（Excel 列宽单位近似）"""
             return sum(2 if ord(ch) > 0x2E7F else 1 for ch in str(s))
 
-        def write_block(ws, title, headers, rows, start_row=1, autofit=True):
+        def write_block(ws, title, headers, rows, start_row=1, autofit=True, col_widths=None):
             """写「分组条 → 表头 → 数据」三段式板块，返回下一板块起始行（板块间留一空行）"""
             n = len(headers)
             if title:
@@ -1552,12 +1535,29 @@ class AccountAnalyzer:
                         cell.alignment = _AL_T
                     if i % 2 == 1:                                 # 隔行底纹
                         cell.fill = _fill(C_ZEBRA)
-            # [优化] 2026-09-11 列宽自适应（中文按 2 宽估算）；Sheet1 由调用方固定列宽，传 autofit=False
-            if autofit:
-                for ci, h in enumerate(headers, 1):
+            # 列宽：显式传入（Sheet1 固定列宽）或按内容自适应（Sheet2/3）
+            widths = list(col_widths[:n]) if col_widths else []
+            if not widths and autofit:
+                for h in headers:
                     body = max((_disp_len(r.get(h, '')) for r in rows), default=0)
-                    w = min(max(_disp_len(h) + 6, body + 4, 12) * 1.15, 24)
+                    widths.append(min(max(_disp_len(h) + 6, body + 4, 12) * 1.15, 24))
+            if widths:
+                for ci, w in enumerate(widths, 1):
                     ws.column_dimensions[openpyxl.utils.get_column_letter(ci)].width = w
+            # [优化] 2026-09-11 显式写死行高：openpyxl 不写行高时靠打开端自动重算，
+            #   但腾讯文档/WPS 在线预览不重算，会把 wrap_text 的换行文本裁掉。
+            #   故按各列宽度估算换行行数，取最大者定行高（宁可略高不可裁字）。
+            if widths:
+                for i, row in enumerate(rows):
+                    lines = 1
+                    for ci, h in enumerate(headers, 1):
+                        v = row.get(h, '')
+                        if v is None:
+                            continue
+                        avail = max(int(widths[ci - 1]) - 2, 4)
+                        L = _disp_len(v)
+                        lines = max(lines, max(1, -(-L // avail)))
+                    ws.row_dimensions[first_data + i].height = round(15.6 * lines + 2.4, 1)
             return first_data + len(rows) + 1
 
         # Sheet 1: 指标分析（业绩表）
@@ -1588,14 +1588,15 @@ class AccountAnalyzer:
         ws1.row_dimensions[3].height = 8
 
         m_headers = ['指标名称', '数值']
+        W1 = [24, 20, 22]          # Sheet1 固定列宽：A 指标名称 / B 数值·策略 / C 说明·基准
         row = 4
         # 基础信息（仅资金类字段；区间日期已由副标题承载，避免重复）
         if base_rows:
-            row = write_block(ws1, '基础信息', m_headers, base_rows, row, autofit=False)
+            row = write_block(ws1, '基础信息', m_headers, base_rows, row, col_widths=W1)
         # 基准对比
         if has_bench:
             row = write_block(ws1, f'策略 vs {bench_label}',
-                              ['指标名称', '策略', bench_label], cmp_rows, row, autofit=False)
+                              ['指标名称', '策略', bench_label], cmp_rows, row, col_widths=W1)
         # 收益 / 风险 / 交易（指标只出现一次）
         for group_title, grows in [('收益指标', groups.get('收益', [])),
                                    ('风险指标', groups.get('风险', [])),
@@ -1605,35 +1606,17 @@ class AccountAnalyzer:
             if group_title == '交易指标' and not has_records:
                 continue
             headers = m_headers + (['说明'] if any(r.get('说明') for r in grows) else [])
-            row = write_block(ws1, group_title, headers, grows, row, autofit=False)
+            row = write_block(ws1, group_title, headers, grows, row, col_widths=W1)
 
-        # 列宽固定（A 指标名称 / B 数值·策略 / C 说明·基准 / D 与图表间留白）
-        for letter, w in (('A', 24), ('B', 20), ('C', 22), ('D', 2)):
-            ws1.column_dimensions[letter].width = w
+        # 与图表间留白列（A/B/C 列宽已由 write_block 按 W1 写入）
+        ws1.column_dimensions['D'].width = 2
 
         # Sheet 2: 每日资产（纯数据，兼作业绩图数据源）
-        # [优化] 2026-09-11 有基准时追加「基准累计收益率」列，供业绩图叠加基准曲线
+        # [优化] 2026-09-11 数据行（含基准净值/累计收益率）已在前面构造完毕，此处直接落表
         ws2 = wb.create_sheet('每日资产')
         bench_cum_col = None
-        if asset_rows:
-            first_nav = asset_rows[0]['策略净值']
-            for row in asset_rows:
-                row['累计收益率'] = round(row['策略净值'] / first_nav - 1, 6)
-        if asset_rows and has_bench:
-            # 基准净值按策略日期前向填充对齐（基准起始日晚于策略时，之前留空由图表断线）
-            bench_ref = dict(self._bench_assets)
-            b_dates = sorted(bench_ref.keys())
-            ptr, last_v, seq = 0, None, []
-            for dt in dates_sorted:
-                while ptr < len(b_dates) and b_dates[ptr] <= dt:
-                    last_v = bench_ref[b_dates[ptr]]
-                    ptr += 1
-                seq.append(last_v)
-            b0 = next((v for v in seq if v is not None), None)
-            if b0:
-                for row, v in zip(asset_rows, seq):
-                    row['基准累计收益率'] = round(v / b0 - 1, 6) if v is not None else None
-                bench_cum_col = list(asset_rows[0].keys()).index('基准累计收益率') + 1
+        if asset_rows and has_bench and asset_rows[0].get('基准净值') is not None:
+            bench_cum_col = list(asset_rows[0].keys()).index('基准累计收益率') + 1
         a_headers = list(asset_rows[0].keys()) if asset_rows else []
         write_block(ws2, f'{report_name} — 每日资产', a_headers, asset_rows)
         ws2.freeze_panes = 'A3'                 # 冻结标题+表头，长表下滑仍可读
