@@ -36,6 +36,23 @@
  *   修复: PerfChart 日期输入框双向同步(@keydown.enter + dispatchAction)
  *   重构: 提取模块级函数 getColors/buildAreaStyle/lineSeries，消除多处重复
  *   清理: 删除 getColorsLocal 空转发、hasBenchmark 未使用 computed、scatter var 残留
+ * v2.4 — 2026-09-11（A方案·收敛式重构，仅单文件内调整，CSS 类名/DOM id/按钮外观契约不变）
+ *   收敛: useChart 支持 mode='raw' + onReady + getInstance，PerfChart/GridChart 接入
+ *         → echarts.init 由 3 份变 1 份（生命周期/resize/主题监听统一）
+ *   收敛: 数据层纯函数区（toNumeric/intervalReturns/toLog10Series/fmtOrigValue/
+ *         readSliderZoom/calcCumulativeReturns/calcLogReturns/calcDrawdown/calcExcessReturns）
+ *         → 原 %区间收益 / log 变换 / 1D 提取 / 滑块读取 的 2~4 份实现合并；序列长度守恒
+ *   收敛: ChartFrame 统一卡片骨架（6 份模板 → 1 份）、按钮工厂 fsButton/toggleButton/
+ *         pctLogButtons/zoomButton（5 份全屏按钮 → 1 份）
+ *   修复: %模式 filter(NaN) 导致与 xAxis 索引错位；Grid 与 Generic 的 log 反解语义不一致
+ *   修复: sanitizeHTML 的 DOMParser 缺失分支由 fail-open 改 fail-closed
+ *   修复: GenericChart scatter "名"按钮 hasNames 判断恒真
+ *   修复: PerfChart 统计面板改响应式 v-html（原 getElementById + innerHTML 手写 DOM）
+ *   修正: PerfChart 的 log 由「切换收益口径 100·ln(v/base)」改为「只改第一面板 Y 轴尺度」
+ *         （视觉坐标 log10(1+R/100)，轴标签与 tooltip 反解回收益率%，统计卡口径不再随之变化）
+ *         至此 Generic / Grid / Perf 三处 log 语义统一：轴尺度变换，源数据口径不变
+ *   修复: CellRenderer 折叠状态改组件本地状态（原 mutate prop cell.options.collapsed）
+ *   清理: 删除 'collapsible' 死分支（后端 CellType 无此类型）
  *
  * v2.0 — 2026-05-17
  *   新增: 滚动轴(line/area/bar/kline)、全屏(五个组件)
@@ -115,6 +132,135 @@ function lineSeries(name, data, opts = {}) {
         ...(opts.lineStyle ? { lineStyle: opts.lineStyle } : {}),
         ...(opts.itemStyle ? { itemStyle: opts.itemStyle } : {}),
         ...(opts.areaStyle ? { areaStyle: opts.areaStyle } : {}) };
+}
+
+// =============================================================================
+// [重构] 2026-09-11 A方案·数据层纯函数区
+// 背景：%区间收益 / log 变换 / 1D 提取 / 滑块读取 原先各有 2~4 份实现，已出现行为分叉
+//       （%模式 filter 掉 NaN 导致与 xAxis 索引错位；log 模式保留 null 断线）。
+// 原则：无副作用、长度守恒（非法值 → null）、可 node 单测。所有序列函数与 xAxis 一一对应。
+// =============================================================================
+
+// 单值归一化：兼容 原始数值 / [x,y] 二维 / {value} 对象 三种形态；非法值 → null
+function toNumeric(v) {
+    if (v === null || v === undefined) return null;
+    if (Array.isArray(v)) { const n = parseFloat(v[1]); return isNaN(n) ? null : n; }
+    if (typeof v === 'object') { const n = parseFloat(v.value !== undefined ? v.value : v[1]); return isNaN(n) ? null : n; }
+    const n = typeof v === 'number' ? v : parseFloat(v);
+    return isNaN(n) ? null : n;
+}
+
+// 序列归一化（长度守恒：非法值占位为 null，不与 xAxis 错位）
+function toNumeric1D(data) {
+    return (Array.isArray(data) ? data : []).map(toNumeric);
+}
+
+// 区间收益：相对 baseIdx 的累计收益(%)；baseIdx 之前为 null
+function intervalReturns(data, baseIdx) {
+    const nums = toNumeric1D(data);
+    const base = nums[baseIdx];
+    return nums.map((v, i) => {
+        if (i < baseIdx || v === null) return null;
+        if (!base) return 0;
+        return parseFloat(((v - base) / base * 100).toFixed(4));
+    });
+}
+
+// 对数尺度：log10 变换（非正数 → null 断线）
+function toLog10Value(v) {
+    const n = toNumeric(v);
+    return (n !== null && n > 0) ? Math.log10(n) : null;
+}
+function toLog10Series(data) {
+    return (Array.isArray(data) ? data : []).map(toLog10Value);
+}
+
+// 原值格式化：按数量级控制小数位（log 轴标签 / tooltip 反解共用）
+function fmtOrigValue(o) {
+    const abs = Math.abs(o);
+    return abs >= 100 ? o.toFixed(0) : (abs >= 10 ? o.toFixed(1) : o.toFixed(2));
+}
+
+// log 值 → 原值（轴标签 formatter）
+function logAxisFormatter(v) { return fmtOrigValue(Math.pow(10, v)); }
+
+// log 模式 tooltip formatter 工厂
+// seriesIdxSet: 仅这些 series 的数据经过 log 变换（Grid 多子图场景）；传 null 表示全部
+function makeLogTooltipFormatter(seriesIdxSet = null) {
+    return params => {
+        let res = (params[0] && (params[0].axisValueLabel || params[0].name)) || '';
+        params.forEach(p => {
+            if (p.value === null || p.value === undefined) return;
+            if (typeof p.value === 'number' && isNaN(p.value)) return;
+            const isLog = seriesIdxSet ? seriesIdxSet.has(p.seriesIndex) : true;
+            const val = isLog ? Math.pow(10, p.value) : p.value;
+            res += '<br/>' + (p.marker || '') + p.seriesName + ': ' + (typeof val === 'number' ? fmtOrigValue(val) : val);
+        });
+        return res;
+    };
+}
+
+// 读取 ECharts 实例当前滑块位置（原先 3 处各写一份，其中 PerfChart 版缺 null 保护）
+function readSliderZoom(instance) {
+    if (!instance) return null;
+    const opt = instance.getOption() || {};
+    const list = opt.dataZoom || [];
+    const zoom = list.find(z => z.type === 'slider') || list[0];
+    if (!zoom) return null;
+    return { start: (zoom.start === undefined ? 0 : zoom.start), end: (zoom.end === undefined ? 100 : zoom.end) };
+}
+
+// ---- PerfChart 原子函数（自组件 setup 迁出，逻辑不变）----
+function calcCumulativeReturns(values, baseIndex) {
+    if (!values || values.length === 0) return [];
+    if (baseIndex < 0) baseIndex = 0;
+    if (baseIndex >= values.length) baseIndex = values.length - 1;
+    const baseValue = values[baseIndex];
+    return values.map(v => baseValue !== 0 ? ((v - baseValue) / baseValue) * 100 : 0);
+}
+
+// [新增] 2026-09-11 PerfChart Y 轴 log 尺度：收益率% ↔ log 坐标 互转（源数据口径不变）
+//   log 作用在"净值比 (1 + R/100)"上（恒正），而不是收益率本身 → 负收益（>-100%）同样可映射；
+//   仅当 R ≤ -100%（差值类系列如"超额"可能出现）时无定义 → 返回 null 断线
+//   视觉坐标 = log10(1 + R/100)；轴标签/tooltip 用 logCoordToPct 反解回收益率%
+function pctToLogCoord(pct) {
+    if (pct === null || pct === undefined) return null;
+    const n = typeof pct === 'number' ? pct : parseFloat(pct);
+    if (isNaN(n)) return null;
+    const ratio = 1 + n / 100;
+    return ratio > 0 ? Math.log10(ratio) : null;
+}
+
+function logCoordToPct(v) {
+    return (Math.pow(10, v) - 1) * 100;
+}
+
+// log 坐标值的轴标签（反解为收益率%，按数量级控制小数位）
+function logCoordPctLabel(v) {
+    const pct = logCoordToPct(v);
+    const abs = Math.abs(pct);
+    return (abs >= 100 ? pct.toFixed(0) : (abs >= 10 ? pct.toFixed(1) : pct.toFixed(2))) + '%';
+}
+
+function calcDrawdown(values, baseIndex) {
+    if (!values || values.length === 0) return [];
+    const drawdowns = [];
+    let maxValue = values[baseIndex] || values[0];
+    for (let i = 0; i < values.length; i++) {
+        if (i < baseIndex) {
+            drawdowns.push(null);
+        } else {
+            if (values[i] > maxValue) maxValue = values[i];
+            drawdowns.push(maxValue !== 0 ? parseFloat(((values[i] - maxValue) / maxValue * 100).toFixed(2)) : 0);
+        }
+    }
+    return drawdowns;
+}
+
+function calcExcessReturns(strategyReturns, benchmarkReturns) {
+    if (!strategyReturns || !benchmarkReturns) return [];
+    const len = Math.min(strategyReturns.length, benchmarkReturns.length);
+    return strategyReturns.slice(0, len).map((v, i) => parseFloat((v - benchmarkReturns[i]).toFixed(2)));
 }
 
 // [重构] 2026-05-30 共享图表配置规则：常规 chart 和 Grid chart 统一标准
@@ -227,6 +373,14 @@ function useChart(props, chartOptions = {}) {
     const chartRef = ref(null);
     let chartInstance = null;
 
+    // [重构] 2026-09-11 A方案：生命周期统一收口（原先 PerfChart/GridChart 各自手写一份 init/dispose/resize/主题监听）
+    //   mode='raw'    → buildOption(charts, colors, getInstance) 直接拿原始 charts（Grid/Perf 用）
+    //   默认          → buildOption(extracted, colors, getInstance) 走 extractData（Generic/Pie/Heatmap/Stacked）
+    //   onReady(inst) → 实例创建并完成首次 setOption 后回调（注册 dataZoom / legendselectchanged 等事件，
+    //                   保持"先渲染再挂监听"的原顺序，避免首次 setOption 误触发 datazoom）
+    const isRawMode = chartOptions.mode === 'raw';
+    const onReady = chartOptions.onReady || null;
+
     // [重构] 2026-07-22 删除 getColorsLocal 空转发，直接调用模块级 getColors
 
     const extractData = (charts) => {
@@ -256,13 +410,17 @@ function useChart(props, chartOptions = {}) {
 
     const buildOption = chartOptions.buildOption || ((extracted, colors) => ({ color: colors, series: extracted.series }));
 
+    // [新增] 2026-09-11 实例取值器：供 buildOption 内部读 dataZoom 位置、供区间跳转使用
+    const getInstance = () => chartInstance;
+
     const getChartOption = () => {
         const charts = props.cell.content?.charts;
         if (!charts) return {};
+        if (isRawMode) return buildOption(charts, getColors(), getInstance);
         const extracted = extractData(charts);
         if (!extracted) return charts;
         const colors = getColors(extracted.chart_type);
-        return buildOption(extracted, colors);
+        return buildOption(extracted, colors, getInstance);
     };
 
     const initChart = () => {
@@ -270,6 +428,7 @@ function useChart(props, chartOptions = {}) {
         if (chartInstance) chartInstance.dispose();
         chartInstance = echarts.init(chartRef.value);
         chartInstance.setOption(getChartOption());
+        if (onReady) onReady(chartInstance);
     };
 
     // [优化] 2026-05-17 不合并,避免dataZoom等组件残留
@@ -299,7 +458,7 @@ function useChart(props, chartOptions = {}) {
         chartInstance?.dispose();
     });
 
-    return { chartRef, initChart, updateChart, getChartOption, extractData, refreshChart: initChart };
+    return { chartRef, initChart, updateChart, getChartOption, extractData, getInstance, refreshChart: initChart };
 }
 
 // [提取] 2026-05-18 全屏 composable，消除 GenericChart/HeatmapChart/StackedChart/GridChart 中的重复
@@ -348,7 +507,9 @@ function escapeHtml(str) {
 
 function sanitizeHTML(html) {
     if (!html) return '';
-    if (typeof DOMParser === 'undefined') return html;
+    // [修复] 2026-09-11 A方案：DOMParser 不可用时改为 fail-closed（转义输出）
+    //   原实现直接 return html 属于 fail-open——清洗失效时反而放行原始 HTML，与安全目标相反
+    if (typeof DOMParser === 'undefined') return escapeHtml(html).replace(/\n/g, '<br>');
     try {
         const doc = new DOMParser().parseFromString(`<body>${html}</body>`, 'text/html');
         const FORBIDDEN = new Set(['script','style','iframe','object','embed','link','meta','base','form','input','button','textarea','select','svg','math','template','noscript']);
@@ -475,6 +636,72 @@ const ChartToolbar = {
 };
 
 // =============================================================================
+// [重构] 2026-09-11 A方案·工具栏按钮工厂（消除 5 份全屏按钮与各组件重复的切换声明）
+// 注意：按钮对象由各组件 computed 重建，故此处读取 stateRef.value 即构成响应式依赖
+// =============================================================================
+function fsButton(isFullscreen, toggleFullscreen) {
+    return {
+        id: 'fs', label: '⛶', title: isFullscreen.value ? '退出全屏' : '全屏',
+        active: isFullscreen.value, onClick: toggleFullscreen
+    };
+}
+
+// 通用受控切换按钮：active 跟随 stateRef，点击取反并回调 onChange(新值)
+function toggleButton(id, label, title, stateRef, onChange = null) {
+    return {
+        id, label, title, active: stateRef.value,
+        onClick: () => { stateRef.value = !stateRef.value; if (onChange) onChange(stateRef.value); }
+    };
+}
+
+// 区间收益 / 对数尺度（互斥）按钮对：GenericChart 与 GridChart 共用
+function pctLogButtons(intervalCompare, logScale, titleSuffix = '') {
+    return [
+        {
+            id: 'pct', label: '%', title: '区间收益' + titleSuffix, active: intervalCompare.value,
+            onClick: () => { intervalCompare.value = !intervalCompare.value; if (intervalCompare.value) logScale.value = false; }
+        },
+        {
+            id: 'log', label: '𝒍𝒐𝒈', title: '对数尺度' + titleSuffix, active: logScale.value,
+            onClick: () => { logScale.value = !logScale.value; if (logScale.value) intervalCompare.value = false; }
+        }
+    ];
+}
+
+function zoomButton(showDataZoom) {
+    return toggleButton('zoom', '⇄', '滚动轴', showDataZoom);
+}
+
+// =============================================================================
+// [重构] 2026-09-11 A方案·ChartFrame：统一图表卡片骨架（消除 6 份重复模板）
+// 结构：.cell-chart > h3 + .cell-chart-body > .chart-wrapper > [above] chart [below] toolbar
+// 说明：图表容器 DOM 由父组件经默认插槽提供，其 ref 仍绑定在父组件作用域，
+//       故 useChart 的 chartRef 语义与改造前完全一致。
+// =============================================================================
+const ChartFrame = {
+    name: 'ChartFrame',
+    props: {
+        cell: { type: Object, required: true },
+        isFullscreen: { type: Boolean, default: false },
+        buttons: { type: Array, default: () => [] },
+        extraClass: { type: String, default: '' },
+        wrapperClass: { type: String, default: '' }
+    },
+    template: `
+        <div class="cell-chart" :class="[extraClass, { 'chart-zoomed': isFullscreen }]">
+            <h3 v-if="cell.title">{{ cell.title }}</h3>
+            <div class="cell-chart-body">
+                <div class="chart-wrapper" :class="wrapperClass">
+                    <slot name="above"></slot>
+                    <slot></slot>
+                    <slot name="below"></slot>
+                    <chart-toolbar :buttons="buttons"><slot name="toolbar"></slot></chart-toolbar>
+                </div>
+            </div>
+        </div>`
+};
+
+// =============================================================================
 // 第二部分：图表组件
 // =============================================================================
 
@@ -489,7 +716,7 @@ const GenericChart = {
         const logScale = ref(false);            // Y轴对数尺度
         const { isFullscreen, toggleFullscreen } = useFullscreen();
 
-        const { chartRef, updateChart } = useChart(props, {
+        const { chartRef, updateChart, getInstance } = useChart(props, {
             buildOption: (extracted, colors) => {
                 const chartType = extracted.chart_type;
                 const rawSeries = extracted.series || [];  // 原始数据（不被修改）
@@ -506,6 +733,8 @@ const GenericChart = {
                     option.tooltip = CHART_AXIS_RULES.tooltip.build();
 
                     // === 区间收益：基于滚动区间将原始数据转为累计收益百分比（仅 line/area） ===
+                    // [重构] 2026-09-11 A方案：数据变换迁移到模块级 intervalReturns
+                    //   修复原实现的 .filter(!isNaN) 会缩短数组 → 与 xAxis 索引错位的问题（现为长度守恒，非法值→null）
                     let displaySeries = rawSeries;  // 默认不转换
                     if (intervalCompare.value && (chartType === 'line' || chartType === 'area')) {
                         const dataLen = rawSeries[0]?.data?.length || 0;
@@ -513,7 +742,7 @@ const GenericChart = {
                         const startPercent = showDataZoom.value ? intervalStart.value : 0;
                         const startIdx = Math.floor(dataLen * startPercent / 100);
                         const baseIdx = startIdx > 0 ? startIdx - 1 : 0;  // 基准点：可见起点前一个数据点
-                        
+
                         // [修复] 区间收益模式：保留原始xAxis日期，仅在pyecharts 2D格式且原始xAxis为空时才从data提取
                         const firstDataPoint = rawSeries[0]?.data?.[0];
                         const is2DFormat = Array.isArray(firstDataPoint) && firstDataPoint.length >= 2;
@@ -521,41 +750,15 @@ const GenericChart = {
                         option.xAxis = {
                             type: 'category', boundaryGap: false, data: xData
                         };
-                        
+
                         // [核心修复] 使用 Array.from() 创建新数组，避免 Proxy 对象引用问题
-                        displaySeries = Array.from(rawSeries).map((s, seriesIdx) => {
-                            // [核心修复] 处理 pyecharts 二维数组格式 [[日期, 净值], ...]
-                            const numericData = (s.data || []).map(v => {
-                                if (Array.isArray(v) && v.length >= 2) {
-                                    // pyecharts 格式：[日期, 净值]，取第二个元素
-                                    return parseFloat(v[1]);
-                                } else if (typeof v === 'object' && v !== null && !Array.isArray(v)) {
-                                    // 对象格式：{value: 1.05} 或 {date: '2020-01-02', value: 1.05}
-                                    return parseFloat(v.value || v[1] || 0);
-                                }
-                                // 一维数组：直接是数值
-                                return parseFloat(v);
-                            }).filter(v => !isNaN(v));  // 过滤掉 NaN
-                            
-                            const baseValue = numericData[baseIdx];
-                            
-                            // [核心修复] 计算累计收益率：所有数据点相对于基准点的收益率
-                            // baseIdx 之前的数据点填充 null（不显示）
-                            const returnsData = numericData.map((v, idx) => {
-                                if (idx < baseIdx) return null;  // 基准点之前的数据不显示
-                                if (!baseValue || baseValue === 0) return 0;  // 基准值为 0 时返回 0
-                                return parseFloat(((v - baseValue) / baseValue * 100).toFixed(4));
-                            });
-                            
-                            // [核心修复] 创建全新的对象，避免 Proxy 引用问题
-                            return {
-                                name: s.name,
-                                type: s.type,
-                                data: returnsData,
-                                stack: s.stack
-                            };
-                        });
-                        
+                        displaySeries = Array.from(rawSeries).map(s => ({
+                            name: s.name,
+                            type: s.type,
+                            stack: s.stack,
+                            data: intervalReturns(s.data, baseIdx)
+                        }));
+
                         // Y轴百分比标注，区间收益模式固定从0%起步
                         option.yAxis = {
                             type: 'value', scale: false,
@@ -567,36 +770,18 @@ const GenericChart = {
                     // 不用原生 type:'log'：其刻度固定为 10 的幂（1,10,100...），窄幅净值曲线（如 1.0~1.2）
                     // 会被拉到 1→10 全区间导致曲线压扁；数据变换后轴按 log 值范围自适应，
                     // 轴标签/tooltip 反解回原值，视觉上呈现等比刻度（复合增长曲线近似直线）
+                    // [重构] 2026-09-11 A方案：原内联的 toLog / fmtOrig / tooltip 三份实现迁移到模块级纯函数
                     if (useLog) {
-                        const toLog = v => {
-                            let num = v;
-                            if (Array.isArray(v) && v.length >= 2) num = parseFloat(v[1]);
-                            else if (typeof v === 'object' && v !== null && !Array.isArray(v)) num = parseFloat(v.value || v[1] || 0);
-                            num = parseFloat(num);
-                            return (!isNaN(num) && num > 0) ? Math.log10(num) : null;  // 非>0值断线
-                        };
                         displaySeries = Array.from(rawSeries).map(s => ({
                             name: s.name, type: s.type, stack: s.stack,
-                            data: (s.data || []).map(toLog)
+                            data: toLog10Series(s.data)
                         }));
-                        // 原值格式化：按数量级控制小数位
-                        const fmtOrig = o => {
-                            const abs = Math.abs(o);
-                            return abs >= 100 ? o.toFixed(0) : (abs >= 10 ? o.toFixed(1) : o.toFixed(2));
-                        };
                         // 轴按 log 值自适应（scale:true），标签反解为原值 → 等比刻度
-                        option.yAxis = { type: 'value', scale: true, axisLabel: { formatter: v => fmtOrig(Math.pow(10, v)) } };
+                        option.yAxis = { type: 'value', scale: true, axisLabel: { formatter: logAxisFormatter } };
                         // tooltip 反解回原值（本仓库 echarts 版本无 valueFormatter，用 formatter）
                         option.tooltip = {
                             trigger: 'axis', axisPointer: { type: 'shadow' },
-                            formatter: params => {
-                                let res = (params[0] && (params[0].axisValueLabel || params[0].name)) || '';
-                                params.forEach(p => {
-                                    if (p.value == null || isNaN(p.value)) return;
-                                    res += '<br/>' + (p.marker || '') + p.seriesName + ': ' + fmtOrig(Math.pow(10, p.value));
-                                });
-                                return res;
-                            }
+                            formatter: makeLogTooltipFormatter()
                         };
                     }
 
@@ -704,53 +889,39 @@ const GenericChart = {
 
         // [重构] 2026-08-12 区间收益逻辑移入 useIntervalCompare composable
         // 原 handleDataZoom/watch(intervalCompare)/onUnmounted 清理三块被统一收纳
-        const { intervalCompare, intervalStart, intervalEnd } = useIntervalCompare(
-            () => chartRef.value ? echarts.getInstanceByDom(chartRef.value) : null,
-            updateChart
-        );
+        // [重构] 2026-09-11 A方案：改用 useChart 暴露的实例取值器，去掉 getInstanceByDom 依赖
+        const { intervalCompare, intervalStart, intervalEnd } = useIntervalCompare(getInstance, updateChart);
 
         // [重构] 2026-06-16 声明式 toolbar 按钮配置
+        // [重构] 2026-09-11 A方案：改用按钮工厂（fsButton/toggleButton/pctLogButtons/zoomButton）
         const toolbarButtons = computed(() => {
             const charts = props.cell.content?.charts;
             const ctype = charts?.series?.[0]?.type || 'line';
-            const btns = [
-                { id: 'fs', label: '⛶', title: isFullscreen.value ? '退出全屏' : '全屏', active: isFullscreen.value, onClick: toggleFullscreen },
-            ];
+            const btns = [fsButton(isFullscreen, toggleFullscreen)];
             if (ctype === 'scatter') {
-                // 仅当数据包含 name 字段时才显示标签按钮
+                // [修复] 2026-09-11 原 hasNames 判断的 xAxis 分支恒真导致"名"按钮几乎总显示，改为只看数据点是否带 name
                 const firstData = charts?.series?.[0]?.data;
-                const hasNames = Array.isArray(firstData) && firstData.some(function(d) {
-                    return (d && d.name !== undefined) || (charts?.xAxis?.[0]?.data && charts.xAxis[0].data.length > 0);
-                });
-                if (hasNames) {
-                    btns.push({ id: 'name', label: '名', title: '显示名称', active: showScatterLabel.value, onClick: () => showScatterLabel.value = !showScatterLabel.value });
-                }
+                const hasNames = Array.isArray(firstData) && firstData.some(d => d && d.name !== undefined);
+                if (hasNames) btns.push(toggleButton('name', '名', '显示名称', showScatterLabel));
             }
             if (ctype === 'bar') {
-                btns.push({ id: 'val', label: 'V', title: '显示数值', active: showBarLabel.value, onClick: () => showBarLabel.value = !showBarLabel.value });
+                btns.push(toggleButton('val', 'V', '显示数值', showBarLabel));
             }
             if (ctype === 'line' || ctype === 'area') {
-                // [修复] 2026-09-10 百分比与log互斥：开启一个时自动关闭另一个
-                btns.push({ id: 'pct', label: '%', title: '区间收益', active: intervalCompare.value, onClick: () => { intervalCompare.value = !intervalCompare.value; if (intervalCompare.value) logScale.value = false; } });
-                btns.push({ id: 'log', label: '𝒍𝒐𝒈', title: '对数尺度', active: logScale.value, onClick: () => { logScale.value = !logScale.value; if (logScale.value) intervalCompare.value = false; } });
+                // [修复] 2026-09-10 百分比与log互斥：开启一个时自动关闭另一个（互斥逻辑收敛在 pctLogButtons）
+                btns.push(...pctLogButtons(intervalCompare, logScale));
             }
-            btns.push({ id: 'zoom', label: '⇄', title: '滚动轴', active: showDataZoom.value, onClick: () => showDataZoom.value = !showDataZoom.value });
+            btns.push(zoomButton(showDataZoom));
             return btns;
         });
 
         return { chartRef, showDataZoom, showBarLabel, logScale, isFullscreen, toggleFullscreen, intervalCompare, toolbarButtons, chartType: computed(() => { const charts = props.cell.content?.charts; return charts?.series?.[0]?.type || 'line'; }) };
     },
     template: `
-        <div class="cell-chart" :class="{ 'chart-zoomed': isFullscreen }">
-            <h3 v-if="cell.title">{{ cell.title }}</h3>
-            <div class="cell-chart-body">
-                <div class="chart-wrapper">
-                    <div ref="chartRef" class="chart-container chart-container-main"
-                         :style="{ width: cell.content?.width || '100%', height: cell.content?.height || '400px' }"></div>
-                    <chart-toolbar :buttons="toolbarButtons" />
-                </div>
-            </div>
-        </div>
+        <chart-frame :cell="cell" :is-fullscreen="isFullscreen" :buttons="toolbarButtons">
+            <div ref="chartRef" class="chart-container chart-container-main"
+                 :style="{ width: cell.content?.width || '100%', height: cell.content?.height || '400px' }"></div>
+        </chart-frame>
     `
 };
 
@@ -780,24 +951,19 @@ const PieChart = {
 
         watch([pieShowValue, pieShowPercent], refreshChart);
 
+        // [重构] 2026-09-11 A方案：切换按钮改用工厂
         const toolbarButtons = computed(() => [
-            { id: 'val', label: 'V', title: '显示数值', active: pieShowValue.value, onClick: () => pieShowValue.value = !pieShowValue.value },
-            { id: 'pct', label: '%', title: '显示百分比', active: pieShowPercent.value, onClick: () => pieShowPercent.value = !pieShowPercent.value },
+            toggleButton('val', 'V', '显示数值', pieShowValue),
+            toggleButton('pct', '%', '显示百分比', pieShowPercent),
         ]);
 
         return { chartRef, pieShowValue, pieShowPercent, toolbarButtons };
     },
     template: `
-        <div class="cell-chart">
-            <h3 v-if="cell.title">{{ cell.title }}</h3>
-            <div class="cell-chart-body">
-                <div class="chart-wrapper">
-                    <div ref="chartRef" class="chart-container chart-container-main"
-                         :style="{ width: cell.content?.width || '100%', height: cell.content?.height || '400px' }"></div>
-                    <chart-toolbar :buttons="toolbarButtons" />
-                </div>
-            </div>
-        </div>
+        <chart-frame :cell="cell" :buttons="toolbarButtons">
+            <div ref="chartRef" class="chart-container chart-container-main"
+                 :style="{ width: cell.content?.width || '100%', height: cell.content?.height || '400px' }"></div>
+        </chart-frame>
     `
 };
 
@@ -846,33 +1012,29 @@ const HeatmapChart = {
 
         watch([heatmapShowData, heatmapMultiplier], () => { updateChart(); });
 
+        // [重构] 2026-09-11 A方案：按钮改用工厂
         const toolbarButtons = computed(() => [
-            { id: 'fs', label: '⛶', title: isFullscreen.value ? '退出全屏' : '全屏', active: isFullscreen.value, onClick: toggleFullscreen },
-            { id: 'val', label: 'V', title: '显示数值', active: heatmapShowData.value, onClick: () => heatmapShowData.value = !heatmapShowData.value },
+            fsButton(isFullscreen, toggleFullscreen),
+            toggleButton('val', 'V', '显示数值', heatmapShowData),
         ]);
 
         return { chartRef, heatmapShowData, heatmapMultiplier, isFullscreen, toggleFullscreen, toolbarButtons };
     },
     template: `
-        <div class="cell-chart heatmap" :class="{ 'chart-zoomed': isFullscreen }">
-            <h3 v-if="cell.title">{{ cell.title }}</h3>
-            <div class="cell-chart-body">
-                <div class="chart-wrapper">
-                    <div ref="chartRef" class="chart-container chart-container-main"
-                         :style="{ width: cell.content?.width || '100%', height: cell.content?.height || '400px' }"></div>
-                    <chart-toolbar :buttons="toolbarButtons">
-                        <select class="tool-select" v-model.number="heatmapMultiplier" title="数据缩放">
-                            <option value="1000">x1000</option>
-                            <option value="100">x100</option>
-                            <option value="10">x10</option>
-                            <option value="1">原始</option>
-                            <option value="0.1">1/10</option>
-                            <option value="0.01">1/100</option>
-                        </select>
-                    </chart-toolbar>
-                </div>
-            </div>
-        </div>
+        <chart-frame :cell="cell" :is-fullscreen="isFullscreen" :buttons="toolbarButtons" extra-class="heatmap">
+            <div ref="chartRef" class="chart-container chart-container-main"
+                 :style="{ width: cell.content?.width || '100%', height: cell.content?.height || '400px' }"></div>
+            <template #toolbar>
+                <select class="tool-select" v-model.number="heatmapMultiplier" title="数据缩放">
+                    <option value="1000">x1000</option>
+                    <option value="100">x100</option>
+                    <option value="10">x10</option>
+                    <option value="1">原始</option>
+                    <option value="0.1">1/10</option>
+                    <option value="0.01">1/100</option>
+                </select>
+            </template>
+        </chart-frame>
     `
 };
 
@@ -988,26 +1150,21 @@ const StackedChart = {
 
         watch([stackNormalize, stackShowRaw, stackShowPercent], updateChart);
 
+        // [重构] 2026-09-11 A方案：按钮改用工厂
         const toolbarButtons = computed(() => [
-            { id: 'fs', label: '⛶', title: isFullscreen.value ? '退出全屏' : '全屏', active: isFullscreen.value, onClick: toggleFullscreen },
-            { id: 'norm', label: '归', title: '归一化', active: stackNormalize.value, onClick: () => stackNormalize.value = !stackNormalize.value },
-            { id: 'val', label: 'V', title: '显示数值', active: stackShowRaw.value, onClick: () => stackShowRaw.value = !stackShowRaw.value },
-            { id: 'pct', label: '%', title: '显示百分比', active: stackShowPercent.value, onClick: () => stackShowPercent.value = !stackShowPercent.value },
+            fsButton(isFullscreen, toggleFullscreen),
+            toggleButton('norm', '归', '归一化', stackNormalize),
+            toggleButton('val', 'V', '显示数值', stackShowRaw),
+            toggleButton('pct', '%', '显示百分比', stackShowPercent),
         ]);
 
         return { chartRef, stackNormalize, stackShowRaw, stackShowPercent, isFullscreen, toggleFullscreen, toolbarButtons };
     },
     template: `
-        <div class="cell-chart" :class="{ 'chart-zoomed': isFullscreen }">
-            <h3 v-if="cell.title">{{ cell.title }}</h3>
-            <div class="cell-chart-body">
-                <div class="chart-wrapper">
-                    <div ref="chartRef" class="chart-container chart-container-main"
-                         :style="{ width: cell.content?.width || '100%', height: cell.content?.height || '400px' }"></div>
-                    <chart-toolbar :buttons="toolbarButtons" />
-                </div>
-            </div>
-        </div>
+        <chart-frame :cell="cell" :is-fullscreen="isFullscreen" :buttons="toolbarButtons">
+            <div ref="chartRef" class="chart-container chart-container-main"
+                 :style="{ width: cell.content?.width || '100%', height: cell.content?.height || '400px' }"></div>
+        </chart-frame>
     `
 };
 
@@ -1016,150 +1173,70 @@ const PerfChart = {
     name: 'PerfChart',
     props: { cell: { type: Object, required: true } },
     setup(props) {
-        const chartRef = ref(null);
-        let chartInstance = null;
-        let _updateFn = null;                // [新增] 2026-09-10 updateChartData 引用，供 logScale watch 复用
         const { isFullscreen, toggleFullscreen } = useFullscreen();
         const datesRef = ref([]);            // [新增] 日期数组，供区间跳转使用
         const selectedRange = ref('all');    // [新增] 当前选中区间
         const logScale = ref(false);         // [新增] 2026-09-10 对数收益切换（第一面板）
+        // [重构] 2026-09-11 A方案：统计面板改为响应式渲染
+        //   原实现用 document.getElementById('perf-stats-…').innerHTML = … 手写 DOM，与 Vue 形成两套真相源
+        const statsHtml = ref('<span class="perf-stat"><em>拖拽选择区间查看统计</em></span>');
 
         // [新增] 2026-06-02 区间切换按钮 + 日期输入框
         const dateStart = ref('');
         const dateEnd = ref('');
-        const jumpToRange = (range) => {
-            if (!chartInstance || !datesRef.value.length) return;
-            selectedRange.value = range;
-            const n = datesRef.value.length;
-            if (range === 'all') {
-                chartInstance.dispatchAction({ type: 'dataZoom', start: 0, end: 100 });
-                return;
-            }
-            const lastDate = new Date(datesRef.value[n - 1]);
-            let target = new Date(lastDate);
-            switch (range) {
-                case '1y': target.setFullYear(target.getFullYear() - 1); break;
-                case '6m': target.setMonth(target.getMonth() - 6); break;
-                case '3m': target.setMonth(target.getMonth() - 3); break;
-                default: return;
-            }
-            const ts = target.toISOString().slice(0, 10);
-            let startIdx = 0;
-            for (let i = 0; i < n; i++) {
-                if (datesRef.value[i] >= ts) { startIdx = i; break; }
-            }
-            const pct = Math.max(0, (startIdx / n) * 100);
-            chartInstance.dispatchAction({ type: 'dataZoom', start: pct, end: 100 });
-        };
-        const jumpToDateRange = () => {
-            if (!chartInstance || !datesRef.value.length) return;
-            const n = datesRef.value.length;
-            const sd = dateStart.value, ed = dateEnd.value;
-            let startIdx = 0, endIdx = n - 1;
-            for (let i = 0; i < n; i++) {
-                if (datesRef.value[i] >= sd) { startIdx = i; break; }
-            }
-            for (let i = n - 1; i >= 0; i--) {
-                if (datesRef.value[i] <= ed) { endIdx = i; break; }
-            }
-            if (startIdx >= endIdx) return;
-            selectedRange.value = null;
-            // [修复] 2026-07-21 使用 dispatchAction 触发 dataZoom 事件
-            const sp = (startIdx / n) * 100;
-            const ep = ((endIdx + 1) / n) * 100;
-            chartInstance.dispatchAction({ type: 'dataZoom', start: sp, end: ep });
-        };
-
-        // ---- 原子函数：从 return2.html 移植 ----
-        const calculateCumulativeReturns = (values, baseIndex) => {
-            if (!values || values.length === 0) return [];
-            if (baseIndex < 0) baseIndex = 0;
-            if (baseIndex >= values.length) baseIndex = values.length - 1;
-            const baseValue = values[baseIndex];
-            return values.map(v => baseValue !== 0 ? ((v - baseValue) / baseValue) * 100 : 0);
-        };
-
-        // [新增] 2026-09-10 对数收益：100*ln(v/base)，复合增长段在视觉上拉直为直线
-        const calculateLogReturns = (values, baseIndex) => {
-            if (!values || values.length === 0) return [];
-            if (baseIndex < 0) baseIndex = 0;
-            if (baseIndex >= values.length) baseIndex = values.length - 1;
-            const baseValue = values[baseIndex];
-            return values.map((v, i) => (i >= baseIndex && v > 0 && baseValue > 0)
-                ? parseFloat((Math.log(v / baseValue) * 100).toFixed(4)) : null);
-        };
-
-        const calculateDrawdown = (values, baseIndex) => {
-            if (!values || values.length === 0) return [];
-            const drawdowns = [];
-            let maxValue = values[baseIndex] || values[0];
-            for (let i = 0; i < values.length; i++) {
-                if (i < baseIndex) {
-                    drawdowns.push(null);
-                } else {
-                    if (values[i] > maxValue) maxValue = values[i];
-                    drawdowns.push(maxValue !== 0 ? parseFloat(((values[i] - maxValue) / maxValue * 100).toFixed(2)) : 0);
-                }
-            }
-            return drawdowns;
-        };
-
-        // [新增] 2026-06-02 超额收益 = 策略收益率 - 基准收益率
-        const calculateExcessReturns = (strategyReturns, benchmarkReturns) => {
-            if (!strategyReturns || !benchmarkReturns) return [];
-            const len = Math.min(strategyReturns.length, benchmarkReturns.length);
-            return strategyReturns.slice(0, len).map((v, i) => parseFloat((v - benchmarkReturns[i]).toFixed(2)));
-        };
 
         // 生成唯一 ID（必须用 ref 才能在模板中访问）
         const chartId = ref('perf-' + Math.random().toString(36).slice(2, 8));
 
-        // ---- 主渲染 ----
-        const renderChart = () => {
-            const charts = props.cell.content?.charts;
-            if (!charts || !chartRef.value) return;
-            if (chartInstance) chartInstance.dispose();
+        // ---- 主渲染：生命周期统一交给 useChart（init / dispose / resize / 主题监听 / 数据变更）----
+        // [重构] 2026-09-11 A方案：原手写的 chartInstance / _updateFn / 4 个原子函数 / onMounted / onUnmounted 全部移除
+        //   mode='raw'    → buildOption 直接接收原始 charts
+        //   buildOption   → 内部用 readSliderZoom(getInst()) 读当前可见区间，故 setOption 后滑块位置不丢
+        //   onReady(inst) → 注册 legendselectchanged / datazoom（保持"先渲染再挂监听"的原顺序，
+        //                   避免首次 setOption 写 dataZoom 时误触发 datazoom 事件）
+        const { chartRef, updateChart, getInstance } = useChart(props, {
+            mode: 'raw',
+            buildOption: (charts, colors, getInst) => {
+                const series = charts.series || [];
+                const dates = charts.xAxis?.[0]?.data || [];
+                datesRef.value = dates;  // [新增] 存储日期供区间跳转
+                if (!series.length || !dates.length) return {};
 
-            const series = charts.series || [];
-            const dates = charts.xAxis?.[0]?.data || [];
-            datesRef.value = dates;  // [新增] 存储日期供区间跳转
-            if (!series.length || !dates.length) return;
+                // 提取原始资产值（长度守恒归一化，兼容 pyecharts 的 [[date, val], ...] 二维格式）
+                const stratData = toNumeric1D(series[0]?.data || []);
+                const benchData = series.length > 1 ? toNumeric1D(series[1]?.data || []) : null;
+                const benchName = series.length > 1 ? (series[1]?.name || '基准') : '基准';
+                // [修复] 2026-08-12 系列名注入 statsHTML 前转义，防 XSS
+                const benchNameSafe = escapeHtml(benchName);
+                const stratName = series[0]?.name || '策略';
 
-            // 提取原始资产值（pyecharts 输出为 [[date, val], ...] 二维格式）
-            const to1D = (d) => {
-                if (!Array.isArray(d) || d.length === 0) return [];
-                return Array.isArray(d[0]) ? d.map(item => item[1]) : d;
-            };
-            const stratData = to1D(series[0]?.data || []);
-            const benchData = series.length > 1 ? to1D(series[1]?.data) : null;
-            const benchName = series.length > 1 ? (series[1]?.name || '基准') : '基准';
-            // [修复] 2026-08-12 系列名注入 statsHTML 前转义，防 XSS
-            const benchNameSafe = escapeHtml(benchName);
-            const stratName = series[0]?.name || '策略';
-
-            // 初始化
-            chartInstance = echarts.init(chartRef.value);
-            // [对齐] 2026-06-02 参考 return2.html：X轴始终全日期，dataZoom 控制可见区间，选区间重定基准
-            const fullDates = dates;
-            const updateChartData = (startPercent, endPercent) => {
+                // [对齐] 2026-06-02 参考 return2.html：X轴始终全日期，dataZoom 控制可见区间，选区间重定基准
+                const fullDates = dates;
                 const n = dates.length;
-                const startIdx = Math.floor(n * startPercent / 100);
-                const endIdx = Math.min(Math.ceil(n * endPercent / 100) - 1, n - 1);
+                const zoom = readSliderZoom(getInst()) || { start: 0, end: 100 };
+                const startIdx = Math.floor(n * zoom.start / 100);
+                const endIdx = Math.min(Math.ceil(n * zoom.end / 100) - 1, n - 1);
                 const baseIdx = startIdx > 0 ? startIdx - 1 : 0;
 
                 // 策略收益：以 baseIdx 为基准，baseIdx 之前 null，之后显示累计收益
-                // [新增] 2026-09-10 log 模式切换为对数收益 100*ln(v/base)
-                const retCalc = logScale.value ? calculateLogReturns : calculateCumulativeReturns;
-                const stratRets = retCalc(stratData, baseIdx);
+                // [修复] 2026-09-11 log 只改 Y 轴尺度，不再切换收益口径
+                //   （原实现用 100*ln(v/base) 换掉数据本身，导致统计卡 +650% → +198.62%、tooltip 数值同步漂移）
+                const stratRets = calcCumulativeReturns(stratData, baseIdx);
                 const fullStratRets = new Array(baseIdx).fill(null).concat(stratRets.slice(baseIdx));
                 const visibleStratRets = stratRets.slice(startIdx, endIdx + 1);
 
+                // [新增] 2026-09-11 第一面板 Y 轴 log 尺度：仅变换视觉坐标 log10(1+R/100)=log10(v/v₀)，
+                //   轴标签与 tooltip 反解回收益率%，源数据口径（统计卡）保持不变；
+                //   第二面板（回撤，yAxisIndex=1）保持线性——回撤恒 ≤0，log 无定义
+                const yAxisLog = logScale.value;
+                const firstPanel = (arr) => yAxisLog ? arr.map(pctToLogCoord) : arr;
+
                 // 策略回撤：仅可见区间净值计算，startIdx 之前 null
-                const stratDD = calculateDrawdown(stratData.slice(startIdx, endIdx + 1), 0);
+                const stratDD = calcDrawdown(stratData.slice(startIdx, endIdx + 1), 0);
                 const fullStratDD = new Array(startIdx).fill(null).concat(stratDD);
 
                 const seriesData = [
-                    lineSeries(stratName, fullStratRets, { xAxisIndex: 0, yAxisIndex: 0, lineStyle: { width: 2 }, areaStyle: { opacity: 0.05 } }),
+                    lineSeries(stratName, firstPanel(fullStratRets), { xAxisIndex: 0, yAxisIndex: 0, lineStyle: { width: 2 }, areaStyle: { opacity: 0.05 } }),
                     lineSeries('回撤', fullStratDD, { xAxisIndex: 1, yAxisIndex: 1, lineStyle: { width: 2, color: '#e74c3c' }, itemStyle: { color: '#e74c3c' } })
                 ];
 
@@ -1167,22 +1244,27 @@ const PerfChart = {
                 let benchDD = null;
                 let fullBenchDD = null;
                 if (benchData) {
-                    const benchRets = retCalc(benchData, baseIdx);
+                    const benchRets = calcCumulativeReturns(benchData, baseIdx);
                     const fullBenchRets = new Array(baseIdx).fill(null).concat(benchRets.slice(baseIdx));
                     visibleBenchRets = benchRets.slice(startIdx, endIdx + 1);
-                    benchDD = calculateDrawdown(benchData.slice(startIdx, endIdx + 1), 0);
+                    benchDD = calcDrawdown(benchData.slice(startIdx, endIdx + 1), 0);
                     fullBenchDD = new Array(startIdx).fill(null).concat(benchDD);
 
                     // 超额收益：可见区间策略-基准差，startIdx 之前 null
-                    const excessRets = calculateExcessReturns(visibleStratRets, visibleBenchRets);
+                    const excessRets = calcExcessReturns(visibleStratRets, visibleBenchRets);
                     const fullExcessRets = new Array(startIdx).fill(null).concat(excessRets);
 
                     seriesData.push(
-                        lineSeries(benchName, fullBenchRets, { xAxisIndex: 0, yAxisIndex: 0, lineStyle: { width: 2 } }),
-                        lineSeries('超额', fullExcessRets, { xAxisIndex: 0, yAxisIndex: 0, lineStyle: { width: 2, type: 'dashed' } }),
+                        lineSeries(benchName, firstPanel(fullBenchRets), { xAxisIndex: 0, yAxisIndex: 0, lineStyle: { width: 2 } }),
+                        lineSeries('超额', firstPanel(fullExcessRets), { xAxisIndex: 0, yAxisIndex: 0, lineStyle: { width: 2, type: 'dashed' } }),
                         lineSeries(benchName + '回撤', fullBenchDD, { xAxisIndex: 1, yAxisIndex: 1, lineStyle: { width: 2, color: '#1890ff' }, itemStyle: { color: '#1890ff' } })
                     );
                 }
+
+                // [新增] 2026-09-11 记录做过坐标变换的 seriesIndex（tooltip 只反解第一面板；
+                //   注：超额 < -100% 时 pctToLogCoord 返回 null → 该点断线，属数学必然）
+                const logPanelIdx = new Set();
+                if (yAxisLog) seriesData.forEach((s, si) => { if (s.yAxisIndex === 0) logPanelIdx.add(si); });
 
                 // [重构] 2026-06-02 统计面板改用 metric-card 样式，新增超额指标
                 const periodRet = visibleStratRets.length > 0 ? visibleStratRets[visibleStratRets.length - 1] : null;
@@ -1226,17 +1308,15 @@ const PerfChart = {
                     </div>`;
                 }
 
-                const statsEl = document.getElementById('perf-stats-' + chartId.value);
-                if (statsEl) {
-                    statsEl.innerHTML = statsHTML;
-                }
+                // [重构] 2026-09-11 A方案：改为写响应式 ref，由模板 v-html 渲染（不再手写 DOM）
+                statsHtml.value = statsHTML;
                 // [修复] 2026-07-21 拖动图表时同步更新日期输入框
                 dateStart.value = dates[startIdx];
                 dateEnd.value = dates[endIdx];
 
                 // [对齐] 2026-06-02 参考 return2.html 布局：百分比 grid、axisPointer 联动、DataZoom 边距对齐
                 const ECHART_PAD = { left: 60, right: 30 };
-                chartInstance.setOption({
+                return {
                     grid: [
                         { left: ECHART_PAD.left, right: ECHART_PAD.right, top: '14%', bottom: '33%' },
                         { left: ECHART_PAD.left, right: ECHART_PAD.right, top: '75%', bottom: '8%' }
@@ -1246,8 +1326,8 @@ const PerfChart = {
                         { type: 'category', gridIndex: 1, data: fullDates, axisLabel: { show: false } }
                     ],
                     yAxis: [
-                        { gridIndex: 0, type: 'value', name: logScale.value ? '对数收益(%)' : '收益率(%)', nameLocation: 'end', nameGap: 10,
-                          axisLabel: { formatter: '{value}%' } },
+                        { gridIndex: 0, type: 'value', name: yAxisLog ? '收益率(%) · 对数刻度' : '收益率(%)', nameLocation: 'end', nameGap: 10,
+                          axisLabel: { formatter: yAxisLog ? logCoordPctLabel : '{value}%' } },
                         { gridIndex: 1, type: 'value', name: '回撤(%)', nameLocation: 'end', nameGap: 10,
                           axisLabel: { formatter: '{value}%' } }
                     ],
@@ -1257,8 +1337,10 @@ const PerfChart = {
                         formatter: params => {
                             let res = params[0].name + '<br/>';
                             params.forEach(p => {
-                                if (p.data === null) return;
-                                res += p.marker + p.seriesName + ': ' + p.data.toFixed(2) + '%<br/>';
+                                if (p.data === null || p.data === undefined) return;
+                                // [新增] 2026-09-11 log 模式：第一面板反解回收益率%（第二面板回撤本就线性）
+                                const val = logPanelIdx.has(p.seriesIndex) ? logCoordToPct(p.data) : p.data;
+                                res += p.marker + p.seriesName + ': ' + val.toFixed(2) + '%<br/>';
                             });
                             return res;
                         }
@@ -1266,7 +1348,8 @@ const PerfChart = {
                     axisPointer: { link: [{ xAxisIndex: 'all' }] },
                     legend: (() => {
                         // [修复] 2026-06-02 保留用户图例选中状态，仅首载默认隐藏超额
-                        const currentOpt = chartInstance.getOption() || {};
+                        const inst = getInst();
+                        const currentOpt = (inst && inst.getOption()) || {};
                         const prev0 = currentOpt.legend && currentOpt.legend[0] && currentOpt.legend[0].selected || {};
                         const prev1 = currentOpt.legend && currentOpt.legend[1] && currentOpt.legend[1].selected || {};
                         return [
@@ -1277,108 +1360,128 @@ const PerfChart = {
                         ];
                     })(),
                     dataZoom: [
-                        { type: 'inside', xAxisIndex: [0, 1], start: startPercent, end: endPercent },
-                        { type: 'slider', xAxisIndex: [0, 1], start: startPercent, end: endPercent,
+                        { type: 'inside', xAxisIndex: [0, 1], start: zoom.start, end: zoom.end },
+                        { type: 'slider', xAxisIndex: [0, 1], start: zoom.start, end: zoom.end,
                           height: 40, bottom: 0, left: ECHART_PAD.left, right: ECHART_PAD.right }
                     ],
                     color: ['#e74c3c', '#1890ff', '#ffa500', '#52c41a', '#722ed1', '#13c2c2'],
                     animation: false
-                }, true);
-            };
-
-            updateChartData(0, 100);
-            _updateFn = updateChartData;  // [新增] 2026-09-10 暴露引用供 logScale watch 复用
-
-            // [新增] 2026-06-02 图例联动：策略↔回撤 同色联动，基准↔基准回撤 同色联动
-            chartInstance.on('legendselectchanged', function(params) {
-                const selected = params.selected;
-                const name = params.name;
-                const linkageMap = {};
-                linkageMap[stratName] = '回撤';
-                linkageMap['回撤'] = stratName;
-                if (benchData) {
-                    linkageMap[benchName] = benchName + '回撤';
-                    linkageMap[benchName + '回撤'] = benchName;
-                }
-                const linked = linkageMap[name];
-                if (linked && selected[name] !== undefined) {
-                    const action = selected[name] ? 'legendSelect' : 'legendUnSelect';
-                    chartInstance.dispatchAction({ type: action, name: linked });
-                }
-            });
-
-            // dataZoom 事件
-            // [修复] 2026-08-12 重入保护：updateChartData→setOption 若再触发 datazoom 可能递归，显式拦截
-            let _updatingDataZoom = false;
-            chartInstance.on('datazoom', (params) => {
-                if (_updatingDataZoom) return;
-                selectedRange.value = null;  // 手动拖拽 → 取消按钮高亮
-                _updatingDataZoom = true;
-                try {
-                    const opt = chartInstance.getOption();
-                    const zoom = opt.dataZoom.find(z => z.type === 'slider') || opt.dataZoom[0];
-                    if (zoom) {
-                        updateChartData(zoom.start, zoom.end);
+                };
+            },
+            // [重构] 2026-09-11 A方案：事件注册集中到此回调（实例创建 + 首次 setOption 之后）
+            onReady: (instance) => {
+                // [新增] 2026-06-02 图例联动：策略↔回撤 同色联动，基准↔基准回撤 同色联动
+                // 注：名称从 cell 数据重新推导（buildOption 内的局部变量不可见）
+                instance.on('legendselectchanged', function(params) {
+                    const linked = legendLinkageMap();
+                    const name = params.name;
+                    const target = linked[name];
+                    if (target && params.selected[name] !== undefined) {
+                        instance.dispatchAction({ type: params.selected[name] ? 'legendSelect' : 'legendUnSelect', name: target });
                     }
-                } finally {
-                    _updatingDataZoom = false;
-                }
-            });
-        };
+                });
 
-        const handleResize = () => { if (chartInstance) chartInstance.resize(); };
-        let _unregResize = null;
-
-        onMounted(() => {
-            nextTick(() => {
-                renderChart();
-                _unregResize = window.__resizeManager?.register?.(handleResize);
-            });
-        });
-        onUnmounted(() => {
-            if (_unregResize) _unregResize();
-            chartInstance?.dispose();
-        });
-
-        // [新增] 2026-09-10 log 切换：保持当前可见区间重算（%↔对数收益）
-        watch(logScale, () => {
-            if (_updateFn && chartInstance) {
-                const opt = chartInstance.getOption();
-                const zoom = (opt.dataZoom || []).find(z => z.type === 'slider') || (opt.dataZoom || [])[0];
-                if (zoom) _updateFn(zoom.start, zoom.end);
+                // dataZoom 事件
+                // [修复] 2026-08-12 重入保护：updateChart → setOption 若再触发 datazoom 可能递归，显式拦截
+                let _updatingDataZoom = false;
+                instance.on('datazoom', () => {
+                    if (_updatingDataZoom) return;
+                    selectedRange.value = null;  // 手动拖拽 → 取消按钮高亮
+                    _updatingDataZoom = true;
+                    try { updateChart(); } finally { _updatingDataZoom = false; }
+                });
             }
         });
 
-        return { chartRef, chartId, isFullscreen, toggleFullscreen, selectedRange, jumpToRange, jumpToDateRange, dateStart, dateEnd, toolbarButtons: computed(() => [
-            { id: 'fs', label: '⛶', title: isFullscreen.value ? '退出全屏' : '全屏', active: isFullscreen.value, onClick: toggleFullscreen },
-            // [新增] 2026-09-10 对数收益：第一面板 收益率% ↔ 对数收益 ln(v/base)×100
-            { id: 'log', label: '𝒍𝒐𝒈', title: '对数收益', active: logScale.value, onClick: () => logScale.value = !logScale.value },
+        // [重构] 2026-09-11 图例 ↔ 对应回撤系列的联动映射（原为 renderChart 内联对象）
+        const legendLinkageMap = () => {
+            const series = props.cell.content?.charts?.series || [];
+            const stratName = series[0]?.name || '策略';
+            const map = { [stratName]: '回撤', '回撤': stratName };
+            if (series.length > 1) {
+                const benchName = series[1]?.name || '基准';
+                map[benchName] = benchName + '回撤';
+                map[benchName + '回撤'] = benchName;
+            }
+            return map;
+        };
+
+        // [新增] 2026-06-02 区间切换按钮 + 日期输入框
+        const jumpToRange = (range) => {
+            const instance = getInstance();
+            if (!instance || !datesRef.value.length) return;
+            selectedRange.value = range;
+            const n = datesRef.value.length;
+            if (range === 'all') {
+                instance.dispatchAction({ type: 'dataZoom', start: 0, end: 100 });
+                return;
+            }
+            const lastDate = new Date(datesRef.value[n - 1]);
+            let target = new Date(lastDate);
+            switch (range) {
+                case '1y': target.setFullYear(target.getFullYear() - 1); break;
+                case '6m': target.setMonth(target.getMonth() - 6); break;
+                case '3m': target.setMonth(target.getMonth() - 3); break;
+                default: return;
+            }
+            const ts = target.toISOString().slice(0, 10);
+            let startIdx = 0;
+            for (let i = 0; i < n; i++) {
+                if (datesRef.value[i] >= ts) { startIdx = i; break; }
+            }
+            const pct = Math.max(0, (startIdx / n) * 100);
+            instance.dispatchAction({ type: 'dataZoom', start: pct, end: 100 });
+        };
+        const jumpToDateRange = () => {
+            const instance = getInstance();
+            if (!instance || !datesRef.value.length) return;
+            const n = datesRef.value.length;
+            const sd = dateStart.value, ed = dateEnd.value;
+            let startIdx = 0, endIdx = n - 1;
+            for (let i = 0; i < n; i++) {
+                if (datesRef.value[i] >= sd) { startIdx = i; break; }
+            }
+            for (let i = n - 1; i >= 0; i--) {
+                if (datesRef.value[i] <= ed) { endIdx = i; break; }
+            }
+            if (startIdx >= endIdx) return;
+            selectedRange.value = null;
+            // [修复] 2026-07-21 使用 dispatchAction 触发 dataZoom 事件
+            const sp = (startIdx / n) * 100;
+            const ep = ((endIdx + 1) / n) * 100;
+            instance.dispatchAction({ type: 'dataZoom', start: sp, end: ep });
+        };
+
+        // [新增] 2026-09-10 log 切换：保持当前可见区间重算（%↔对数收益）
+        // [重构] 2026-09-11 A方案：不再维护 _updateFn 闭包引用，直接重绘（buildOption 内部读当前可见区间）
+        watch(logScale, () => { if (getInstance()) updateChart(); });
+
+        return { chartRef, chartId, isFullscreen, toggleFullscreen, selectedRange, jumpToRange, jumpToDateRange, dateStart, dateEnd, statsHtml, toolbarButtons: computed(() => [
+            fsButton(isFullscreen, toggleFullscreen),
+            // [修复] 2026-09-11 对数刻度：只改第一面板 Y 轴尺度（源数据口径不变，统计卡不受影响）
+            toggleButton('log', '𝒍𝒐𝒈', '对数刻度', logScale),
         ]) };
     },
     template: `
-        <div class="cell-chart" :class="{ 'chart-zoomed': isFullscreen }">
-            <h3 v-if="cell.title">{{ cell.title }}</h3>
-            <div class="cell-chart-body">
-                <div class="chart-wrapper chart-wrapper-perf">
-                    <div class="perf-range-btns">
-                        <button @click="jumpToRange('all')" :class="{ active: selectedRange === 'all' }">成立以来</button>
-                        <button @click="jumpToRange('3m')" :class="{ active: selectedRange === '3m' }">近3个月</button>
-                        <button @click="jumpToRange('6m')" :class="{ active: selectedRange === '6m' }">半年</button>
-                        <button @click="jumpToRange('1y')" :class="{ active: selectedRange === '1y' }">1年</button>
-                        <input type="date" class="perf-date-input" v-model="dateStart" @keydown.enter="jumpToDateRange" min="1990-01-01" max="2099-12-31" title="起始日期">
-                        <span class="perf-date-sep">至</span>
-                        <input type="date" class="perf-date-input" v-model="dateEnd" @keydown.enter="jumpToDateRange" min="1990-01-01" max="2099-12-31" title="结束日期">
-                    </div>
-                    <div class="chart-container chart-container-main"
-                         ref="chartRef" :id="'perf-chart-' + chartId"
-                         :style="{ width: cell.content?.width || '100%', height: cell.content?.height || '500px' }"></div>
-                    <div class="perf-stats-panel" :id="'perf-stats-' + chartId">
-                        <span class="perf-stat"><em>拖拽选择区间查看统计</em></span>
-                    </div>
-                    <chart-toolbar :buttons="toolbarButtons" />
+        <chart-frame :cell="cell" :is-fullscreen="isFullscreen" :buttons="toolbarButtons" wrapper-class="chart-wrapper-perf">
+            <template #above>
+                <div class="perf-range-btns">
+                    <button @click="jumpToRange('all')" :class="{ active: selectedRange === 'all' }">成立以来</button>
+                    <button @click="jumpToRange('3m')" :class="{ active: selectedRange === '3m' }">近3个月</button>
+                    <button @click="jumpToRange('6m')" :class="{ active: selectedRange === '6m' }">半年</button>
+                    <button @click="jumpToRange('1y')" :class="{ active: selectedRange === '1y' }">1年</button>
+                    <input type="date" class="perf-date-input" v-model="dateStart" @keydown.enter="jumpToDateRange" min="1990-01-01" max="2099-12-31" title="起始日期">
+                    <span class="perf-date-sep">至</span>
+                    <input type="date" class="perf-date-input" v-model="dateEnd" @keydown.enter="jumpToDateRange" min="1990-01-01" max="2099-12-31" title="结束日期">
                 </div>
-            </div>
-        </div>
+            </template>
+            <div class="chart-container chart-container-main"
+                 ref="chartRef" :id="'perf-chart-' + chartId"
+                 :style="{ width: cell.content?.width || '100%', height: cell.content?.height || '500px' }"></div>
+            <template #below>
+                <div class="perf-stats-panel" :id="'perf-stats-' + chartId" v-html="statsHtml"></div>
+            </template>
+        </chart-frame>
     `
 };
 
@@ -1387,8 +1490,6 @@ const GridChart = {
     name: 'GridChart',
     props: { cell: { type: Object, required: true } },
     setup(props) {
-        const chartRef = ref(null);
-        let chartInstance = null;
         const showDataZoom = ref(false);
         // [重构] 2026-08-12 intervalCompare/intervalStart/intervalEnd 移入 useIntervalCompare
         // 判断第一个子图类型，仅 line/area 支持区间收益
@@ -1403,19 +1504,15 @@ const GridChart = {
         const logScale = ref(false);            // [新增] 2026-09-10 第一子图对数尺度（与区间收益互斥）
         const { isFullscreen, toggleFullscreen } = useFullscreen();
 
-        // [重构] 2026-08-12 区间收益逻辑移入 useIntervalCompare composable
-        // Grid 的重绘由下方 watch([showDataZoom, intervalCompare]) 触发，故不传 onZoom
-        const { intervalCompare, intervalStart, intervalEnd } = useIntervalCompare(
-            () => chartRef.value ? echarts.getInstanceByDom(chartRef.value) : null
-        );
-
-        // [重构] 2026-07-21 改用模块级 getColors，消除重复
-
-        const buildGridOption = () => {
-            const charts = props.cell.content?.charts;
-            if (!charts) return {};
-            const colors = getColors();
-            const option = JSON.parse(JSON.stringify(charts));
+        // ---- 主渲染：生命周期统一交给 useChart ----
+        // [重构] 2026-09-11 A方案：原手写的 chartInstance / initChart / handleResize /
+        //   onMounted / onUnmounted / 主题监听 全部移除，改由 useChart 统一管理
+        const { chartRef, updateChart, getInstance } = useChart(props, {
+            mode: 'raw',
+            buildOption: (charts, colors, getInst) => {
+                if (!charts) return {};
+                // [重构] 2026-07-21 改用模块级 getColors，由 useChart 以 colors 传入
+                const option = JSON.parse(JSON.stringify(charts));
             option.color = colors;
             option.tooltip = CHART_AXIS_RULES.tooltip.build();
 
@@ -1451,6 +1548,7 @@ const GridChart = {
             applyGridAxisRules(option);
 
             // [新增] Grid 区间收益：仅转换第一个子图的 line/area series
+            // [重构] 2026-09-11 A方案：数据变换迁移到模块级 intervalReturns（长度守恒，修复原 filter(NaN) 索引错位）
             if (intervalCompare.value && hasIntervalCompare.value) {
                 const firstGridSeries = (option.series || []).filter(s =>
                     (s.xAxisIndex ?? s.gridIndex ?? 0) === 0
@@ -1473,29 +1571,15 @@ const GridChart = {
                     option.series = (option.series || []).map(s => {
                         const idx = s.xAxisIndex ?? s.gridIndex ?? 0;
                         if (idx !== 0) return s;
-                        const numericData = (s.data || []).map(v => {
-                            if (Array.isArray(v) && v.length >= 2) return parseFloat(v[1]);
-                            if (typeof v === 'object' && v !== null) return parseFloat(v.value || 0);
-                            return parseFloat(v);
-                        }).filter(v => !isNaN(v));
-                        const baseValue = numericData[baseIdx];
-                        const returnsData = numericData.map((v, i) => {
-                            if (i < baseIdx) return null;
-                            if (!baseValue || baseValue === 0) return 0;
-                            return parseFloat(((v - baseValue) / baseValue * 100).toFixed(4));
-                        });
-                        return { ...s, data: returnsData };
+                        return { ...s, data: intervalReturns(s.data, baseIdx) };
                     });
                 }
             }
 
             // [新增] 2026-09-10 Grid 对数尺度：第一子图数据 log10 变换，轴自适应+标签反解
             // 与 GenericChart 同思路：不用原生 type:'log'（刻度固定10的幂，窄幅净值被压扁）
+            // [重构] 2026-09-11 A方案：toLog / fmtOrig / tooltip 反解统一到模块级纯函数
             if (logScale.value && hasIntervalCompare.value && !intervalCompare.value) {
-                const fmtOrig = o => {
-                    const abs = Math.abs(o);
-                    return abs >= 100 ? o.toFixed(0) : (abs >= 10 ? o.toFixed(1) : o.toFixed(2));
-                };
                 const logSeriesIdx = new Set();  // 记录被变换的 seriesIndex，tooltip 反解用
                 // 强制第一 xAxis 为 category（同 % 模式，避免 time 类型错乱）
                 if (option.xAxis && Array.isArray(option.xAxis) && option.xAxis[0]) {
@@ -1505,32 +1589,16 @@ const GridChart = {
                     const idx = s.xAxisIndex ?? s.gridIndex ?? 0;
                     if (idx !== 0) return s;
                     logSeriesIdx.add(si);
-                    const toLog = v => {
-                        let num;
-                        if (Array.isArray(v) && v.length >= 2) num = parseFloat(v[1]);
-                        else if (typeof v === 'object' && v !== null) num = parseFloat(v.value || 0);
-                        else num = parseFloat(v);
-                        return (!isNaN(num) && num > 0) ? parseFloat(Math.log10(num).toFixed(6)) : null;  // 非>0值断线
-                    };
-                    return { ...s, data: (s.data || []).map(toLog) };
+                    return { ...s, data: toLog10Series(s.data) };
                 });
                 if (option.yAxis && Array.isArray(option.yAxis) && option.yAxis[0]) {
                     option.yAxis[0] = { ...option.yAxis[0], type: 'value', scale: true,
-                                        axisLabel: { formatter: v => fmtOrig(Math.pow(10, v)) } };
+                                        axisLabel: { formatter: logAxisFormatter } };
                 }
                 // tooltip 反解第一子图 series 回原值（本仓库 echarts 无 valueFormatter）
                 option.tooltip = {
                     trigger: 'axis', axisPointer: { type: 'shadow' },
-                    formatter: params => {
-                        let res = (params[0] && (params[0].axisValueLabel || params[0].name)) || '';
-                        params.forEach(p => {
-                            if (p.value == null || (typeof p.value === 'number' && isNaN(p.value))) return;
-                            const val = logSeriesIdx.has(p.seriesIndex) ? Math.pow(10, p.value) : p.value;
-                            const txt = typeof val === 'number' ? fmtOrig(val) : val;
-                            res += '<br/>' + (p.marker || '') + p.seriesName + ': ' + txt;
-                        });
-                        return res;
-                    }
+                    formatter: makeLogTooltipFormatter(logSeriesIdx)
                 };
             }
 
@@ -1554,64 +1622,34 @@ const GridChart = {
             } else {
                 option.dataZoom = [];
             }
-            return { ...COMMON_CHART_OPTIONS, ...option };
-        };
-
-        const initChart = () => {
-            if (!chartRef.value || !props.cell.content?.charts) return;
-            if (chartInstance) chartInstance.dispose();
-            chartInstance = echarts.init(chartRef.value);
-            chartInstance.setOption(buildGridOption());
-        };
-
-        const handleResize = () => chartInstance?.resize();
-
-        // [优化] 2026-05-27 使用全局 resize 管理器防抖，避免多图表同时 resize 卡顿
-        let unregisterResize = null;
-
-        watch([showDataZoom, intervalCompare, logScale], () => { if (chartInstance) chartInstance.setOption(buildGridOption(), true); });
-
-        onMounted(() => {
-            nextTick(() => initChart());
-            unregisterResize = window.__resizeManager.register(handleResize);
-            window.addEventListener('colorSchemeChanged', initChart);
-        });
-
-        onUnmounted(() => {
-            if (unregisterResize) unregisterResize();
-            window.removeEventListener('colorSchemeChanged', initChart);
-            if (chartInstance) {
-                chartInstance.dispose();
+                return { ...COMMON_CHART_OPTIONS, ...option };
             }
         });
-        // [重构] 2026-08-12 dataZoom 监听注册/注销已由 useIntervalCompare 统一管理，此块已删除
 
+        // [重构] 2026-08-12 区间收益逻辑移入 useIntervalCompare composable
+        // Grid 的重绘由下方 watch([showDataZoom, intervalCompare, logScale]) 触发，故不传 onZoom
+        // [重构] 2026-09-11 A方案：改用 useChart 暴露的实例取值器（去掉 getInstanceByDom），重绘统一走 updateChart
+        const { intervalCompare, intervalStart, intervalEnd } = useIntervalCompare(getInstance);
+        watch([showDataZoom, intervalCompare, logScale], updateChart);
+
+        // [重构] 2026-09-11 A方案：按钮改用工厂（fs/互斥 %log/滚动轴）
         const toolbarButtons = computed(() => {
-            const btns = [
-                { id: 'fs', label: '⛶', title: isFullscreen.value ? '退出全屏' : '全屏', active: isFullscreen.value, onClick: toggleFullscreen },
-            ];
+            const btns = [fsButton(isFullscreen, toggleFullscreen)];
             if (hasIntervalCompare.value) {
-                // [修复] 2026-09-10 百分比与log互斥：开启一个时自动关闭另一个
-                btns.push({ id: 'pct', label: '%', title: '区间收益（仅第一图）', active: intervalCompare.value, onClick: () => { intervalCompare.value = !intervalCompare.value; if (intervalCompare.value) logScale.value = false; } });
-                btns.push({ id: 'log', label: '𝒍𝒐𝒈', title: '对数尺度（仅第一图）', active: logScale.value, onClick: () => { logScale.value = !logScale.value; if (logScale.value) intervalCompare.value = false; } });
+                // [修复] 2026-09-10 百分比与log互斥：开启一个时自动关闭另一个（互斥逻辑收敛在 pctLogButtons）
+                btns.push(...pctLogButtons(intervalCompare, logScale, '（仅第一图）'));
             }
-            btns.push({ id: 'zoom', label: '⇄', title: '滚动轴', active: showDataZoom.value, onClick: () => showDataZoom.value = !showDataZoom.value });
+            btns.push(zoomButton(showDataZoom));
             return btns;
         });
 
         return { chartRef, showDataZoom, intervalCompare, hasIntervalCompare, logScale, isFullscreen, toggleFullscreen, toolbarButtons };
     },
     template: `
-        <div class="cell-chart" :class="{ 'chart-zoomed': isFullscreen }">
-            <h3 v-if="cell.title">{{ cell.title }}</h3>
-            <div class="cell-chart-body">
-                <div class="chart-wrapper">
-                    <div ref="chartRef" class="chart-container chart-container-main"
-                         :style="{ width: cell.content?.width || '100%', height: cell.content?.height || '400px' }"></div>
-                    <chart-toolbar :buttons="toolbarButtons" />
-                </div>
-            </div>
-        </div>
+        <chart-frame :cell="cell" :is-fullscreen="isFullscreen" :buttons="toolbarButtons">
+            <div ref="chartRef" class="chart-container chart-container-main"
+                 :style="{ width: cell.content?.width || '100%', height: cell.content?.height || '400px' }"></div>
+        </chart-frame>
     `
 };
 
@@ -1702,26 +1740,29 @@ const CellRenderer = {
             return opts;
         };
 
-        const handleSectionClick = (cell) => {
-            if (cell.options?.collapsed !== undefined) {
-                cell.options.collapsed = !cell.options.collapsed;
-                nextTick(() => {
-                    window.dispatchEvent(new Event('resize'));
-                });
-            }
+        // [重构] 2026-09-11 A方案：折叠状态改为组件本地状态，不再 mutate prop（原 cell.options.collapsed = !…）
+        //   数据源保持只读；"是否可折叠"仍由 cell.options.collapsed !== undefined 判定
+        const collapsed = ref(props.cell.options?.collapsed === true);
+        const toggleSection = () => {
+            if (props.cell.options?.collapsed === undefined) return;
+            collapsed.value = !collapsed.value;
+            // 折叠会改变容器高度与图表宽度，补发一次全局 resize（原行为保留）
+            nextTick(() => {
+                window.dispatchEvent(new Event('resize'));
+            });
         };
 
-        return { renderMarkdown, renderHTML, getMetricClass, getTableCols, getTableOptions, handleSectionClick };
+        return { renderMarkdown, renderHTML, getMetricClass, getTableCols, getTableOptions, collapsed, toggleSection };
     },
 
     template: `
         <!-- Section -->
         <div v-if="cell.type === 'section'" class="section" :class="{ 'nested-section': level > 0, 'collapsible-section': cell.options?.collapsed !== undefined }" :id="'section-' + cellId">
-            <div v-if="cell.title" class="section-title" :class="{ 'collapsible-header': cell.options?.collapsed !== undefined }" @click="handleSectionClick(cell)">
+            <div v-if="cell.title" class="section-title" :class="{ 'collapsible-header': cell.options?.collapsed !== undefined }" @click="toggleSection">
                 <span>{{ cell.title }}</span>
-                <span v-if="cell.options?.collapsed !== undefined" class="collapse-icon">{{ cell.options?.collapsed ? '▶' : '▼' }}</span>
+                <span v-if="cell.options?.collapsed !== undefined" class="collapse-icon">{{ collapsed ? '▶' : '▼' }}</span>
             </div>
-            <div class="section-content" v-show="cell.options?.collapsed !== true">
+            <div class="section-content" v-show="!collapsed">
                 <cell-renderer v-for="(subCell, idx) in cell.children" :key="idx" :cell="subCell" :cell-id="cellId + '-' + idx" :level="level + 1"></cell-renderer>
             </div>
         </div>
@@ -1777,17 +1818,7 @@ const CellRenderer = {
 
             <!-- 分隔线 -->
             <div v-else-if="cell.type === 'divider'" class="cell-divider"></div>
-
-            <!-- 可折叠 -->
-            <div v-else-if="cell.type === 'collapsible'" class="cell-collapsible">
-                <button class="collapse-toggle" @click="cell.options.collapsed = !cell.options.collapsed">
-                    <span>{{ cell.title }}</span>
-                    <span>{{ cell.options?.collapsed ? '▶' : '▼' }}</span>
-                </button>
-                <div v-show="!cell.options?.collapsed" class="collapse-content">
-                    <cell-renderer v-for="(subCell, idx) in cell.children" :key="idx" :cell="subCell" :cell-id="cellId + '-' + idx" :level="level + 1"></cell-renderer>
-                </div>
-            </div>
+            <!-- [清理] 2026-09-11 删除 'collapsible' 死分支：后端 CellType 无此类型（title/text/markdown/code/table/metrics/chart/pyecharts/divider/html/section） -->
         </div>
     `
 };
@@ -2058,6 +2089,8 @@ function createNotebookApp() {
         }
     });
     app.component('ChartToolbar', ChartToolbar);
+    // [重构] 2026-09-11 A方案：ChartFrame 统一卡片骨架，需全局注册（供 6 个图表组件使用）
+    app.component('ChartFrame', ChartFrame);
     return app;
 }
 
@@ -2066,5 +2099,11 @@ function createNotebookApp() {
 // =============================================================================
 
 if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { CellRenderer, ColorPicker, TocMenu, Toast, createNotebookApp, useChart };
+    module.exports = { CellRenderer, ColorPicker, TocMenu, Toast, createNotebookApp, useChart, ChartFrame,
+        // [重构] 2026-09-11 数据层纯函数（便于 node 侧单测对拍）
+        toNumeric, toNumeric1D, intervalReturns, toLog10Value, toLog10Series, fmtOrigValue,
+        logAxisFormatter, makeLogTooltipFormatter, readSliderZoom,
+        calcCumulativeReturns, calcDrawdown, calcExcessReturns,
+        // [新增] 2026-09-11 PerfChart Y 轴 log 尺度：收益率% ↔ log 坐标 互转
+        pctToLogCoord, logCoordToPct, logCoordPctLabel };
 }
