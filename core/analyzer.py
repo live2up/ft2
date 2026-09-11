@@ -1608,7 +1608,7 @@ class AccountAnalyzer:
             row = write_block(ws1, group_title, headers, grows, row, autofit=False)
 
         # 列宽固定（A 指标名称 / B 数值·策略 / C 说明·基准 / D 与图表间留白）
-        for letter, w in (('A', 24), ('B', 16), ('C', 34), ('D', 2)):
+        for letter, w in (('A', 24), ('B', 20), ('C', 22), ('D', 2)):
             ws1.column_dimensions[letter].width = w
 
         # Sheet 2: 每日资产（纯数据，兼作业绩图数据源）
