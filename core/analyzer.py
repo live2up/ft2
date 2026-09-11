@@ -1556,7 +1556,7 @@ class AccountAnalyzer:
             if autofit:
                 for ci, h in enumerate(headers, 1):
                     body = max((_disp_len(r.get(h, '')) for r in rows), default=0)
-                    w = min(max(_disp_len(h) + 4, body + 3, 11), 22)
+                    w = min(max(_disp_len(h) + 6, body + 4, 12) * 1.15, 24)
                     ws.column_dimensions[openpyxl.utils.get_column_letter(ci)].width = w
             return first_data + len(rows) + 1
 
