@@ -1157,25 +1157,31 @@ class AccountAnalyzer:
                         bench_label: self._fmt(b_v, fmt),
                     })
                 # 超额指标
+                # [重构] 2026-09-11 超额口径统一（三个数字各取业内标准口径）：
+                #   ① 区间超额 = 算术差 s−b：与前端 PerfChart 统计卡、公募年报"净值增长率−基准收益率"一致
+                #   ② 年化超额 = 各自年化后相减 A_s−A_b：与表格「年化收益率」行可直接相减验算
+                #      （注：算术差不可复合，故不能对区间超额本身做开方年化）
+                #   ③ IR 分子用 Grinold 主动收益年化 mean(excess_daily)×252，与分母 TE 同源；
+                #      TE 的 ddof 与 volatility() 统一为 1（金融行业标准）
                 s_total = strat_vals[-1] / strat_vals[0] - 1
                 b_total = bench_vals[-1] / bench_vals[0] - 1
-                excess_total = (1 + s_total) / (1 + b_total) - 1 if b_total > -1 else None
                 days_n = len(common_dates) - 1
-                if excess_total is not None:
-                    cmp_rows.append({'指标': '超额收益', '策略': self._fmt(excess_total, '.1%'), bench_label: '—'})
-                    if days_n > 0:
-                        ann_excess = (1 + excess_total) ** (252 / days_n) - 1
+                cmp_rows.append({'指标': '超额收益', '策略': self._fmt(s_total - b_total, '.1%'), bench_label: '—'})
+                if days_n > 0:
+                    s_rets = (strat_vals[1:] - strat_vals[:-1]) / strat_vals[:-1]
+                    b_rets = (bench_vals[1:] - bench_vals[:-1]) / bench_vals[:-1]
+                    excess_daily = s_rets - b_rets
+                    te = np.std(excess_daily, ddof=1) * np.sqrt(252)
+                    ann_active = np.mean(excess_daily) * 252
+                    if s_total > -1 and b_total > -1:
+                        ann_excess = (1 + s_total) ** (252 / days_n) - (1 + b_total) ** (252 / days_n)
                         cmp_rows.append({'指标': '年化超额', '策略': self._fmt(ann_excess, '.1%'), bench_label: '—'})
-                        s_rets = (strat_vals[1:] - strat_vals[:-1]) / strat_vals[:-1]
-                        b_rets = (bench_vals[1:] - bench_vals[:-1]) / bench_vals[:-1]
-                        excess_daily = s_rets - b_rets
-                        te = np.std(excess_daily) * np.sqrt(252)
-                        ir = ann_excess / te if te > 0 else None
-                        if ir is not None:
-                            cmp_rows.append({'指标': '信息比率', '策略': f'{ir:.2f}', bench_label: '—'})
-                        cmp_rows.append({'指标': '跟踪误差', '策略': self._fmt(te, '.1%'), bench_label: '—'})
-                        day_win = np.mean(excess_daily > 0)
-                        cmp_rows.append({'指标': '日超额胜率', '策略': self._fmt(day_win, '.1%'), bench_label: '—'})
+                    ir = ann_active / te if te > 0 else None
+                    if ir is not None:
+                        cmp_rows.append({'指标': '信息比率', '策略': f'{ir:.2f}', bench_label: '—'})
+                    cmp_rows.append({'指标': '跟踪误差', '策略': self._fmt(te, '.1%'), bench_label: '—'})
+                    day_win = np.mean(excess_daily > 0)
+                    cmp_rows.append({'指标': '日超额胜率', '策略': self._fmt(day_win, '.1%'), bench_label: '—'})
 
         has_bench = bool(self._bench_assets and has_bench_data)
 
