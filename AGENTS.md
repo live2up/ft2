@@ -21,6 +21,21 @@
 > `utils/` 各子模块（gp/mcts/search/ast）均有独立文档。
 > **新探索统一走 v6 评估硬件 + v51 GP / v2 MCTS**，v5 冻结仅维护兼容，v4 已归档，v3 已删除。
 
+## 技能入口（工作流路由，与 AI.md 互补）
+
+上表解决"这个模块的 API 是什么"，技能解决"接到任务该走哪条路"。**任务模糊、或需要跨模块串联时，先加载 `ft2` 导航技能**。
+
+| 技能 | 位置 | 何时用 |
+|---|---|---|
+| `ft2` | `~/.workbuddy/skills/ft2/` | **导航层，优先**：判断该用哪个子技能 / 读哪份 AI.md |
+| `ft2-backtest` | `~/.workbuddy/skills/ft2-backtest/` | 回测/账户分析/Walk-Forward，含三条路径选型 + 19 指标表 |
+| `ft2-factor` | `~/.workbuddy/skills/ft2-factor/` | 因子探索/GP v51/MCTS v2，含契约3 两段式与实测坑 |
+| `notebook-report` | `~/.workbuddy/skills/notebook-report/` | HTML 报告生成，含三类章节模板 |
+
+- 技能是**跨工具可迁移的离线副本**（`Quant/skills/` 为导出目录，不入库）。
+- 技能内的版本状态、导入路径**以本仓库源码为准**；发现冲突先信源码，并回修技能。
+- 三个技能均带自包含模板（合成数据可跑）：`references/backtest_templates.py`、`factor_search.py`、`template_report.py`，运行加前缀 `OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1`。
+
 ## 快速导入
 
 ```python
