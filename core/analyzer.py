@@ -1348,8 +1348,8 @@ class AccountAnalyzer:
             指标分析 — 顶部标题条+副标题（区间/交易日/生成时间）；下分
                        基础信息 / 策略 vs 基准 / 收益指标 / 风险指标 / 交易指标 各一块，
                        每块 = 分组色带 + 蓝色表头 + 隔行底纹数据行；Sheet 右侧为业绩图
-            每日资产 — 日期 + 现金 + 股票市值 + 期货保证金 + 期货浮盈 + 总净值 + 累计收益率
-                       （有基准时附「基准累计收益率」，作为业绩图数据源）
+            每日资产 — 日期 + 策略净值 + 基准净值(有基准时) + 累计收益率 + 基准累计收益率(有基准时)
+                       （有基准时基准净值和基准累计收益率作为业绩图数据源）
             交易记录 — 全部成交明细（日期/标的/名称/方向/价格/数量/金额/手续费/备注）
 
         注：首个 Sheet 的业绩图直接引用「每日资产」的累计收益率列，改数据图即联动。
@@ -1387,41 +1387,54 @@ class AccountAnalyzer:
                 excel_row[d['bench_label']] = row[d['bench_label']]
                 cmp_rows.append(excel_row)
 
-        # ---------- Sheet 2: 每日资产 ----------
+        # ---------- Sheet 2: 每日资产（纯净值输出，与 to_notebook 对齐） ----------
         assets = self._daily_assets
         dates_sorted = sorted(assets.keys())
-        # [重构] 2026-08-04 混合账户分列：从快照反推 现金/股票市值/期货保证金/期货浮盈。
-        #   恒等式：nav = cash + 股票市值 + 期货浮盈（期货保证金在 cash 内，不重复计）
-        if self.account and self.account.snapshots:
-            daily_last_snap = {}
-            for s in self.account.snapshots:
-                # [修复] 2026-09-11 原变量名 d 会覆盖上方 _build_report_data() 返回的报告数据字典 d，
-                #   导致有账户（full 回测路径）时后续 d['has_notes'] 抛 TypeError（date 不可下标）。
-                #   改用 sdt（snapshot date），报告数据 d 全程不受影响。
-                sdt = s.created_at.date()
-                daily_last_snap[sdt] = s
-            asset_rows = []
+        asset_rows = []
+        if has_bench:
+            bench_ref = dict(self._bench_assets)
+            b_dates = sorted(bench_ref.keys())
+            ptr, last_v = 0, None
+            seq = []
             for dt in dates_sorted:
-                nav = assets[dt]
-                snap = daily_last_snap.get(dt)
-                if snap:
-                    cash = snap.balance
-                    fpnl = snap.fpnl or 0.0
-                    margin = snap.used_bail or 0.0
-                    pos_val = nav - cash - fpnl       # 股票市值（期货浮盈单独列）
+                while ptr < len(b_dates) and b_dates[ptr] <= dt:
+                    last_v = bench_ref[b_dates[ptr]]
+                    ptr += 1
+                seq.append(last_v)
+            b0 = next((v for v in seq if v is not None), None)
+            if b0:
+                for dt in dates_sorted:
+                    nav = assets[dt]
+                    bv = seq[dates_sorted.index(dt)]
+                    bench_cum = round(bv / b0 - 1, 6) if bv is not None else None
                     asset_rows.append({
                         '日期': dt.strftime('%Y-%m-%d'),
-                        '现金': round(cash, 2),
-                        '股票市值': round(pos_val, 2),
-                        '期货保证金': round(margin, 2),
-                        '期货浮盈': round(fpnl, 2),
-                        '总净值': round(nav, 2),
+                        '策略净值': round(nav, 2),
+                        '基准净值': round(bv, 2) if bv is not None else None,
+                        '累计收益率': round(nav / assets[dates_sorted[0]] - 1, 6),
+                        '基准累计收益率': bench_cum,
                     })
-                else:
-                    asset_rows.append({'日期': dt.strftime('%Y-%m-%d'), '总净值': round(nav, 2)})
+            else:
+                for dt in dates_sorted:
+                    nav = assets[dt]
+                    asset_rows.append({
+                        '日期': dt.strftime('%Y-%m-%d'),
+                        '策略净值': round(nav, 2),
+                        '基准净值': None,
+                        '累计收益率': round(nav / assets[dates_sorted[0]] - 1, 6),
+                        '基准累计收益率': None,
+                    })
         else:
-            asset_rows = [{'日期': d.strftime('%Y-%m-%d'), '总净值': round(v, 2)}
-                         for d, v in sorted(assets.items())]
+            first_nav = assets[dates_sorted[0]]
+            for dt in dates_sorted:
+                nav = assets[dt]
+                asset_rows.append({
+                    '日期': dt.strftime('%Y-%m-%d'),
+                    '策略净值': round(nav, 2),
+                    '基准净值': None,
+                    '累计收益率': round(nav / first_nav - 1, 6),
+                    '基准累计收益率': None,
+                })
 
         # ---------- Sheet 3: 交易记录 ----------
         trade_rows = []
@@ -1487,8 +1500,8 @@ class AccountAnalyzer:
 
         # 数字格式：金额千分位 / 收益率百分比 / 天数整数
         MONEY, PCT, INT_FMT = '#,##0.00', '0.00%', '#,##0'
-        NUM_FMTS = {'现金': MONEY, '股票市值': MONEY, '期货保证金': MONEY, '期货浮盈': MONEY,
-                    '总净值': MONEY, '累计收益率': PCT, '基准累计收益率': PCT,
+        NUM_FMTS = {'策略净值': MONEY, '基准净值': MONEY,
+                    '累计收益率': PCT, '基准累计收益率': PCT,
                     '价格': MONEY, '数量': INT_FMT, '金额': MONEY, '手续费': MONEY}
 
         def _is_num_str(s):
@@ -1603,9 +1616,9 @@ class AccountAnalyzer:
         ws2 = wb.create_sheet('每日资产')
         bench_cum_col = None
         if asset_rows:
-            first_nav = asset_rows[0]['总净值']
+            first_nav = asset_rows[0]['策略净值']
             for row in asset_rows:
-                row['累计收益率'] = round(row['总净值'] / first_nav - 1, 6)
+                row['累计收益率'] = round(row['策略净值'] / first_nav - 1, 6)
         if asset_rows and has_bench:
             # 基准净值按策略日期前向填充对齐（基准起始日晚于策略时，之前留空由图表断线）
             bench_ref = dict(self._bench_assets)
@@ -1635,6 +1648,7 @@ class AccountAnalyzer:
 
             keys = list(asset_rows[0].keys())
             ret_col = keys.index('累计收益率') + 1
+            nav_col = keys.index('策略净值') + 1
             chart = LineChart()
             chart.title = f'{report_name} — 累计收益曲线'
             chart.style = 2
