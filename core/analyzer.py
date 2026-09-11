@@ -177,7 +177,7 @@ class AccountAnalyzer:
     │
     ├── [导出]
     │   ├── to_notebook()               #  HTML 交互式报告，header/footer 回调可选插入自定义内容
-    │   └── to_excel()                  #  Excel (Sheet: 回测指标/每日资产/交易记录)
+    │   └── to_excel()                  #  Excel (Sheet: 指标分析/每日资产/交易记录) + 业绩图
     │
     └── [底层]
         ├── _aggregate_daily_assets()   #  快照列表 → Dict[date, nav] (同日期取最后)
@@ -1345,9 +1345,14 @@ class AccountAnalyzer:
         """导出 Excel 文件，与 notebook 报告结构对应
 
         Sheet 结构:
-            回测指标 — 按 group（基础/收益/风险/交易）分组展示
-            每日资产 — 日期 + 现金 + 股票市值 + 期货保证金 + 期货浮盈 + 总净值（混合账户分列）
-            交易记录 — 全部成交明细（日期/标的/方向/价格/数量/金额/手续费/备注）
+            指标分析 — 顶部标题条+副标题（区间/交易日/生成时间）；下分
+                       基础信息 / 策略 vs 基准 / 收益指标 / 风险指标 / 交易指标 各一块，
+                       每块 = 分组色带 + 蓝色表头 + 隔行底纹数据行；Sheet 右侧为业绩图
+            每日资产 — 日期 + 现金 + 股票市值 + 期货保证金 + 期货浮盈 + 总净值 + 累计收益率
+                       （有基准时附「基准累计收益率」，作为业绩图数据源）
+            交易记录 — 全部成交明细（日期/标的/名称/方向/价格/数量/金额/手续费/备注）
+
+        注：首个 Sheet 的业绩图直接引用「每日资产」的累计收益率列，改数据图即联动。
 
         Args:
             report_name: 报告名称，用于生成文件名
@@ -1361,7 +1366,11 @@ class AccountAnalyzer:
         d = self._build_report_data()
 
         # 转换为 Excel 格式（key: notebook 格式 → Excel 格式）
-        base_rows = [{'指标名称': it['name'], '数值': it['value']} for it in d['base_items']]
+        # [优化] 2026-09-11 「基础信息」块只保留资金类字段（基础信息里的区间日期改放顶部副标题）。
+        #   原实现取 base_items（= info_m + 收益 + 风险），导致收益/风险指标在下方分组里又重复输出一遍，
+        #   第一个表因此从 18 行膨胀到 57 行 —— 这是排版观感差的主因。
+        base_rows = [{'指标名称': k, '数值': v} for k, v in d['info_m'].items()
+                     if k not in ('开始日期', '结束日期')]
         groups = {}
         for g_name, items in d['grouped'].items():
             groups[g_name] = [{'指标名称': n, '数值': v, '说明': desc, 'order': o}
@@ -1386,19 +1395,22 @@ class AccountAnalyzer:
         if self.account and self.account.snapshots:
             daily_last_snap = {}
             for s in self.account.snapshots:
-                d = s.created_at.date()
-                daily_last_snap[d] = s
+                # [修复] 2026-09-11 原变量名 d 会覆盖上方 _build_report_data() 返回的报告数据字典 d，
+                #   导致有账户（full 回测路径）时后续 d['has_notes'] 抛 TypeError（date 不可下标）。
+                #   改用 sdt（snapshot date），报告数据 d 全程不受影响。
+                sdt = s.created_at.date()
+                daily_last_snap[sdt] = s
             asset_rows = []
-            for d in dates_sorted:
-                nav = assets[d]
-                snap = daily_last_snap.get(d)
+            for dt in dates_sorted:
+                nav = assets[dt]
+                snap = daily_last_snap.get(dt)
                 if snap:
                     cash = snap.balance
                     fpnl = snap.fpnl or 0.0
                     margin = snap.used_bail or 0.0
                     pos_val = nav - cash - fpnl       # 股票市值（期货浮盈单独列）
                     asset_rows.append({
-                        '日期': d.strftime('%Y-%m-%d'),
+                        '日期': dt.strftime('%Y-%m-%d'),
                         '现金': round(cash, 2),
                         '股票市值': round(pos_val, 2),
                         '期货保证金': round(margin, 2),
@@ -1406,7 +1418,7 @@ class AccountAnalyzer:
                         '总净值': round(nav, 2),
                     })
                 else:
-                    asset_rows.append({'日期': d.strftime('%Y-%m-%d'), '总净值': round(nav, 2)})
+                    asset_rows.append({'日期': dt.strftime('%Y-%m-%d'), '总净值': round(nav, 2)})
         else:
             asset_rows = [{'日期': d.strftime('%Y-%m-%d'), '总净值': round(v, 2)}
                          for d, v in sorted(assets.items())]
@@ -1443,73 +1455,221 @@ class AccountAnalyzer:
                 trade_rows.append(row)
 
         # ---------- 写入 Excel ----------
+        # [优化] 2026-09-11 重排版式（聚焦「业绩表 + 业绩图」观感）：
+        #   ① 顶部标题条 + 副标题（区间 / 交易日 / 生成时间），建立视觉层级
+        #   ② 分组条统一浅蓝底 + 深蓝粗体；表头蓝底白字；数据行隔行底纹 + 细边框
+        #   ③ 数值列右对齐并套用数字格式（金额千分位 / 收益率百分比），文本列左对齐
+        #   ④ 业绩图叠加基准曲线、y 轴百分比、浅灰虚线网格、底部图例、x 轴标签抽稀
         wb = openpyxl.Workbook()
 
-        # 样式定义
-        header_fill = PatternFill(start_color='4472C4', end_color='4472C4', fill_type='solid')
-        header_font_white = Font(bold=True, size=11, color='FFFFFF')
-        thin_border = Border(
-            left=Side(style='thin'), right=Side(style='thin'),
-            top=Side(style='thin'), bottom=Side(style='thin')
-        )
+        # ---- 配色 / 字体 / 对齐 ----
+        C_NAVY, C_BLUE, C_BAND = '1F3864', '2E75B6', 'DCE6F1'   # 标题条 / 表头 / 分组条
+        C_ZEBRA, C_LINE, C_GREY, C_INK = 'F4F8FC', 'C9D3DE', '808080', '262626'
+        C_STRAT, C_BENCH = '2E75B6', 'ED7D31'                   # 业绩图：策略 / 基准
+        FONT_CN = '微软雅黑'
 
-        def write_sheet(ws, title, headers, rows, start_row=1):
-            """写入一个 sheet 分组，带标题和表头，从 start_row 开始"""
-            # 标题行
-            end_col = len(headers)
-            ws.merge_cells(start_row=start_row, start_column=1, end_row=start_row, end_column=end_col)
-            ws.cell(row=start_row, column=1, value=title).font = Font(bold=True, size=13)
-            # 表头
+        def _fill(c):
+            return PatternFill(fill_type='solid', start_color=c, end_color=c)
+
+        def _font(sz=10, bold=False, color=C_INK):
+            return Font(name=FONT_CN, size=sz, bold=bold, color=color)
+
+        _AL_L = Alignment(horizontal='left', vertical='center', indent=1)
+        _AL_C = Alignment(horizontal='center', vertical='center')
+        _AL_R = Alignment(horizontal='right', vertical='center', indent=1)
+        _AL_T = Alignment(horizontal='left', vertical='center', indent=1)
+
+        def _border(style):
+            return Border(left=Side(style=style, color=C_LINE), right=Side(style=style, color=C_LINE),
+                          top=Side(style=style, color=C_LINE), bottom=Side(style=style, color=C_LINE))
+
+        _B_THIN, _B_HAIR = _border('thin'), _border('hair')
+
+        # 数字格式：金额千分位 / 收益率百分比 / 天数整数
+        MONEY, PCT, INT_FMT = '#,##0.00', '0.00%', '#,##0'
+        NUM_FMTS = {'现金': MONEY, '股票市值': MONEY, '期货保证金': MONEY, '期货浮盈': MONEY,
+                    '总净值': MONEY, '累计收益率': PCT, '基准累计收益率': PCT,
+                    '价格': MONEY, '数量': INT_FMT, '金额': MONEY, '手续费': MONEY}
+
+        def _is_num_str(s):
+            """判断「17.5% / -0.0025 / 1,000 / 88」这类已格式化数值串，用于右对齐"""
+            t = str(s).strip().rstrip('%').replace(',', '').lstrip('+-')
+            return bool(t) and t != '.' and all(ch.isdigit() or ch == '.' for ch in t)
+
+        def _disp_len(s):
+            """估算显示宽度：中文/全角按 2 计（Excel 列宽单位近似）"""
+            return sum(2 if ord(ch) > 0x2E7F else 1 for ch in str(s))
+
+        def write_block(ws, title, headers, rows, start_row=1, autofit=True):
+            """写「分组条 → 表头 → 数据」三段式板块，返回下一板块起始行（板块间留一空行）"""
+            n = len(headers)
+            if title:
+                ws.merge_cells(start_row=start_row, start_column=1, end_row=start_row, end_column=n)
+                for ci in range(1, n + 1):                       # 合并区需逐格填色，否则色带只覆盖首格
+                    ws.cell(row=start_row, column=ci).fill = _fill(C_BAND)
+                tc = ws.cell(row=start_row, column=1, value=title)
+                tc.font = _font(10.5, True, C_NAVY)
+                tc.alignment = _AL_L
+                ws.row_dimensions[start_row].height = 21
+                start_row += 1
             for ci, h in enumerate(headers, 1):
-                cell = ws.cell(row=start_row + 1, column=ci, value=h)
-                cell.font = header_font_white
-                cell.fill = header_fill
-                cell.alignment = Alignment(horizontal='center')
-                cell.border = thin_border
-            # 数据行
-            for ri, row in enumerate(rows, start_row + 2):
+                cell = ws.cell(row=start_row, column=ci, value=h)
+                cell.font = _font(10, True, 'FFFFFF')
+                cell.fill = _fill(C_BLUE)
+                cell.alignment = _AL_C
+                cell.border = _B_THIN
+            ws.row_dimensions[start_row].height = 19
+            first_data = start_row + 1
+            for i, row in enumerate(rows):
+                rr = first_data + i
                 for ci, h in enumerate(headers, 1):
                     val = row.get(h, '')
-                    cell = ws.cell(row=ri, column=ci, value=val)
-                    cell.border = thin_border
-                    if isinstance(val, (int, float)):
-                        cell.alignment = Alignment(horizontal='right')
-            # 列宽自适应
-            for ci, h in enumerate(headers, 1):
-                max_len = max(len(str(h)), max((len(str(r.get(h, ''))) for r in rows), default=0)) + 2
-                ws.column_dimensions[openpyxl.utils.get_column_letter(ci)].width = min(max_len, 30)
-            return start_row + 2 + len(rows) + 1  # 返回下一组的起始行（留空行）
+                    cell = ws.cell(row=rr, column=ci, value=val)
+                    cell.font = _font(10)
+                    cell.border = _B_HAIR
+                    if isinstance(val, (int, float)) and not isinstance(val, bool):
+                        cell.alignment = _AL_R
+                        if h in NUM_FMTS:
+                            cell.number_format = NUM_FMTS[h]
+                    elif ci == 1:
+                        cell.alignment = _AL_L
+                    elif _is_num_str(val):
+                        cell.alignment = _AL_R                     # 指标值已是格式化字符串，右对齐与数字列统一
+                    else:
+                        cell.alignment = _AL_T
+                    if i % 2 == 1:                                 # 隔行底纹
+                        cell.fill = _fill(C_ZEBRA)
+            # [优化] 2026-09-11 列宽自适应（中文按 2 宽估算）；Sheet1 由调用方固定列宽，传 autofit=False
+            if autofit:
+                for ci, h in enumerate(headers, 1):
+                    body = max((_disp_len(r.get(h, '')) for r in rows), default=0)
+                    w = min(max(_disp_len(h) + 4, body + 3, 11), 22)
+                    ws.column_dimensions[openpyxl.utils.get_column_letter(ci)].width = w
+            return first_data + len(rows) + 1
 
-        # Sheet 1: 指标分析（基础信息 / 基准对比 / 收益 / 风险 / 交易）
+        # Sheet 1: 指标分析（业绩表）
         ws1 = wb.active
         ws1.title = '指标分析'
-        m_headers = ['指标名称', '数值', '说明']
-        row = 1
-        # 基础信息
-        row = write_sheet(ws1, '基础信息', m_headers, base_rows, start_row=row)
+
+        # 顶部标题条
+        ws1.merge_cells(start_row=1, start_column=1, end_row=1, end_column=3)
+        for ci in range(1, 4):
+            ws1.cell(row=1, column=ci).fill = _fill(C_NAVY)
+        tc = ws1.cell(row=1, column=1, value=report_name)
+        tc.font = _font(14, True, 'FFFFFF')
+        tc.alignment = _AL_L
+        ws1.row_dimensions[1].height = 30
+
+        # 副标题：数据区间 / 交易日数 / 生成时间
+        bits = []
+        if d['info_m'].get('开始日期'):
+            bits.append(f"数据区间 {d['info_m']['开始日期']} ~ {d['info_m']['结束日期']}")
+        if asset_rows:
+            bits.append(f"{len(asset_rows)} 个交易日")
+        bits.append(f"生成于 {datetime.now().strftime('%Y-%m-%d %H:%M')}")
+        ws1.merge_cells(start_row=2, start_column=1, end_row=2, end_column=3)
+        sc = ws1.cell(row=2, column=1, value='　·　'.join(bits))
+        sc.font = _font(9, False, C_GREY)
+        sc.alignment = _AL_L
+        ws1.row_dimensions[2].height = 18
+        ws1.row_dimensions[3].height = 8
+
+        m_headers = ['指标名称', '数值']
+        row = 4
+        # 基础信息（仅资金类字段；区间日期已由副标题承载，避免重复）
+        if base_rows:
+            row = write_block(ws1, '基础信息', m_headers, base_rows, row, autofit=False)
         # 基准对比
         if has_bench:
-            c_headers = ['指标名称', '策略', bench_label]
-            row = write_sheet(ws1, f'策略 vs {bench_label}', c_headers, cmp_rows, start_row=row)
-        # 收益 / 风险 / 交易
-        for group_title, rows in [('收益指标', groups.get('收益', [])),
-                                  ('风险指标', groups.get('风险', [])),
-                                  ('交易指标', groups.get('交易', []))]:
-            if not rows:
+            row = write_block(ws1, f'策略 vs {bench_label}',
+                              ['指标名称', '策略', bench_label], cmp_rows, row, autofit=False)
+        # 收益 / 风险 / 交易（指标只出现一次）
+        for group_title, grows in [('收益指标', groups.get('收益', [])),
+                                   ('风险指标', groups.get('风险', [])),
+                                   ('交易指标', groups.get('交易', []))]:
+            if not grows:
                 continue
             if group_title == '交易指标' and not has_records:
                 continue
-            row = write_sheet(ws1, group_title, m_headers, rows, start_row=row)
+            headers = m_headers + (['说明'] if any(r.get('说明') for r in grows) else [])
+            row = write_block(ws1, group_title, headers, grows, row, autofit=False)
 
-        # Sheet 2: 每日资产
+        # 列宽固定（A 指标名称 / B 数值·策略 / C 说明·基准 / D 与图表间留白）
+        for letter, w in (('A', 24), ('B', 16), ('C', 34), ('D', 2)):
+            ws1.column_dimensions[letter].width = w
+
+        # Sheet 2: 每日资产（纯数据，兼作业绩图数据源）
+        # [优化] 2026-09-11 有基准时追加「基准累计收益率」列，供业绩图叠加基准曲线
         ws2 = wb.create_sheet('每日资产')
+        bench_cum_col = None
+        if asset_rows:
+            first_nav = asset_rows[0]['总净值']
+            for row in asset_rows:
+                row['累计收益率'] = round(row['总净值'] / first_nav - 1, 6)
+        if asset_rows and has_bench:
+            # 基准净值按策略日期前向填充对齐（基准起始日晚于策略时，之前留空由图表断线）
+            bench_ref = dict(self._bench_assets)
+            b_dates = sorted(bench_ref.keys())
+            ptr, last_v, seq = 0, None, []
+            for dt in dates_sorted:
+                while ptr < len(b_dates) and b_dates[ptr] <= dt:
+                    last_v = bench_ref[b_dates[ptr]]
+                    ptr += 1
+                seq.append(last_v)
+            b0 = next((v for v in seq if v is not None), None)
+            if b0:
+                for row, v in zip(asset_rows, seq):
+                    row['基准累计收益率'] = round(v / b0 - 1, 6) if v is not None else None
+                bench_cum_col = list(asset_rows[0].keys()).index('基准累计收益率') + 1
         a_headers = list(asset_rows[0].keys()) if asset_rows else []
-        write_sheet(ws2, f'{report_name} — 每日资产', a_headers, asset_rows)
+        write_block(ws2, f'{report_name} — 每日资产', a_headers, asset_rows)
+        ws2.freeze_panes = 'A3'                 # 冻结标题+表头，长表下滑仍可读
+        last_row = 2 + len(asset_rows)          # 数据最后一行（表头row2, 数据row3..）
+
+        # Sheet 1 右侧放业绩图（累计收益曲线，引用 Sheet2 数据）
+        if asset_rows:
+            from openpyxl.chart import LineChart, Reference
+            from openpyxl.chart.axis import ChartLines
+            from openpyxl.chart.shapes import GraphicalProperties
+            from openpyxl.drawing.line import LineProperties
+
+            keys = list(asset_rows[0].keys())
+            ret_col = keys.index('累计收益率') + 1
+            chart = LineChart()
+            chart.title = f'{report_name} — 累计收益曲线'
+            chart.style = 2
+            chart.height, chart.width = 9.5, 17.5
+            # [优化] 2026-09-11 坐标轴：显式 delete=False（否则部分阅读器不画轴）、y 轴百分比、浅灰虚线网格
+            chart.x_axis.delete = False
+            chart.y_axis.delete = False
+            chart.x_axis.tickLblSkip = max(1, len(asset_rows) // 12)   # x 轴日期标签抽稀，避免挤成一团
+            chart.y_axis.title = '累计收益率'
+            chart.y_axis.numFmt = '0.0%'
+            chart.y_axis.majorGridlines = ChartLines()
+            chart.y_axis.majorGridlines.spPr = GraphicalProperties(
+                ln=LineProperties(solidFill='D9D9D9', prstDash='dash'))
+            chart.legend.position = 'b'                                # 图例置底，不占绘图区
+            chart.legend.overlay = False
+
+            chart.add_data(Reference(ws2, min_col=ret_col, min_row=2, max_row=last_row),
+                           titles_from_data=True)
+            chart.series[0].graphicalProperties = GraphicalProperties(
+                ln=LineProperties(solidFill=C_STRAT, w=22000))         # 策略：实线
+            chart.series[0].smooth = True
+            if bench_cum_col:
+                chart.add_data(Reference(ws2, min_col=bench_cum_col, min_row=2, max_row=last_row),
+                               titles_from_data=True)
+                chart.series[1].graphicalProperties = GraphicalProperties(
+                    ln=LineProperties(solidFill=C_BENCH, w=18000, prstDash='dash'))  # 基准：虚线
+                chart.series[1].smooth = True
+            chart.set_categories(Reference(ws2, min_col=1, min_row=3, max_row=last_row))
+            ws1.add_chart(chart, "E2")
 
         # Sheet 3: 交易记录
-        ws3 = wb.create_sheet('交易记录')
-        t_headers = list(trade_rows[0].keys()) if trade_rows else []
-        write_sheet(ws3, f'{report_name} — 交易记录', t_headers, trade_rows)
+        if trade_rows:
+            ws3 = wb.create_sheet('交易记录')
+            write_block(ws3, f'{report_name} — 交易记录', list(trade_rows[0].keys()), trade_rows)
+            ws3.freeze_panes = 'A3'
 
         # 保存
         from pathlib import Path
