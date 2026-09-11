@@ -1056,6 +1056,8 @@ class AccountAnalyzer:
                 'has_bench': bool, 'cmp_rows': list, 'bench_label': str,
                 'common_dates': list, 'strat_vals': np.array, 'bench_vals': np.array,
             }
+            注：[调整] 2026-09-11 起 to_notebook/to_excel 均改为「基础信息 + 分组块」渲染，
+            'base_items' 不再被这两个导出方法使用（保留该键仅为兼容既有调用方）。
         """
         dates = sorted(self._daily_assets.keys())
         assets = self._daily_assets
@@ -1218,12 +1220,22 @@ class AccountAnalyzer:
         d = self._build_report_data()
 
         with nb.section("指标分析"):
+            # [调整] 2026-09-11 基础信息改为「始终输出」：原逻辑有基准时只渲染 cmp_rows（不含 info_m），
+            #   无基准时才经 base_items 带出 info_m，导致同一策略「加不加基准」报告字段数不一致
+            #   （有基准时缺 初始资金/最终资产）。现统一：基础信息 → (对比表 | 收益/风险明细) → 交易指标。
+            info_rows = [{'指标': k, '数值': v} for k, v in d['info_m'].items()]
+            if info_rows:
+                nb.table(info_rows, title="基础信息", columns=['指标', '数值'])
             if d['has_bench']:
+                # 有基准：收益/风险指标已含在对比表中（多一列基准值），不再单列，避免同指标出现两次
                 nb.table(d['cmp_rows'], title=f"策略 vs {d['bench_label']} 指标对比",
                          columns=['指标', '策略', d['bench_label']])
             else:
-                base_rows = [{'指标': it['name'], '数值': it['value']} for it in d['base_items']]
-                nb.table(base_rows, title="基础指标", columns=['指标', '数值'])
+                # 无基准：收益/风险分块明细，块名与 to_excel 保持一致
+                for g_name in ('收益', '风险'):
+                    g_rows = [{'指标': n, '数值': v} for _, n, v, _ in d['grouped'].get(g_name, [])]
+                    if g_rows:
+                        nb.table(g_rows, title=f"{g_name}指标", columns=['指标', '数值'])
 
             if d['has_records'] and '交易' in d['grouped']:
                 trade_m = [{'指标': n, '数值': v} for _, n, v, _ in d['grouped']['交易']]
@@ -1345,9 +1357,11 @@ class AccountAnalyzer:
         """导出 Excel 文件，与 notebook 报告结构对应
 
         Sheet 结构:
-            指标分析 — 顶部标题条+副标题（区间/交易日/生成时间）；下分
-                       基础信息 / 策略 vs 基准 / 收益指标 / 风险指标 / 交易指标 各一块，
-                       每块 = 分组色带 + 蓝色表头 + 隔行底纹数据行；Sheet 右侧为业绩图
+            指标分析 — 顶部标题条+副标题（区间/交易日/生成时间）；块顺序与 to_notebook 完全一致：
+                       基础信息 → （有基准：策略 vs 基准 | 无基准：收益指标、风险指标）→ 交易指标；
+                       每块 = 分组色带 + 蓝色表头 + 隔行底纹数据行；Sheet 右侧为业绩图。
+                       注：有基准时收益/风险指标只出现在「策略 vs 基准」块中（含基准列），
+                       不再另起明细块，避免同一指标输出两次。
             每日资产 — 日期 + 策略净值 + 基准净值(有基准时) + 累计收益率 + 基准累计收益率(有基准时)
                        （有基准时基准净值和基准累计收益率作为业绩图数据源）
             交易记录 — 全部成交明细（日期/标的/名称/方向/价格/数量/金额/手续费/备注）
@@ -1597,10 +1611,15 @@ class AccountAnalyzer:
         if has_bench:
             row = write_block(ws1, f'策略 vs {bench_label}',
                               ['指标名称', '策略', bench_label], cmp_rows, row, col_widths=W1)
-        # 收益 / 风险 / 交易（指标只出现一次）
-        for group_title, grows in [('收益指标', groups.get('收益', [])),
-                                   ('风险指标', groups.get('风险', [])),
-                                   ('交易指标', groups.get('交易', []))]:
+        # 收益 / 风险 / 交易：块顺序与 to_notebook 完全一致
+        # [调整] 2026-09-11 有基准时「收益/风险」已在对比块中出现（且多一列基准值），不再单列，
+        #   消除「对比块 vs 明细块」同一指标输出两次的问题（与 notebook 行为对齐）。
+        blocks = [('交易指标', groups.get('交易', []))]
+        if not has_bench:
+            blocks = [('收益指标', groups.get('收益', [])),
+                      ('风险指标', groups.get('风险', [])),
+                      ('交易指标', groups.get('交易', []))]
+        for group_title, grows in blocks:
             if not grows:
                 continue
             if group_title == '交易指标' and not has_records:
