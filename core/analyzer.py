@@ -1357,8 +1357,9 @@ class AccountAnalyzer:
         """导出 Excel 文件，与 notebook 报告结构对应
 
         Sheet 结构:
-            指标分析 — 顶部标题条+副标题（区间/交易日/生成时间）；块顺序与 to_notebook 完全一致：
-                       基础信息 → （有基准：策略 vs 基准 | 无基准：收益指标、风险指标）→ 交易指标；
+            指标分析 — 顶部标题条+副标题（交易日数/生成时间）；块顺序与 to_notebook 完全一致：
+                       基础信息（开始日期/结束日期/初始资金/最终资产）→
+                       （有基准：策略 vs 基准 | 无基准：收益指标、风险指标）→ 交易指标；
                        每块 = 分组色带 + 蓝色表头 + 隔行底纹数据行；Sheet 右侧为业绩图。
                        注：有基准时收益/风险指标只出现在「策略 vs 基准」块中（含基准列），
                        不再另起明细块，避免同一指标输出两次。
@@ -1382,11 +1383,10 @@ class AccountAnalyzer:
         d = self._build_report_data()
 
         # 转换为 Excel 格式（key: notebook 格式 → Excel 格式）
-        # [优化] 2026-09-11 「基础信息」块只保留资金类字段（基础信息里的区间日期改放顶部副标题）。
-        #   原实现取 base_items（= info_m + 收益 + 风险），导致收益/风险指标在下方分组里又重复输出一遍，
-        #   第一个表因此从 18 行膨胀到 57 行 —— 这是排版观感差的主因。
-        base_rows = [{'指标名称': k, '数值': v} for k, v in d['info_m'].items()
-                     if k not in ('开始日期', '结束日期')]
+        # [调整] 2026-09-11 「基础信息」与 notebook 看齐：完整输出 info_m（开始日期/结束日期/初始资金/最终资产）。
+        #   原先排除日期、改由顶部副标题承载区间；现日期回归本块，副标题只留「交易日数 / 生成时间」，
+        #   避免同一区间在两处重复。（此前为避免收益/风险指标重复输出而做的裁剪，仍保留——那些指标由分组块承载）
+        base_rows = [{'指标名称': k, '数值': v} for k, v in d['info_m'].items()]
         groups = {}
         for g_name, items in d['grouped'].items():
             groups[g_name] = [{'指标名称': n, '数值': v, '说明': desc, 'order': o}
@@ -1589,10 +1589,8 @@ class AccountAnalyzer:
         tc.alignment = _AL_L
         ws1.row_dimensions[1].height = 30
 
-        # 副标题：数据区间 / 交易日数 / 生成时间
+        # 副标题：交易日数 / 生成时间（数据区间已回归「基础信息」块，此处不再重复）
         bits = []
-        if d['info_m'].get('开始日期'):
-            bits.append(f"数据区间 {d['info_m']['开始日期']} ~ {d['info_m']['结束日期']}")
         if asset_rows:
             bits.append(f"{len(asset_rows)} 个交易日")
         bits.append(f"生成于 {datetime.now().strftime('%Y-%m-%d %H:%M')}")
