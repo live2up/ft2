@@ -53,6 +53,12 @@
  *         至此 Generic / Grid / Perf 三处 log 语义统一：轴尺度变换，源数据口径不变
  *   修复: CellRenderer 折叠状态改组件本地状态（原 mutate prop cell.options.collapsed）
  *   清理: 删除 'collapsible' 死分支（后端 CellType 无此类型）
+ *   调整: % 精度统一为 2 位小数（区间收益序列 4→2 位、stacked 占比标签 1→2 位、归一化数据 2 位）
+ *         与 pie 的 {d}（ECharts 默认 2 位）对齐
+ *   新增: % 转换的「基准诊断」提示（resolveBaseWarn / baseWarnText / showPctWarnToast）
+ *         —— 用户拍板：不改行为、不阻断、不判断数据类型；仅当数学前提不成立
+ *            （基准为 0 / null / 越界 / 负）时弹 Toast 提醒（复用现成 Toast，5s 自动关闭），
+ *            是否采信、是否用滚动轴换区间由用户决定
  *
  * v2.0 — 2026-05-17
  *   新增: 滚动轴(line/area/bar/kline)、全屏(五个组件)
@@ -156,14 +162,78 @@ function toNumeric1D(data) {
 }
 
 // 区间收益：相对 baseIdx 的累计收益(%)；baseIdx 之前为 null
+// [调整] 2026-09-11 精度统一为 2 位小数（与 pie 的 {d}、stacked 占比标签一致）
 function intervalReturns(data, baseIdx) {
-    const nums = toNumeric1D(data);
+    return intervalReturnsWithMeta(data, baseIdx).data;
+}
+
+// =============================================================================
+// [新增] 2026-09-11 % 转换的「基准诊断」（用户拍板的设计）
+//   原则：前端不判断数据类型、不改变计算结果、不阻断操作；只在数学前提不成立时
+//        把"潜在错误"提示给用户，由用户决定是否采信 / 是否用滚动轴换区间。
+//   行为契约：数值结果与重构前完全一致（基准为 0/null → 全 0 直线；越界 → 不绘制；
+//            基准为负 → 照算但方向相反），本模块只负责"报告"，不负责"修正"。
+// =============================================================================
+
+// 基准 / 数据形态诊断：返回 null（正常）或 { code, base?, bad? }
+//   code: index-oob（无基准点）/ base-null / base-zero / base-negative / non-positive
+//   说明：判据全部是「% 的数学前提」（基准>0 且序列恒正），不是猜测数据类型——
+//        资产/净值必然恒正，故"含 ≤0 值"可逻辑推出"非资产序列、无需 % 转换"。
+function resolveBaseWarn(nums, baseIdx) {
+    if (!Array.isArray(nums) || nums.length === 0) return null;
+    if (baseIdx >= nums.length) return { code: 'index-oob' };
     const base = nums[baseIdx];
-    return nums.map((v, i) => {
+    if (base === null || base === undefined) return { code: 'base-null' };
+    if (base === 0) return { code: 'base-zero' };
+    if (base < 0) return { code: 'base-negative', base };
+    // [新增] 基准正常，但序列本身不满足前提（含 0 或负值 → 不是资产/净值序列）
+    const bad = nums.find(v => v !== null && v !== undefined && v <= 0);
+    if (bad !== undefined) return { code: 'non-positive', bad };
+    return null;
+}
+
+// 诊断 → 提示文案：①报出错误 ②明确回答"这份原数据是否需要转换 %"
+//   seriesName 仅在多系列时由调用方传入（单系列省略前缀）
+function baseWarnText(warn, seriesName) {
+    const who = seriesName ? seriesName + '：' : '';
+    switch (warn && warn.code) {
+        case 'index-oob':
+            return `% 转换错误：${who}该系列无基准点（长度不足）→ 无法计算；请补全数据后重试`;
+        case 'base-null':
+            // 与其余情形区分：null 属"数据缺失"而非"数据形态不符"，补齐后仍可正常转换
+            // → 只提示检查数据源，是否需转换由用户判断（不下"无需转换"的结论）
+            return `% 转换错误：${who}基准点缺失（null）→ 请检查数据源，再判断是否需转换 %`;
+        case 'base-zero':
+            return `% 转换错误：${who}基准点为 0 → 原数据非资产/净值序列，无需转换 %（若 0 为缺失值请修数据源）`;
+        case 'base-negative':
+            return `% 转换错误：${who}基准点为负（${warn.base}）→ 原数据非资产/净值序列，无需转换 %（可能已是收益率/盈亏）`;
+        case 'non-positive':
+            return `% 转换错误：${who}数据含非正值（${warn.bad}）→ 非资产/净值序列，无需转换 %（资产/净值应恒正）`;
+        default:
+            return '';
+    }
+}
+
+// 提示通道：复用现成 Toast（页面顶部居中、自动关闭）；同时写控制台便于排查
+function showPctWarnToast(message, duration = 3000) {
+    if (!message) return;
+    console.warn('[notebook] ' + message);
+    if (typeof window !== 'undefined' && typeof window.showToast === 'function') {
+        window.showToast(message, 'error', duration);
+    }
+}
+
+// 区间收益（含基准诊断）：返回 { data, warn }；intervalReturns 是其兼容封装
+function intervalReturnsWithMeta(data, baseIdx) {
+    const nums = toNumeric1D(data);
+    const warn = resolveBaseWarn(nums, baseIdx);
+    const base = nums[baseIdx];
+    const out = nums.map((v, i) => {
         if (i < baseIdx || v === null) return null;
         if (!base) return 0;
-        return parseFloat(((v - base) / base * 100).toFixed(4));
+        return parseFloat(((v - base) / base * 100).toFixed(2));
     });
+    return { data: out, warn };
 }
 
 // 对数尺度：log10 变换（非正数 → null 断线）
@@ -714,6 +784,7 @@ const GenericChart = {
         const showBarLabel = ref(true);         // Bar/柱状图：显示数值标签
         const showScatterLabel = ref(false);    // Scatter/散点图：显示名称标签
         const logScale = ref(false);            // Y轴对数尺度
+        let lastPctWarnKey = null;              // [新增] 2026-09-11 % 基准诊断提示去重（% 关闭时重置）
         const { isFullscreen, toggleFullscreen } = useFullscreen();
 
         const { chartRef, updateChart, getInstance } = useChart(props, {
@@ -752,12 +823,23 @@ const GenericChart = {
                         };
 
                         // [核心修复] 使用 Array.from() 创建新数组，避免 Proxy 对象引用问题
-                        displaySeries = Array.from(rawSeries).map(s => ({
-                            name: s.name,
-                            type: s.type,
-                            stack: s.stack,
-                            data: intervalReturns(s.data, baseIdx)
-                        }));
+                        // [新增] 2026-09-11 同步收集基准诊断（不改变数值行为）
+                        const pctWarns = [];
+                        displaySeries = Array.from(rawSeries).map(s => {
+                            const r = intervalReturnsWithMeta(s.data, baseIdx);
+                            if (r.warn) pctWarns.push({ warn: r.warn, name: s.name });
+                            return { name: s.name, type: s.type, stack: s.stack, data: r.data };
+                        });
+                        // [新增] 2026-09-11 潜在错误提示：同一异常在本次 % 开启期间只弹一次
+                        if (pctWarns.length) {
+                            const warnKey = pctWarns[0].warn.code;
+                            if (warnKey !== lastPctWarnKey) {
+                                lastPctWarnKey = warnKey;
+                                const extra = pctWarns.length > 1 ? `（另有 ${pctWarns.length - 1} 条同类）` : '';
+                                // 单系列不带前缀，多系列才标明是哪条（控制文案长度，3 秒内可读）
+                                showPctWarnToast(baseWarnText(pctWarns[0].warn, rawSeries.length > 1 ? pctWarns[0].name : null) + extra);
+                            }
+                        }
 
                         // Y轴百分比标注，区间收益模式固定从0%起步
                         option.yAxis = {
@@ -891,6 +973,9 @@ const GenericChart = {
         // 原 handleDataZoom/watch(intervalCompare)/onUnmounted 清理三块被统一收纳
         // [重构] 2026-09-11 A方案：改用 useChart 暴露的实例取值器，去掉 getInstanceByDom 依赖
         const { intervalCompare, intervalStart, intervalEnd } = useIntervalCompare(getInstance, updateChart);
+
+        // [新增] 2026-09-11 % 关闭时重置基准诊断去重，便于下次开启再次提醒
+        watch(intervalCompare, (val) => { if (!val) lastPctWarnKey = null; });
 
         // [重构] 2026-06-16 声明式 toolbar 按钮配置
         // [重构] 2026-09-11 A方案：改用按钮工厂（fsButton/toggleButton/pctLogButtons/zoomButton）
@@ -1066,7 +1151,7 @@ const StackedChart = {
                 const buildLabelFormatter = (rawData, totals, showRaw, showPercent) => (seriesIndex) => (params) => {
                     const rawValue = rawData[seriesIndex][params.dataIndex];
                     const total = totals[params.dataIndex];
-                    const percent = total > 0 ? (rawValue / total * 100).toFixed(1) : 0;
+                    const percent = total > 0 ? (rawValue / total * 100).toFixed(2) : 0;
                     if (showRaw && showPercent) return `${rawValue}\n(${percent}%)`;
                     else if (showRaw) return String(rawValue);
                     else if (showPercent) return `${percent}%`;
@@ -1080,7 +1165,7 @@ const StackedChart = {
                     let result = `<strong>${xValue}</strong><br/><div style="color:#666;margin-bottom:4px;">总计: ${total}</div>`;
                     params.forEach(p => {
                         const rawValue = rawData[p.seriesIndex][p.dataIndex];
-                        const percent = total > 0 ? (rawValue / total * 100).toFixed(1) : 0;
+                        const percent = total > 0 ? (rawValue / total * 100).toFixed(2) : 0;
                         let label = `${p.seriesName}: `;
                         if (showRaw && showPercent) label += `${rawValue} (${percent}%)`;
                         else if (showRaw) label += rawValue;
@@ -1099,7 +1184,8 @@ const StackedChart = {
                 
                 if (normalize) {
                     // 【归一化模式】数据转为百分比，Y轴固定0-100
-                    displaySeries = series.map((s, i) => ({ ...s, data: rawData[i].map((v, j) => totals[j] > 0 ? (v / totals[j] * 100) : 0), type: chartType === 'area' ? 'line' : chartType }));
+                    // [调整] 2026-09-11 精度统一为 2 位小数（原为原始浮点，轴标签/tooltip 显示过长）
+                    displaySeries = series.map((s, i) => ({ ...s, data: rawData[i].map((v, j) => totals[j] > 0 ? parseFloat((v / totals[j] * 100).toFixed(2)) : 0), type: chartType === 'area' ? 'line' : chartType }));
                     yAxisConfig = { type: 'value', min: 0, max: 100, axisLabel: { formatter: '{value}%' } };
                 } else {
                     // 【原始数据模式】关键：柱状图必须从0开始
@@ -1491,6 +1577,7 @@ const GridChart = {
     props: { cell: { type: Object, required: true } },
     setup(props) {
         const showDataZoom = ref(false);
+        let lastPctWarnKey = null;              // [新增] 2026-09-11 % 基准诊断提示去重（% 关闭时重置）
         // [重构] 2026-08-12 intervalCompare/intervalStart/intervalEnd 移入 useIntervalCompare
         // 判断第一个子图类型，仅 line/area 支持区间收益
         const firstGridType = computed(() => {
@@ -1568,11 +1655,25 @@ const GridChart = {
                         option.yAxis[0] = { ...option.yAxis[0], axisLabel: { formatter: '{value}%' } };
                     }
 
+                    // [新增] 2026-09-11 同步收集基准诊断（不改变数值行为）
+                    const pctWarns = [];
                     option.series = (option.series || []).map(s => {
                         const idx = s.xAxisIndex ?? s.gridIndex ?? 0;
                         if (idx !== 0) return s;
-                        return { ...s, data: intervalReturns(s.data, baseIdx) };
+                        const r = intervalReturnsWithMeta(s.data, baseIdx);
+                        if (r.warn) pctWarns.push({ warn: r.warn, name: s.name });
+                        return { ...s, data: r.data };
                     });
+                    // [新增] 2026-09-11 潜在错误提示：同一异常在本次 % 开启期间只弹一次
+                    if (pctWarns.length) {
+                        const warnKey = pctWarns[0].warn.code;
+                        if (warnKey !== lastPctWarnKey) {
+                            lastPctWarnKey = warnKey;
+                            const extra = pctWarns.length > 1 ? `（另有 ${pctWarns.length - 1} 条同类）` : '';
+                            // 多子图多系列时才标明是哪条（控制文案长度，3 秒内可读）
+                            showPctWarnToast(baseWarnText(pctWarns[0].warn, (option.series || []).length > 1 ? pctWarns[0].name : null) + extra);
+                        }
+                    }
                 }
             }
 
@@ -1631,6 +1732,9 @@ const GridChart = {
         // [重构] 2026-09-11 A方案：改用 useChart 暴露的实例取值器（去掉 getInstanceByDom），重绘统一走 updateChart
         const { intervalCompare, intervalStart, intervalEnd } = useIntervalCompare(getInstance);
         watch([showDataZoom, intervalCompare, logScale], updateChart);
+
+        // [新增] 2026-09-11 % 关闭时重置基准诊断去重，便于下次开启再次提醒
+        watch(intervalCompare, (val) => { if (!val) lastPctWarnKey = null; });
 
         // [重构] 2026-09-11 A方案：按钮改用工厂（fs/互斥 %log/滚动轴）
         const toolbarButtons = computed(() => {
@@ -2105,5 +2209,7 @@ if (typeof module !== 'undefined' && module.exports) {
         logAxisFormatter, makeLogTooltipFormatter, readSliderZoom,
         calcCumulativeReturns, calcDrawdown, calcExcessReturns,
         // [新增] 2026-09-11 PerfChart Y 轴 log 尺度：收益率% ↔ log 坐标 互转
-        pctToLogCoord, logCoordToPct, logCoordPctLabel };
+        pctToLogCoord, logCoordToPct, logCoordPctLabel,
+        // [新增] 2026-09-11 % 基准诊断（仅提示，不改变计算结果）
+        resolveBaseWarn, baseWarnText, intervalReturnsWithMeta };
 }
