@@ -1487,10 +1487,10 @@ class AccountAnalyzer:
         def _font(sz=10, bold=False, color=C_INK):
             return Font(name=FONT_CN, size=sz, bold=bold, color=color)
 
-        _AL_L = Alignment(horizontal='left', vertical='center', indent=1)
-        _AL_C = Alignment(horizontal='center', vertical='center')
-        _AL_R = Alignment(horizontal='right', vertical='center', indent=1)
-        _AL_T = Alignment(horizontal='left', vertical='center', indent=1)
+        _AL_L = Alignment(horizontal='left', vertical='center', indent=1, wrap_text=True)
+        _AL_C = Alignment(horizontal='center', vertical='center', wrap_text=True)
+        _AL_R = Alignment(horizontal='right', vertical='center', indent=1, wrap_text=True)
+        _AL_T = Alignment(horizontal='left', vertical='center', indent=1, wrap_text=True)
 
         def _border(style):
             return Border(left=Side(style=style, color=C_LINE), right=Side(style=style, color=C_LINE),
