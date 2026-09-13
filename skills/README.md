@@ -1,0 +1,95 @@
+# ft2 技能库（维护源）
+
+ft2 相关的 4 个 AI 技能，**在本仓库内维护**，供跨工具使用（WorkBuddy / CodeBuddy / Trae）。
+
+> 目录内容与源码同步，是 ft2 的**维护源**；各工具的生效副本位置见下方「跨工具现状」。
+
+## 双份结构（重要）
+
+技能存在两份，职责不同：
+
+| 位置 | 角色 | 是否入库 | 能否生效 |
+|---|---|---|---|
+| **`ft2/skills/`**（本目录） | **维护源**，唯一真相 | ✅ 随 ft2 仓库提交 | ❌ 不在加载路径 |
+| `~/.workbuddy/skills/ft2*` | **生效副本** | ❌ 在用户目录 | ✅ WorkBuddy 从这里加载 |
+
+**改技能 → 改本目录 → 同步到 `~/.workbuddy/skills/`**。
+
+WorkBuddy 只从 `~/.workbuddy/skills/`（用户级）或 `{工作区}/.workbuddy/skills/`（项目级）加载技能，
+本目录不在加载路径上。删掉用户级副本会导致技能失效。
+
+**跨工具现状（2026-09-11 核查）**：
+
+| 工具 | 加载目录 | 本机状态 |
+|---|---|---|
+| WorkBuddy | `~/.workbuddy/skills/` | ✅ 4 个技能已就位且与本目录逐字节一致 |
+| CodeBuddy | `~/.codebuddy/skills/`（用户级；`.codebuddy/skills/` 项目级） | ❌ 只有 git-cn-commit / powershell / 腾讯ima 等，**无 ft2***，故 CodeBuddy 内加载不到 |
+
+同步命令（**镜像式**，两份都适用）：
+
+```powershell
+# 同步到 WorkBuddy 生效副本
+foreach ($d in 'ft2','ft2-backtest','ft2-factor','notebook-report') {
+  robocopy "D:\01-Doc\Quant\ft2\skills\$d" "$env:USERPROFILE\.workbuddy\skills\$d" /MIR /NFL /NDL /NJH /NJS | Out-Null
+}
+# 若要 CodeBuddy 也能加载，再镜像一份
+foreach ($d in 'ft2','ft2-backtest','ft2-factor','notebook-report') {
+  robocopy "D:\01-Doc\Quant\ft2\skills\$d" "$env:USERPROFILE\.codebuddy\skills\$d" /MIR /NFL /NDL /NJH /NJS | Out-Null
+}
+```
+
+> ⚠️ **别用 `cp -r src dst` / `Copy-Item -Recurse src dst`**：目标目录已存在时它们会把整个源目录**套进去**
+> （生成 `skills/ft2/ft2/SKILL.md` 这种嵌套副本，加载器认的是外层旧版，改了等于没改）。
+> `robocopy /MIR` 是镜像语义，会同步差异并删掉多余文件。
+
+## 技能清单
+
+| 目录 | 定位 | 内容 |
+|---|---|---|
+| `ft2/` | **L1 导航层** — 先读这个 | 模块路由表、版本状态矩阵、5 条通用铁律、环境坑 |
+| `ft2-backtest/` | L2 — 回测与账户分析 | 三条回测路径选型、19 指标表、`to_notebook`、Walk-Forward |
+| `ft2-factor/` | L2 — 因子/特征探索 | 契约3 两段式、v6 评估硬件、GP v51 全 DI、MCTS v2 |
+| `notebook-report/` | L2 — HTML 报告生成 | Notebook v2.3 API、三类章节模板、图表索引 |
+
+## 版本状态（以源码为准）
+
+| 模块 | 主线 | 冻结 / 归档 |
+|---|---|---|
+| core | **v3.0** | — |
+| factor | **v6** | v5 冻结；v4、v3 已归档（2026-08-25） |
+| signals | **v5** | v4 冻结；v3 已删（2026-09-10） |
+| notebook | **v2.3** | — |
+| utils/gp | **v51** | v5、v6(AURORA) 冻结 |
+| utils/mcts | **v2** | v1 冻结 |
+
+> ⚠️ 上表可能过期。**冲突时以 `AGENTS.md` 与各模块 `AI.md` 为准**，并回修本技能库。
+
+## 依赖方向（单向，勿反向 import）
+
+```
+utils/ast(原语) → core(引擎·账户) → factor·signals(评估硬件) → notebook(渲染)
+```
+
+## 模板脚本（合成数据，可自包含运行）
+
+```bash
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
+"D:/Programs/mamba/envs/py314/python.exe" ft2-backtest/references/backtest_templates.py
+"D:/Programs/mamba/envs/py314/python.exe" ft2-factor/references/factor_search.py
+"D:/Programs/mamba/envs/py314/python.exe" notebook-report/references/template_report.py
+```
+
+运行会在 `references/output/` 生成 HTML（临时产物，勿入库）。
+`OPENBLAS_NUM_THREADS=1` 前缀是必需的 —— 否则可能内存分配失败并**静默 exit 0**。
+
+## 本仓维护纪律
+
+- 技能内容是 `AGENTS.md` / `AI.md` 的**补充**：AI.md 讲单模块 API，技能讲**工作流路由**（接到任务该走哪条路）。
+- **不写死数字常量**（版本号、原语数量），一律指向权威文件 —— 这类硬编码是过期重灾区。
+- 技能里出现与源码冲突的内容，**先信源码**，并回修本目录。
+- 改完本目录后同步用户级副本，再按你的节奏提交。
+
+---
+
+_2026-09-04 初建（WorkBuddy 会话，4 skill 冒烟通过）_
+_2026-09-11 校对 3 处错误；迁入 ft2 仓库作为维护源_

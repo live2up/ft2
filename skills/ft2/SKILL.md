@@ -1,0 +1,118 @@
+---
+name: ft2
+description: ft2 量化框架导航层——判断该用哪个 ft2 子技能与模块。当用户提到 ft2、做回测/因子/信号/报告/搜索任一环节、或需求模糊需要路由时先加载本技能。含模块索引、版本状态（主线/冻结/归档）、通用铁律与环境坑。
+agent_created: true
+---
+
+# ft2 导航层
+
+**定位**：路由，不是百科。判断任务该派给哪个子技能 / 读哪份官方 AI.md，并承接跨模块通用约定。
+拿到具体任务后**转对应子技能**，不要在这里塞 API 细节。
+
+框架根目录：`D:\01-Doc\Quant\ft2`
+
+---
+
+## 一、路由表（先查这里）
+
+| 任务 | 用哪个 skill | 深入读 |
+|---|---|---|
+| 回测 / 账户分析 / 基准对比 / Walk-Forward | **`ft2-backtest`** | `core/AI.md` |
+| 出 HTML 报告 / 图表 / 表格美化 | **`notebook-report`** | `notebook/AI.md` |
+| 因子挖掘 / 特征探索 / GP / MCTS / 适应度 | **`ft2-factor`** | `factor/AI.md` + `utils/gp/AI.md` |
+| 择时信号 / 表达式 DSL / 市场宽度 | 按 ft2-factor 的类比处理 | `signals/AI.md`（**v5 主线**，v4 已冻结） |
+| 多模块交叉（如 回测→报告） | 按依赖顺序加载多个 | 多篇 |
+
+**依赖方向（单向，别逆着用）**：
+
+```
+utils/ast(原语) → core(引擎·账户) → factor·signals(评估硬件) → notebook(渲染)
+                        ↑                    ↑
+                  utils/gp·v51        utils/search(契约)
+                  utils/mcts·v2
+```
+
+---
+
+## 二、版本状态（重要，别用错版本）
+
+| 模块 | 主线 | 冻结 | 归档 |
+|---|---|---|---|
+| core | **v3.0** | — | — |
+| factor | **v6** | v5 | v4、v3（均归档 2026-08-25） |
+| signals | **v5** | v4（兼容重导出壳，仅供历史检验） | v3（2026-09-10 已删） |
+| notebook | **v2.3** | — | — |
+| utils/gp | **v51** | v5、v6(AURORA) | — |
+| utils/mcts | **v2** | v1 | — |
+
+> **新探索一律走 v6 评估硬件 + v51 GP / v2 MCTS**。v5 及以下仅供复现历史成果。
+
+---
+
+## 三、通用铁律（跨模块，必须遵守）
+
+| # | 铁律 | 说明 |
+|:-:|---|---|
+| 1 | **防前视** | 信号必须 `shift(1)`——今日收盘算的信号明日才能用。向量化路径用 `shift(-1)` 延迟调仓 |
+| 2 | **默认零费率** | 不显式设费率 = 无摩擦。高频结论会严重虚高（实测：15m 信号 SR 2.091 → 加费率后 **−0.936**） |
+| 3 | **WF 是唯一尺子** | 全样本 SR 不可信。实测：某因子全样本 1.047 → WF 后 **0.567 塌方** |
+| 4 | **结论只引用 full** | fast / vector 无 TradeRecord，交易类指标（胜率/盈亏比）返回 `None` |
+| 5 | **负面结论也是产出** | 被证伪的方向如实记录，价值等同正面结论 |
+
+### 命名规范（ft2 强制，外部调用须对齐）
+
+| 场景 | 规范名 | 禁止 |
+|---|---|---|
+| OHLCV 数据 | `data` | `df` / `klines` / `raw_data` |
+| 因子排名面板 | `panel` | `ranked` / `factor_df` / `fv` |
+| 回测结果 | `analyzer` | `result` / `bt` / `r` |
+| 信号序列 | `signal` | `sig` / `pred` |
+| 表达式字符串 | `expr` | `formula` |
+| 品种列表 | `symbols`（多） / `symbol`（单） | `codes` / `tickers` |
+| 品种名称 | 嵌 DataFrame `name` 列 | 单独传参 |
+| 图表数据 | `{'xAxis': [...], 'series': [...]}` | `{'x': ...}` |
+
+---
+
+## 四、调用准则（ft2/AGENTS.md）
+
+- **零封装**：直接调 ft2 API，不建中间层（`模板 → factor.v6` ✓，`模板 → 自封装 → v6` ✗）
+- **显式传参**：不依赖闭包变量，否则模板复制后跑不通
+- **调用链 ≤ 2 层**
+- **顶层导入**：`from factor.v6 import FacEngine`（不是 `from factor.v6.engine import ...`）
+- **能主线就用主线**：不手写 ft2 已有的功能
+
+### 用户红线
+
+- **未明确要求时不得直接改 ft2 / d2 源码**（只读使用）
+- 改引擎核心或公契约前，必须与用户讨论方案
+- 代码注释格式：`# [修复] 2026-09-04 描述` 或 `# [新增]`
+- 改前先读源码确认
+
+---
+
+## 五、环境坑（已实测）
+
+| 坑 | 表现 | 解法 |
+|---|---|---|
+| OpenBLAS 内存分配失败 | `Memory allocation still failed`，脚本**静默退出、exit 0** | 加前缀 `OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1` |
+| `from core import VectorBacktester` | ImportError（未导出顶层） | `from core.backtest import VectorBacktester` |
+| `from utils.gp.v51 import TreeGenConfig` | ImportError（未导出顶层） | `from utils.gp.v51.config import TreeGenConfig` |
+| 报告输出到 cwd | 子目录脚本找不到文件 | 显式传 `base_dir`（2026-06-30 起不做调用者检测） |
+
+> **文档滞后警告**：`utils/gp/AI.md` 正文仍讲 v5（2026-07-09），头部声明 v51 主线；
+> `v51/__init__.py` 文档头写 `evaluator(data,tree)`，实际已收敛为 `evaluator(tree)`（2026-08-17）。
+> **以源码为准，文档与源码冲突时信源码。**
+
+---
+
+## 六、子技能清单
+
+| Skill | 状态 | 覆盖 |
+|---|:-:|---|
+| `ft2` | ✅ | 本文件（导航 + 通用约定） |
+| `ft2-backtest` | ✅ | 三条回测路径 + AccountAnalyzer + to_notebook |
+| `notebook-report` | ✅ | Notebook v2.3 API + 章节模板 + 图表索引 |
+| `ft2-factor` | ✅ | v6 评估硬件 + GP v51 / MCTS v2 + 搜索契约 |
+| `ft2-signals` | 待建 | 择时信号 DSL（用户项目用 factor.v6，优先级低） |
+| `ft2-pms` | 待建 | 组合管理（暂不在主线） |
