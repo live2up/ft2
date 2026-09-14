@@ -8,7 +8,7 @@
 > **v2.4**：2026-09-14 01:30（**P1 首个系统性应用**：9 标的量价因果检验 → 结论「价领先量」，<br>并产出 3 条方法论（RW 伪显著率 / 退化输入谱系 / 参数功效上界）→ §〇.7，完整报告 `量价因果检验报告.md`）  
 > **v2.5**：2026-09-14 06:5x（**P1·GP 实测否定**：`granger_f` 不进 GP 循环任何位置 ——<br>作门禁与样本外 SR 稳健负相关（r=−0.140, p=0.005），且**旧成本论据"100x"修正为 5.1x**；<br>工具自证功效充足 → 完整报告 `因果检验在GP中的价值评估.md`，§九 问题 1 由此解决）  
 > **v2.6**：2026-09-14 06:5x（**订正隔离作用范围**：`stat_function` 的"不进搜索池"**只在 GP 成立** ——<br>MCTS 函数池走 `allowed_functions`、v1 默认直扫 `FUNC_REGISTRY`（实测 93 条**含 `granger_f`**）<br>⇒ 分类体系对 MCTS 无感，登记为 §九 问题 5；并沉淀"适不适合进搜索器"的六条语义判据 → 技能）  
-> **v3.0**：2026-09-14（**新增 §P★ GP v51 聚焦架构（基础核心）**，优先级高于 P0）——<br>实测出**四条泄露 + 两处静默 + 一个断点**（`func_allowlist` 只减不增 / 空集回退全池 / **math 池不受约束** / 裸默认扫全池**含 `granger_f`** / `var_allowlist` 空交集回退 / `data_vars` 绕过变量白名单 / **v51 主路径缺变量适配层**）；<br>定稿「三级逻辑树 + FocusSpec + 变量闭集自动适配」，用户拍板**不做软聚焦、取消 `var_affinity`**；<br>并清理 4 个旧名别名（`FUNC_REGISTRY` 94→90，commit `d5afdc9`，规范入 `AGENTS.md`）  
+> **v3.0**：2026-09-14（**新增 §P★ GP v51 聚焦架构（基础核心）**，优先级高于 P0）——<br>实测出**四条泄露 + 两处静默 + 一个断点**（`func_allowlist` 只减不增 / 空集回退全池 / **math 池不受约束** / 裸默认扫全池**含 `granger_f`** / `var_allowlist` 空交集回退 / `data_vars` 绕过变量白名单 / **v51 主路径缺变量适配层**）；<br>定稿「三级逻辑树 + FocusSpec + 变量闭集自动适配」，用户拍板**不做软聚焦、取消 `var_affinity`**；<br>并清理 4 个旧名别名（`FUNC_REGISTRY` 94→90，commit `d5afdc9`，规范入 `AGENTS.md`）。<br>**§九 问题4（func_allowlist）+ 问题5（MCTS 隔离）由本架构根治**：<br>`utils/ast/constraints.py` 建立统一 `ScopeSpec` 层，GP/MCTS 从同一份声明消费，默认池自动排除 `stat_function`。  
 > **审核方式**：`utils/ast/v2/registry.py` / `dsl.py` / `functions.py` / `utils/gp/v51/{config,tree_gen,population,operators}.py` /
 > `utils/ic/validator.py` / `utils/search/experiment.py` / `d2/tdx/tdx_local.py` / 各项目 memory 实测比对
 
@@ -80,6 +80,14 @@
    要在 GP 内使用 stat_function，目前唯一路径是 `TreeGenConfig(ts_weights={}, func_allowlist={'granger_f'})`
    （实测 194/400 命中），代价是放弃全部 ts_function。根治需改 `_random_call` 候选构造语义（见 §九 问题 4）。
    → **§九 问题 3 由此解决**：ft2 接受"统计检验类"原语，但用独立分类把它挡在搜索池外。
+2.5. **⚠️ v3.0 架构升级（2026-09-14 commit `31f80b6`）—— 上述所有隔离问题由架构根治**：
+   `utils/ast/constraints.py` 建立统一 `ScopeSpec` 层，GP/MCTS 从同一份声明消费：
+   - **问题4**（func_allowlist 只减不增）：由 `FocusSpec` 取代（`func_focus` 显式集合 + 空集报错）
+   - **问题5**（MCTS 默认池含诊断类）：`resolve_scope()` 的 `auto_narrow` 语义自动剔除 `stat_function`，
+     MCTS v1/v2 的 `ActionConfig` 新增同源声明字段（`category_weights`/`func_weights`/`var_allowlist`）
+   - **MCTS v1 `_get_default_functions()` 的局部修复** 被架构取代（仍然保留但不再关键）
+   - 双引擎一致性验证：`_dual_engine_scope_test` 确认「GP 池 == v1 集合 == v2 集合」
+   详见 §P★（GP v51 聚焦架构）。
 2. **不需要 `_rolling_xy`** —— 初版预判要新写双变量滚动器。实际改为**滑动累加正规方程**：
    受限模型 = 非受限设计矩阵的左上 `(p+1)×(p+1)` 子块，一份累加同时服务两模型
    （复杂度 O(T·(2p+1)²) 而非 O(T·d·(2p+1)²)）。
@@ -90,7 +98,7 @@
 
 | 验证项 | 结果 |
 |:--|:--|
-| 注册 | `FUNC_REGISTRY` 93 → **94**；category = `stat_function`；**GP** 默认权重池**不含**它<br>**MCTS v1 默认池**已修复 → `_get_default_functions()` 改用 `get_functions_by_category()`，排除 `stat_function`（92 条）|
+| 注册 | `FUNC_REGISTRY` 93 → **94**；category = `stat_function`；**GP** 默认权重池**不含**它<br>**MCTS v1/v2** 默认池经 `ScopeSpec` 自动排除诊断类（v3.0 架构保证）|
 | 预热 | 前 59 点 NaN（= d-1）✓ |
 | 合成因果（y 由 x 的 3 日前值驱动） | x→y 中位 **-log10(p)=14.92**；y→x 中位 **0.21** → 方向完全可区分 |
 | 白噪声负控（20 次独立试验） | P(p<0.05)=**0.046**、P(p<0.01)=**0.0088**、中位 F=**0.855** → 校准良好 |
@@ -679,6 +687,11 @@ P6 跨周期诊断
 
 ## 九、遗留问题（待用户决策）
 
+> **本节反映 v3.0 架构落地后（commit `31f80b6` + `7601074`）的最终状态。**
+> 核心变化：`utils/ast/constraints.py` 建立统一 `ScopeSpec` 层，
+> GP 取概率档（category_weights/func_weights）/ MCTS 取集合档（var_allowlist），
+> **两边从同一份声明消费，默认池自动排除 stat 诊断类。**
+
 1. **~~因果检验的检验对象~~**：✅ **已解决（2026-09-14）** —— 本文 §P1·GP 实测确认 `granger_f` **不进 GP 循环任何位置**，
    故"原始量价序 vs 持仓序"不再是开工前置门。它降级为**人工诊断时的口径选择题**：
    问"数据之间的机制关系"→ 用原始量价序；问"策略层面的因果"→ 用持仓序列（与 AI_zeshi「持仓序列 IC = +0.1322」同源）。
@@ -686,25 +699,24 @@ P6 跨周期诊断
 3. ~~**是否接受在 ft2 内注册"统计检验类"原语**~~ → **✅ 已解决（2026-09-14）**：
    接受，但**不复用 `ts_function` 分类**，而是新增独立分类 `stat_function`
    —— 该分类不在 GP 默认权重池的遍历范围内，故**可被 DSL/ICValidator 直接调用，但不会被 GP 随机采样**。
-   ⚠️ 引入方式见上方 §〇.6 订正：`func_allowlist` 只减不增，不能把本类拉入 GP（新登记为 §九 问题 4）。
-4. ~~**是否修 `tree_gen._random_call` 的 `func_allowlist` 语义**~~ → **✅ 已并入 §P★（2026-09-14 用户拍板）**：
-   原缺陷（只减不增 + 无交集静默回退全池）不再是"是否修"的问题 —— 用户已确认 P★ 聚焦架构：
-   `func_allowlist` 由 `func_focus`（FocusSpec）取代，语义 = 显式集合 + 空集报错 + 黑名单优先；
-   变量侧 `var_weights`/`var_allowlist` 合并为 `var_focus`（`default` 决定闭集/开集）。
-   实施见 §P★.5（分三步），验收见 §P★.6。
-5. **MCTS 侧不受分类隔离保护**（2026-09-14 实测发现 → **已修复**）：
-   `stat_function` 的隔离**只对 GP 生效**。MCTS 的函数池来自 `ActionConfig.allowed_functions`，
-   与 `FUNC_CATEGORIES` 完全无关：
-   - **MCTS v2**：`ActionConfig` 无默认值 → 必须显式传白名单 → 调用方没写诊断类则**天然安全**；
-   - **MCTS v1 / `factor.v5.MCTSEngine`**：原默认 `_get_default_functions()` **直扫 `FUNC_REGISTRY`**
-     （条件 `data_args>0 and not macro_body`）→ 实测 93 条、含 `granger_f`；
-   - 叠加风险：v2 `change_function` 按 **arity 相同**互换函数，`granger_f` 的 `(2,2)` 与 `vol_ratio` 相同
-     ⇒ 进池后两者会被**互相替换**（检验统计量 ↔ 量比特征换位），语义崩坏且不报错。
-   **✅ 修复（2026-09-14）**：`_get_default_functions()` 改为 `get_functions_by_category(
-     'ts_function','cs_function','ta_function','feature_function','math_function')`。
-     结果：92 条、`granger_f` 不在默认池、与 `FUNC_CATEGORIES` 分类体系对齐。
-   影响面：MCTS v1 默认池语义 → **已修**。
+   **v3.0 升级**：默认池安全化由 `ScopeSpec` 架构内建保证（两边都排除 stat），
+   不再依赖"分类不在权重池遍历范围"这一间接机制。
+4. ~~**是否修 `tree_gen._random_call` 的 `func_allowlist` 语义**~~ → **✅ 已由 §P★ 架构取代（2026-09-14）**：
+   原缺陷（只减不增 + 无交集静默回退全池）由 `FocusSpec` 取代：
+   - `func_focus`（FocusSpec）= 显式集合 + 空集报错 + 黑名单优先
+   - `var_focus`（合并 `var_weights`/`var_allowlist`）= `default` 决定闭集/开集
+   - 实施见 §P★.5，验收见 §P★.6
+   - 回归验证：6 项常驻自检 + 双引擎一致性 6 项（GP 池 == v1 集合 == v2 集合）
+5. ~~**MCTS 侧不受分类隔离保护**~~ → **✅ 已由 §P★ 架构根治（2026-09-14）**：
+   **旧状态**（v2.6）：MCTS v1 `_get_default_functions()` 直扫 `FUNC_REGISTRY`（含 `granger_f`）。
+   **v3.0 架构**：`ActionConfig`（v1/v2）新增与 GP 同源的声明字段（`category_weights`/`func_weights`/`var_allowlist`），
+   统一经 `utils/ast/constraints.py` 的 `resolve_scope()` 解析 →
+   **默认池安全化是架构内建的**（`auto_narrow` 语义自动剔除 `stat_function`），
+   不再依赖 `_get_default_functions()` 的局部修复。
+   - MCTS v1/v2 现在有 `from_scope()` 方法，与 GP 共享同一份 `ScopeSpec` 声明
+   - `_filter_funcs_by_vars` 移入公共层（`narrow_by_variables`），消除引擎私有实现
+   影响面：MCTS 消费端 → **架构级根治**。
 
 ---
 
-*本方案由源码逐条核验产出（当前 v2.6）。任何后续提案请先对照 §三"已证伪/已存在清单"，并确认未与 §〇.5 决策冲突。*
+*本方案由源码逐条核验产出（当前 v3.0）。§九 遗留问题已由 §P★ 聚焦架构（`utils/ast/constraints.py` + `ScopeSpec`）根治。后续提案请先对照 §三"已证伪/已存在清单"，并确认未与 §〇.5 决策冲突。*
