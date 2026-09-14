@@ -167,7 +167,7 @@ def _mode_filtered_groups(gw: dict, mode: str) -> dict:
     if mode == 'continuous':
         invalid = {'comparison', 'logic', 'ternary'}
     elif mode == 'predicate':
-        invalid = {'ts_function', 'cs_function', 'ta_function', 'feature_function', 'signal_function',
+        invalid = {'ts_function', 'cs_function', 'ta_function', 'feature_function',
                    'math_function', 'binary_op', 'unary_op'}
     else:
         return gw
@@ -185,7 +185,7 @@ def _grow_tree(cfg: TreeGenConfig, depth: int, prefer_variable: bool = False) ->
     chosen = rng.choices(groups, weights=gweights, k=1)[0]
 
     if chosen in ('ts_function', 'cs_function', 'ta_function', 'feature_function',
-                  'signal_function', 'math_function'):
+                  'math_function'):
         # [重构] 2026-09-14 契约7：**分类路由** —— "函数类"内部再按分类权重选分类，
         #   而不是"非 math 五类共走 ts_weights"。原实现使分类概率不可表达
         #   （cs/ta/feature/signal 混装进 ts 池 ⇒ math 单函数中选概率 1.8 倍优待）。

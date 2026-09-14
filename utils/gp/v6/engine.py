@@ -346,8 +346,7 @@ class GPEngine:
         ts_sig = '+'.join(sorted(
             f for f in funcs
             if f in FUNC_REGISTRY and FUNC_REGISTRY[f].category in (
-                'ts_function', 'cs_function', 'ta_function', 'feature_function',
-                'signal_function')
+                'ts_function', 'cs_function', 'ta_function', 'feature_function')
         )) or 'none'
         var_counts = Counter(re.findall(r'\b([A-Z][A-Z_0-9]+)\b', expr_str))
         vars_sig = '+'.join(f'{v}:{c}' for v, c in var_counts.most_common(4)) or 'none'

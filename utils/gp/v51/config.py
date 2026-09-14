@@ -41,8 +41,12 @@ _DEFAULT_GROUP_WEIGHTS: Dict[str, float] = {
 #   _NON_SEARCHABLE_CATEGORIES 对齐（那边负责范围解析时的硬黑名单）。
 _SEARCHABLE_GROUPS: tuple = (
     'ts_function', 'cs_function', 'ta_function', 'feature_function',
-    'signal_function', 'math_function',
+    'math_function',
 )
+# [清理] 2026-09-14 删除幽灵 'signal_function'：它从未存在于 VALID_FUNC_CATEGORIES
+#   （FUNC_CATEGORIES 里恒为空）——列在这里只造成"存在该分类"的误导。
+#   注：feature_function 在 2026-09-14 归属修正后为空类（wilder_smooth → ta），
+#   保留在列表内无害（_get_funcs_by_group 返回空列表）。
 
 
 def _get_funcs_by_group(group_name: str) -> list:

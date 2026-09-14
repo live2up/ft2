@@ -241,7 +241,10 @@ register('ts_argmin', ts_argmin, 'ts_function', param_pool=[10, 20, 60])
 register('ts_roc', ts_roc, 'ts_function', param_pool=[5, 10, 20, 60])
 register('ts_cov', ts_cov, 'ts_function', data_args=2, param_pool=[5, 10, 20, 60])
 register('ts_var', lambda x, d: ts_std(x, d) ** 2, 'ts_function', param_pool=[10, 20, 60])
-register('logret', lambda x: safe_log(x / ts_delay(x, 1)), 'math_function')
+# [修正] 2026-09-14 分类归属: math → ts（实现含 ts_delay，属时序变换；
+#   原归 math 使"math 类=逐元素无状态"的假设失真，也让 category_weights
+#   的 math 类意外带上一个需要历史窗口的函数）
+register('logret', lambda x: safe_log(x / ts_delay(x, 1)), 'ts_function')
 register('ts_zscore', ts_zscore, 'ts_function', param_pool=[10, 20, 60])
 register('ts_autocorr', ts_autocorr, 'ts_function', param_pool=[(1, 10), (5, 20), (10, 60)])
 register('ts_step', ts_step, 'ts_function', param_pool=[5, 10, 20, 60])
@@ -318,7 +321,9 @@ register('cci', _feature_cci, 'ta_function', data_args=3, param_pool=[14, 20], d
 register('macd', _feature_macd, 'ta_function', param_pool=[(12, 26, 9)])
 register('trima', _feature_trima, 'ta_function', param_pool=[20, 40, 60])
 register('ema', _feature_ema, 'ta_function', param_pool=[5, 10, 20, 60])
-register('wilder_smooth', _wilder_smooth, 'feature_function', param_pool=[10, 20, 60])
+# [修正] 2026-09-14 分类归属: feature → ta（消除孤例分类；与同族 talib 平滑函数一致；
+#   feature_function 由此变为空类，保留在 VALID_FUNC_CATEGORIES 中无害）
+register('wilder_smooth', _wilder_smooth, 'ta_function', param_pool=[10, 20, 60])
 register('tsf', _feature_tsf, 'ta_function', param_pool=[10, 20, 60])
 register('kama', _feature_kama, 'ta_function', param_pool=[10, 20, 30])
 register('wma', _feature_wma, 'ta_function', param_pool=[5, 10, 20, 60])

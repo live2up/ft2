@@ -188,8 +188,7 @@ def get_full_default_weights() -> dict:
         ts_w.setdefault(name, 1.0)
     for name in _get_funcs_by_group('feature_function'):
         ts_w.setdefault(name, 1.0)
-    for name in _get_funcs_by_group('signal_function'):
-        ts_w.setdefault(name, 1.0)
+    # [清理] 2026-09-14 删除幽灵 signal_function（从未存在）
     for name in _get_funcs_by_group('math_function'):
         math_w.setdefault(name, 1.0)
     for name in GP_VARIABLES:
@@ -213,8 +212,7 @@ def _get_fill_keys(field_name: str) -> list:
         return (_get_funcs_by_group('ts_function') +
                 _get_funcs_by_group('cs_function') +
                 _get_funcs_by_group('ta_function') +
-                _get_funcs_by_group('feature_function') +
-                _get_funcs_by_group('signal_function'))
+                _get_funcs_by_group('feature_function'))
     elif field_name == 'math_weights':
         return _get_funcs_by_group('math_function')
     elif field_name == 'var_weights':
