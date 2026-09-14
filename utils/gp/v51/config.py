@@ -98,11 +98,25 @@ class TreeGenConfig:
 
     控制 GP 随机生树时变量/函数的选择偏置，引导搜索往特定方向聚焦。
 
+    ── 声明入口规范（三层，2026-09-14 定稿；契约7 §8.3）──
+    【推荐】平铺字段（日常实验）：category_weights / func_weights / var_allowlist
+    【工具链】scope=ScopeSpec(...)（程序化构造，完整无糖）
+    【legacy】ts_weights / math_weights / func_allowlist（冻结：能用，"勿用于新代码"）
+    【引擎私有，不进契约7】group_weights / mode / var_weights / rng
+
+    ── legacy → 推荐 迁移对照（机械可换）──
+      ts_weights={'ts_mean': 3, 'ts_std': 1}    → func_weights={'ts_mean': 3, 'ts_std': 1}
+      ts_weights={'atr': 1}（混装，实为 ta 类） → func_weights={'ta_function': {'atr': 1}}
+      func_allowlist={'a', 'b'}                 → func_weights={'a', 'b'}（集合档）
+      func_allowlist + ts_weights（两处写）      → 一个 func_weights={'a': 3, 'b': 1}
+      var_allowlist={'HIGH'}                    → 不变
+    显式使用 legacy 字段时打迁移提示（logger.warning，仅一次）；默认填池不提示。
+
     [修复] 2026-09-14 默认值安全化（契约7 §8.7 / 不变量2）：
       · 未指定的搜索空间字段（None 或空字典）⇒ 填**安全默认池**（6 个可搜索分类的
         并集，不含 stat_function），故裸 `TreeGenConfig()` 可直接运行且行为可预期；
-      · 语义约定：**空 = 未指定**（"我要空池"请用 `func_allowlist=set()` 或后续的
-        ScopeSpec 闭集声明表达，而不是传空字典）；
+      · 语义约定：**空 = 未指定**（"我要空池"请用平铺字段的集合档/闭集表达，
+        而不是传空字典）；
       · 启动期校验：权重池含未注册函数名 ⇒ 报错（不再静默忽略）；变量池不可为空。
     """
     mode: Optional[str] = None
@@ -155,6 +169,23 @@ class TreeGenConfig:
         #   显式给出 → 扁平式（点名，变量冲突报错）；未给出（默认池）→ 分层式（静默剔除）。
         #   必须在下方"空 ⇒ 填默认池"之前判定。
         _explicit_pool = bool(self.ts_weights) or bool(self.math_weights)
+        # [新增] 2026-09-14 legacy 迁移提示（契约7 §8.3 声明入口规范）：
+        #   仅当用户**显式**使用 legacy 字段、且未同时使用平铺字段时提示一次；
+        #   默认填池不提示（否则所有裸构造都会刷屏）。
+        _legacy_used = []
+        if _explicit_pool:
+            _legacy_used.append('ts_weights/math_weights')
+        if self.func_allowlist:
+            _legacy_used.append('func_allowlist')
+        if _legacy_used and not (self.category_weights or self.func_weights):
+            logger.warning(
+                "检测到 legacy 范围字段 %s，建议迁移到平铺字段"
+                "（契约7 §8.3；更规范且 GP/MCTS 同源）：\n"
+                "  ts_weights/math_weights → func_weights（集合+概率一体，"
+                "分类由注册表自动归属）\n"
+                "  func_allowlist         → func_weights 的集合档 {'a', 'b'}\n"
+                "  白名单+权重两处写       → 一个 func_weights={'a': 3, 'b': 1}",
+                _legacy_used)
         if not self.ts_weights:
             self.ts_weights = default_pool('ts_weights')
         if not self.math_weights:
