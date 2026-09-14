@@ -5,8 +5,10 @@ utils/ast/functions.py — 原语层 (公共基础设施)
 
 在五层架构中的位置: 第2层(原语) — 定义"能算什么"
 
-  函数定义 = 89 个 | FUNC_REGISTRY 条目 = 94 个 (含 4 别名 + 1 宏 beta)
+  函数定义 = 89 个 | FUNC_REGISTRY 条目 = 90 个 (含 1 宏 beta, 0 别名)
   [新增] 2026-09-14 granger_f: 函数定义 88→89, 条目 93→94
+  [删除] 2026-09-14 清理 4 个旧名别名 (ts_resi / ts_regression_residual /
+           ts_rsquare / ts_logret): 条目 94→90, **函数定义不变**(别名不计入定义数)
            (此前文档计数 92 已偏低 1, 以源码实测为准)
 
 ═══════════════════════════════════════════════════════════════
@@ -27,9 +29,9 @@ utils/ast/functions.py — 原语层 (公共基础设施)
     回归后缀统一 (统计学标准缩写):
       slope      = 斜率
       intercept  = 截距
-      resid      = residual (残差), 保留 ts_resi 别名兼容 Alpha158
+      resid      = residual (残差)     [删除] 2026-09-14 移除 ts_resi 别名
       predict    = 预测值
-      rsq        = R-squared (R²), 保留 ts_rsquare 别名兼容
+      rsq        = R-squared (R²)      [删除] 2026-09-14 移除 ts_rsquare 别名
 
     参数约定:
       窗口: d         (对齐 WQ101, 非 w=window)
@@ -103,16 +105,11 @@ utils/ast/functions.py — 原语层 (公共基础设施)
   │  量比:      vol_ratio / amt_ratio
   │  平滑:      wilder_smooth
 
-  ├─ WQ别名 (3) — 逐步取缔, 统一改用 ts_ 版
-  │  corr          → 改用 ts_corr
-  │  roc           → 改用 ts_roc
-  │  kurt          → 改用 ts_kurt
-
-  ├─ 旧名别名 (4) — [2026-07-03] 已停止生产使用, 后续删除
-  │  ts_resi                    → 改用 ts_resid
-  │  ts_regression_residual     → 改用 reg_resid
-  │  ts_rsquare                 → 改用 ts_rsq
-  │  ts_logret                  → 改用 logret
+  ├─ WQ别名 (3) — 已删除: corr / roc / kurt → ts_corr / ts_roc / ts_kurt
+  │
+  ├─ 旧名别名 (4) — [删除] 2026-09-14 (迁移指引见 registry.py "旧名别名" 段)
+  │  ts_resi                → ts_resid     ts_rsquare             → ts_rsq
+  │  ts_regression_residual → reg_resid    ts_logret              → logret
 
   └─ 注册 (2)
      register_function / unregister_function
@@ -1356,8 +1353,8 @@ def regression(y, x, d, rettype=2):
     return _regression_core(np.asarray(y, float), np.asarray(x, float), int(d), int(rettype))
 
 
-# [兼容] 2026-07-03 旧名别名（已停止生产使用，后续删除）
-ts_regression_residual = lambda y, x, d: regression(y, x, d, 2)  # 默认 rettype=2 → 残差
+# [删除] 2026-09-14 旧名别名 ts_regression_residual（既未注册也无调用方）
+#   等价写法: regression(y, x, d, 2)  或 DSL 侧 reg_resid(y, x, d)
 
 
 # ============================================================

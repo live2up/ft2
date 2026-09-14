@@ -337,12 +337,20 @@ register('granger_f', granger_f, 'stat_function',
          description='滚动 Granger 因果检验 (x 是否为 y 的因), 返回 -log10(p), '
                      '越大因果证据越强; NaN=冷启动/样本不足')
 
-# ── 旧名别名 ──
-# [调整] 2026-07-17 param_pool 对齐主函数, 保持一致性
-register('ts_resi', ts_resid, 'ts_function', param_pool=[10, 20, 60])
-register('ts_regression_residual', lambda y, x, d: regression(y, x, d, 2), 'ts_function', data_args=2, param_pool=[5, 10, 20, 60])
-register('ts_rsquare', ts_rsq, 'ts_function', param_pool=[10, 20, 60])
-register('ts_logret', lambda x: safe_log(x / ts_delay(x, 1)), 'math_function')
+# ── 旧名别名（已删除，仅留迁移指引）──
+# [删除] 2026-09-14 清理 4 个旧名别名，不再 register。
+#   原因：① 别名与主名共享同一实现，在 GP 权重池内各占 1 个名额
+#          → 同一函数被变相加权（实测 ts_weights 73 项中含 2 组重复名额）；
+#        ② 别名不增加任何表达力，只增加调用面与维护面；
+#        ③ 别名会让 GP 采出语义等价但名字不同的表达式，污染结构签名去重。
+#   影响：FUNC_REGISTRY 条目 94 → 90；ts_function 46 → 43；math_function 20 → 19。
+#   迁移指引（旧脚本若报"未注册函数"按此改名）：
+#     ts_resi                → ts_resid    （原为同一 func 对象的第二个名字）
+#     ts_rsquare             → ts_rsq      （同上）
+#     ts_regression_residual → reg_resid   （y~x 残差，等价 regression(y, x, d, 2)）
+#     ts_logret              → logret      （实现逐字相同: safe_log(x / ts_delay(x, 1))）
+# 处置方式：硬删除（不做运行时别名解析）——保留任何解析路径都会让"减少调用面"
+#   的目标落空；如需兼容，请在调用侧改表达式，而不是在此处留后门。
 
 
 # ============================================================
