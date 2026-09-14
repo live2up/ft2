@@ -29,6 +29,8 @@ from typing import Any, Callable, Dict, List, Optional
 
 # 取原语函数做 exec namespace + register 调用
 from . import functions as _functions_mod
+# [新增] 2026-09-14 描述集中表（智能体/人的语义出口；register 内兜底合并）
+from .descriptions import DESCRIPTIONS
 from .functions import *  # noqa: F401,F403  导入原语函数名 (ts_mean/ts_cov/...)
 # [修复] 2026-07-15 import * 不导入 _ 开头的名字, 需显式导入特征函数
 from .functions import (
@@ -201,10 +203,13 @@ def register(name: str, impl, category: str, *,
         )
     # 统一签名校验 (宏/原语走同一个 _check_param_arity)
     _check_param_arity(name_lower, func, data_args, param_pool, param_ranges)
+    # [新增] 2026-09-14 描述兜底：显式 description 优先；否则查集中表
+    #   （descriptions.py：覆盖率 2/90 → 100%，**无需改 90 行 register 调用**）
+    desc = description or DESCRIPTIONS.get(name_lower, '')
     FUNC_REGISTRY[name_lower] = FunctionSpec(
         func=func, category=category, data_args=data_args,
         param_pool=param_pool, param_ranges=param_ranges,
-        data_vars=data_vars, description=description,
+        data_vars=data_vars, description=desc,
         macro_body=macro_body,
     )
     if category not in FUNC_CATEGORIES:
