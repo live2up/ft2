@@ -1,4 +1,4 @@
-# ft2 优化方案（v2.6）
+# ft2 优化方案（v3.0）
 
 > **初版**：2026-09-14 00:38  
 > **v2**：2026-09-14 00:45（逐条回归源码 + 项目记忆核验，修正 8 处错误）  
@@ -8,8 +8,9 @@
 > **v2.4**：2026-09-14 01:30（**P1 首个系统性应用**：9 标的量价因果检验 → 结论「价领先量」，<br>并产出 3 条方法论（RW 伪显著率 / 退化输入谱系 / 参数功效上界）→ §〇.7，完整报告 `量价因果检验报告.md`）  
 > **v2.5**：2026-09-14 06:5x（**P1·GP 实测否定**：`granger_f` 不进 GP 循环任何位置 ——<br>作门禁与样本外 SR 稳健负相关（r=−0.140, p=0.005），且**旧成本论据"100x"修正为 5.1x**；<br>工具自证功效充足 → 完整报告 `因果检验在GP中的价值评估.md`，§九 问题 1 由此解决）  
 > **v2.6**：2026-09-14 06:5x（**订正隔离作用范围**：`stat_function` 的"不进搜索池"**只在 GP 成立** ——<br>MCTS 函数池走 `allowed_functions`、v1 默认直扫 `FUNC_REGISTRY`（实测 93 条**含 `granger_f`**）<br>⇒ 分类体系对 MCTS 无感，登记为 §九 问题 5；并沉淀"适不适合进搜索器"的六条语义判据 → 技能）  
-> **审核方式**：`utils/ast/v2/registry.py` / `dsl.py` / `functions.py` / `utils/ic/validator.py` /
-> `utils/search/experiment.py` / `d2/tdx/tdx_local.py` / 各项目 memory 实测比对
+> **v3.0**：2026-09-14（**新增 §P★ GP v51 聚焦架构（基础核心）**，优先级高于 P0）——<br>实测出**四条泄露 + 两处静默 + 一个断点**（`func_allowlist` 只减不增 / 空集回退全池 / **math 池不受约束** / 裸默认扫全池**含 `granger_f`** / `var_allowlist` 空交集回退 / `data_vars` 绕过变量白名单 / **v51 主路径缺变量适配层**）；<br>定稿「三级逻辑树 + FocusSpec + 变量闭集自动适配」，用户拍板**不做软聚焦、取消 `var_affinity`**；<br>并清理 4 个旧名别名（`FUNC_REGISTRY` 94→90，commit `d5afdc9`，规范入 `AGENTS.md`）  
+> **审核方式**：`utils/ast/v2/registry.py` / `dsl.py` / `functions.py` / `utils/gp/v51/{config,tree_gen,population,operators}.py` /
+> `utils/ic/validator.py` / `utils/search/experiment.py` / `d2/tdx/tdx_local.py` / 各项目 memory 实测比对
 
 ---
 
@@ -243,6 +244,153 @@ tdx     ─┘                └ vector: 矩阵          └因子: FactorExpre
 
 ## 四、优化方案（优先级重排）
 
+### P★ — GP v51 聚焦架构（基础核心，优先级高于 P0）
+
+> **定位**：**概率聚焦 = 搜索空间的定义**。它决定两件事：GP 能搜出什么（能力），以及实验结论能归因到什么（可解释性）。
+> `func_allowlist` 的缺陷只是表象；根因是 **"集合（哪些可能）"与"分布（多频繁）"被拆成互相干扰的字段** + **变量适配层缺失**。
+> **实测脚本**：`tmp/_gp_focus_audit.py`（8 变体）· `tmp/_gp_v51_scope.py`（范围审计）· `tmp/_gp_v51_var_adapt.py`（变量适配）· `tmp/_gp_v51_catalog.py`（分类清单）
+
+#### P★.1 实测：四条泄露 + 两处静默 + 一个断点
+
+| # | 场景 | 期望 | 实测 | 性质 |
+|:-:|:--|:--|:--|:--|
+| L1 | 裸 `TreeGenConfig(group_weights=默认)`（`ts_weights` 默认 None） | 仅可搜索函数 | **扫全 `FUNC_REGISTRY` 90 个，含 `granger_f`** | 隔离在 GP 默认路径即失效 |
+| L2 | `func_allowlist={'granger_f'}` | 诊断类不可进 | 只出现 `granger_f` | 白名单可绕过隔离 |
+| L3 | 全池 + `allowlist={'ts_mean','ts_std'}` | 2 个函数 | **22 个**（`abs/cos/exp/log/max/min/sigmoid/sqrt/tanh/gauss…` 仍在） | **math 池完全不受 allowlist 约束** |
+| L4 | 全池 + `allowlist={'granger_f'}`（空交集） | 报错 | **87 个 = 全池** | 静默回退 |
+| V1 | `var_weights={'CLOSE'}` + `var_allowlist={'AMOUNT'}` | 仅 AMOUNT | AMOUNT+CLOSE+HIGH+LOW+VOLUME | 静默回退 |
+| V2 | `var_allowlist={'AMOUNT'}`（单独） | 仅 AMOUNT | AMOUNT+HIGH+LOW+CLOSE+VOLUME | `data_vars` 注入绕过白名单 |
+
+**根因三条**：
+
+1. **两池分离** —— `_grow_tree` 里函数类只有 `ts_function` / `math_function` 两个 group 键，而 `cs/ta/feature/signal` 四类**全部混装进 `ts_weights`** ⇒ 分类粒度实际只有 **2 类**（非 math 70 : math 19）⇒ **math 单函数中选概率 0.75% vs 非 math 0.41%（1.8 倍优待）**。
+2. **集合与概率耦合** —— `weights` 同时是候选集与分布 ⇒ 无法表达"就这几个函数、按 3:1"。
+3. **变量适配层缺失** —— `_filter_funcs_by_var_scope` 在 v51 只在"探索通道 / 变异替换子树"被调用，**主路径 `_random_tree` 没有**。（MCTS v1 有正确范式：`ActionConfig.__post_init__` + `auto_filter_funcs=True` 默认开启）
+
+#### P★.2 三级逻辑树（定稿）
+
+```
+【L0 事实层】FUNC_REGISTRY 90 条目（stat_function ⛔ 不进池）
+       ├─ ts_function 43 ─┐
+       ├─ cs_function  6  ├─→ ts_weights 池 ..... 70   ← 五类混装（问题根源）
+       ├─ ta_function 20  │
+       ├─ feature_function 1
+       ├─ signal_function 0
+       ├─ math_function 19 ─→ math_weights 池 ... 19
+       └─ stat_function  1 ─→ ⛔ 默认隔离
+
+【L1 变量声明层】var_focus
+       ├─ default = 0    → 闭集（定义域）→ 触发 L2 适配     ★ 定稿路径
+       └─ default > 0    → 开集（偏置）→ 不触发         ⚠️ 仅探索期粗筛
+
+【L2 函数池适配层】自动 · 硬边界                      ★ 现状主路径缺失
+       判据 f.data_vars ⊆ 声明变量
+       剔除 7 个自带变量原语：atr atr_sma adx cci natr(需 HLC) · vol_ratio(C+V) · amt_ratio(AMOUNT)
+       （单变量场景实测：保留 82 / 剔除 7；HLC 场景保留 87 / 剔除 2）
+
+【L3 概率聚焦层】用户显式
+       ② 分类概率  category_focus   ① 分类内原语概率 primitives
+          ├ 未给 → 默认 2 类            ├ 未给该分类 → 该分类内全等权（自动适配）
+          └ 给了 → 未列出分类 = 0        └ 给了 → 只列出的原语（strict）
+                                          └ 与 L2 冲突 → 启动期报错
+
+【L4 采样层】逐位置独立 · 无记忆
+       P(f) = W_func × [W_cat/ΣW_cat] × [w_f/Σw_cat(f)]
+       组合空间 ≈ m^(函数位置数)；m ≥ 5 近乎无损，m = 1 才真退化
+```
+
+#### P★.3 配置形态：FocusSpec（一个抽象同时覆盖"集合"与"分布"）
+
+```
+FocusSpec: items = {name: weight}  +  default: float
+  default = 0  → 闭集：未列出 = 排除（= 原 allowlist 语义 + 权重能力）
+  default > 0  → 开集：未列出按 default 参与
+```
+
+| 现状字段（7 个） | 终态字段（3 个 + default） | 说明 |
+|:--|:--|:--|
+| `group_weights` + `mode` | `shape_focus`（+ `mode` 预设短路） | 形状层概率 |
+| `ts_weights` / `math_weights` | `func_focus.categories` | 分类概率（不再隐式 2 类） |
+| `func_allowlist` | `func_focus.primitives` + `default=0` | 无需独立字段 |
+| `var_weights` / `var_allowlist` | `var_focus`（`default` 决定软/硬） | 二者本是同一维度的两种强度 |
+
+```python
+# 目标用法（单变量 / 少数变量 → 指定算法范围）
+TreeGenConfig(
+    var_focus   = {'HIGH': 1.0},                    # 闭集 ⇒ 自动剔除 7 个多变量原语
+    func_focus  = {'categories':  {'ta': 30, 'ts': 20},        # 分类概率（未列出=0）
+                   'primitives':  {'ta': {'natr': 3, 'atr': 1}}},  # 分类内 strict；'ts' 未给 ⇒ 自动等权
+    shape_focus = {'func': 45, 'comparison': 15, 'logic': 13,
+                   'binary_op': 13, 'unary_op': 9, 'ternary': 5},
+)
+```
+
+**用户两条聚焦诉求的落地**：① "分类概率 + 自动适配分类的函数" ⇒ `categories` 给权重、该分类内自动等权；② "显式列出分类下的原语、按显式概率" ⇒ `primitives` 出现即 strict。
+
+#### P★.4 四条铁律
+
+| # | 铁律 | 说明 |
+|:-:|:--|:--|
+| 1 | **闭集才可控** | `default=0` 触发 L2 适配 ⇒ 表达式的变量分布 100% 由声明决定；想"压低但保留"就把低频变量**显式**列小权重，不用 `default` 隐式兜底。**不做软聚焦 / 不做 `var_affinity`**（用户 2026-09-14 拍板） |
+| 2 | **显式 > 默认** | 任一层给出显式值后，未列出项 = `default`，**不回落引擎默认**；默认值必须打日志 |
+| 3 | **冲突必报错** | 聚焦原语被 L2 剔除（如 `{HIGH}` + 聚焦 `natr`）、未注册名、空集 → 启动期 `ValueError`，附缺哪些变量 |
+| 4 | **范围可验证** | `describe_scope(cfg)` 输出实际生效范围 + 采样变量频率核验（设定 vs 实测），杜绝静默失效 |
+
+#### P★.5 改造清单（分三步，可独立验收）
+
+**第一步 · 机制补全（不含新字段，风险最低）**
+1. `TreeGenConfig.__post_init__` 加 L2 适配（照抄 MCTS v1 `auto_filter_funcs` 范式）：`var_allowlist` 非空 → 按 `data_vars ⊆ allowlist` 过滤 `ts_weights`/`math_weights`
+2. 新增 `utils/gp/v51/scope.py`：`resolve_scope(cfg)`（单一路径解析候选池，含黑名单优先、空集报错）+ `describe_scope(cfg, n_samples)`
+3. 三条注入路径统一走 `resolve_scope`（主路径 / 探索通道 / 变异替换子树）
+
+**第二步 · 聚焦字段**
+4. `config.py` 加 `FocusSpec` + `shape_focus` / `func_focus` / `var_focus`；旧字段在 `__post_init__` **归一化**为新字段（对外只读新字段，标 legacy）
+5. `tree_gen.py`：`_grow_tree` 的 func 分支拆"分类 → 原语"两级；`_random_call` 从合并池采样（消除两池分离与 math 优待）
+6. 启动校验：未注册分类/原语名、聚焦与 L2 冲突、全零权重
+
+**第三步 · 收尾**
+7. `describe_scope` 纳入 GP 实验标准动作（实验前打印范围摘要）
+8. 旧字段硬删除（待外部脚本迁移完成；符合 `AGENTS.md`"不留别名"原则）
+
+#### P★.6 验收标准（可量化）
+
+| 项 | 方法 | 标准 |
+|:--|:--|:--|
+| 机制验证 | 复跑 8 变体（`_gp_focus_audit.py`） | L1–L4/V1/V2 **全部符合期望**（含"裸默认不含 `granger_f`"、"空集报错"、"`allowlist` 严格生效"） |
+| 变量适配 | 单变量 / HLC / 量价额 三场景 | 剔除 7 / 2 / 5，且"保留中自带变量型 = 无"（该场景下） |
+| 变量频率 | 采样 500 棵树 | 设定 vs 实测偏差 **≤ ±10%**（闭集场景）；开集场景**必须给出偏差警告** |
+| 冲突报错 | 3 类冲突各 1 例 | 报错信息含缺失变量清单 |
+| 全链路 | 窄聚焦跑完整 GP（1000 评估） | 无异常、无 NaN 污染、**全体个体函数集 ⊆ 声明集**（种子除外，需记录） |
+| 兼容 | legacy 配置归一化后跑基线 | 与旧版结果一致（回归） |
+
+#### P★.7 研究计划：聚焦宽度 vs 搜索能力（"重点研究"落地）
+
+| 实验 | 内容 | 回答 |
+|:--|:--|:--|
+| **E1** | 窄聚焦 + 完整 GP，收集全体个体 → 断言函数集 ⊆ 声明集 | 机制是否真的闭合 |
+| **E2** | 聚焦宽度 3 / 8 / 15 / 30 / 全池 × 3 种子 × 同预算，比 best fitness 分布 + 收敛代数 | **"多严才不伤效果"**（理论预期：m ≥ 5 近乎无损，m = 1 退化） |
+| **E3** | 同预算下：`func_focus` 严格 vs 无聚焦，比样本外 SR | 聚焦是否**提升**泛化（不只是不伤） |
+
+> **与 P0/P1 的关系**：P★ 是"搜索空间的定义"，P0（条件关系原语）是"空间里的新算子"，P1（因果检验）是"空间外的人工诊断工具"。**P★ 先行**——它决定后续所有实验的可解释性。
+
+#### P★.8 实施记录（2026-09-14，契约7 + GP v51 + MCTS 集合档）
+
+| 交付 | 内容 | 验收 |
+|:--|:--|:--|
+| **契约 7 规范** | `utils/search/规范架构.md` §8（8.1–8.9）：三不变量 / 两层数据模型 / 两形态与混用 / 两档同构 / **原则 V** / 解析链 / 引擎能力矩阵 / 双道闸 / 报告与版本演进 | 编号自洽（8.x / 9.x / 10.x） |
+| **范围语义实现** | `utils/ast/constraints.py`「范围语义」段：`PrimitiveScope` / `CategoryScope` / `ScopeSpec` / `ResolvedScope` + `resolve_scope` / `describe_scope` / `flatten_functions` / `to_syntax_constraint` / `non_searchable_functions`（零引擎依赖，注册表惰性注入） | `tmp/_scope_selftest.py` **26/26** |
+| **GP 默认值安全化** | 默认池 = 6 个可搜索分类并集（不含诊断类）；**删除全池兜底**；`__post_init__` 启动校验（未注册名 / 白名单无可用项 / 未注册变量名）；顺带修 `group_weights=None` 裸默认崩溃 | `tmp/_gp_default_safe_check.py` **15/15** |
+| **GP 两级采样** | `chosen` **分类路由**（分类 → 细分原语），消除"两池合一"——math 单函数 1.8 倍优待 → **1.00**；legacy 归一化（显式池=扁平式 / 默认池=分层式）；`_random_variable` 尊重变量闭集 | `tmp/_gp_two_layer_check.py` **11/11** |
+| **GP 验证侧双道闸** | 引擎自动注入 `SyntaxConstraint`；种子/motif 越界记录（`_scope_outside` → archive meta）；**修既有缺陷**：`_constraint_check` 原把字符串传给期望 AST 的检查器（启用约束即杀全种群） | 同上 T4.1–T4.5 |
+| **MCTS 集合档** | `ActionConfig.from_scope(resolved)`：展平候选 + 变量集透传 + 排序可复现；权重未被消费时记日志（契约7 §8.7） | `tmp/_mcts_scope_check.py` **6/6**（119 节点子集断言） |
+| **自检常驻** | `tmp/_gp_focus_audit.py` 升级为**断言版**；`tmp/_scope_freq_check.py` 频率核验（分类比值 设定 1.50 / 实测 **1.56**） | 全绿 |
+
+**本次顺带修复的既有缺陷**：① `SyntaxConstraint.check` 把**空集合**当"不限制"（静默放行一切，与"空范围=禁止一切"冲突）；② `population._constraint_check` 传字符串给期望 AST 的检查器；③ `TreeGenConfig` 裸默认崩溃（`group_weights=None`）。
+
+**未实施（留待后续）**：MCTS 概率聚焦（`structural_prior` 扩展点，见契约7 §8.7 注）；legacy 字段的最终删除（待外部脚本迁移完成）。
+
+---
+
 ### P0 — 条件关系原语（新增，最高优先）
 
 | 项 | 内容 |
@@ -413,6 +561,7 @@ tdx     ─┘                └ vector: 矩阵          └因子: FactorExpre
 
 | 优先级 | 项目 | 证据支持 | 依赖 | 层 |
 |:------:|------|:--------:|------|:--:|
+| **P★** | **GP v51 聚焦架构（基础核心）** | **8 变体实测 + 变量适配实测** | 无 | ft2 core |
 | **P0** | 条件关系原语（bucket/group_agg） | 缺口已核验 | 无 | ft2 core |
 | **P1** | 因果检验原语（granger_f）✅**已实施** | scipy/numba 就绪 + 18/18 验收 | 无 | ft2 core |
 | **P2** | d2.top 缺口体检 | 已知坑 + tdx 先例 | 无 | d2 |
@@ -425,6 +574,7 @@ tdx     ─┘                └ vector: 矩阵          └因子: FactorExpre
 
 ```
 影响力 ↑
+  P★ 聚焦架构 ●●●（基础核心：决定搜索空间的定义与实验可解释性）
   P0 条件关系 ●
   P1 因果检验 ●●
   P2 数据质量 ●●
@@ -537,13 +687,11 @@ P6 跨周期诊断
    接受，但**不复用 `ts_function` 分类**，而是新增独立分类 `stat_function`
    —— 该分类不在 GP 默认权重池的遍历范围内，故**可被 DSL/ICValidator 直接调用，但不会被 GP 随机采样**。
    ⚠️ 引入方式见上方 §〇.6 订正：`func_allowlist` 只减不增，不能把本类拉入 GP（新登记为 §九 问题 4）。
-4. **是否修 `tree_gen._random_call` 的 `func_allowlist` 语义**（2026-09-14 实测发现，**既有缺陷非本次引入**）：
-   现语义为"只减不增 + 无交集时静默回退全池"，导致两个后果：
-   ① `allowlist={'granger_f','ts_mean'}` 时 `granger_f` 被**静默丢弃**（实测唯一函数数 20，无 granger_f）；
-   ② `allowlist={'granger_f'}` 与池全无交集 → **静默回退为全池搜索**（实测唯一函数数 89），
-   用户以为限制了搜索空间，实际没有。
-   建议修法：候选 = `allowlist ∩ FUNC_REGISTRY`，权重取自当期池、池外给 1.0（保留"限定"语义并允许引入池外函数）。
-   影响面：所有使用 `func_allowlist` 的 GP 调用方 → **需用户确认后再改**。
+4. ~~**是否修 `tree_gen._random_call` 的 `func_allowlist` 语义**~~ → **✅ 已并入 §P★（2026-09-14 用户拍板）**：
+   原缺陷（只减不增 + 无交集静默回退全池）不再是"是否修"的问题 —— 用户已确认 P★ 聚焦架构：
+   `func_allowlist` 由 `func_focus`（FocusSpec）取代，语义 = 显式集合 + 空集报错 + 黑名单优先；
+   变量侧 `var_weights`/`var_allowlist` 合并为 `var_focus`（`default` 决定闭集/开集）。
+   实施见 §P★.5（分三步），验收见 §P★.6。
 5. **MCTS 侧不受分类隔离保护**（2026-09-14 实测发现 → **已修复**）：
    `stat_function` 的隔离**只对 GP 生效**。MCTS 的函数池来自 `ActionConfig.allowed_functions`，
    与 `FUNC_CATEGORIES` 完全无关：
