@@ -126,3 +126,74 @@ DESCRIPTIONS: Dict[str, str] = {
     'granger_f':      '滚动 Granger 因果 F 检验（x 是否为 y 的因），返回 −log10(p)：越大证据越强；'
                       'NaN=冷启动/样本不足。诊断工具，禁入 GP 循环（见 ft2优化方案 §P1）。',
 }
+
+
+# ============================================================
+# 业务族（横跨 category 边界）— 业务视角的分组
+# ============================================================
+# [定位] 2026-09-14：`category` 是"实现来源"分组（talib / 自研 ts_ / 数学），
+#   不是业务逻辑——例如"趋势"这件事，`ta` 的 ema 与 `ts` 的 ts_slope 本该在一起。
+#   本表提供**业务视角分组**（12 族，每个都是能脱口而出的词）：
+#     ① 手册按业务族重排 → 智能体/人"一眼看全某类工具"
+#     ② 将来若需"按业务族聚焦"，数据已就绪
+#   **不替代 category**：建池 / 隔离 / category_weights 仍用 category。
+BUSINESS_GROUP_TITLES: Dict[str, str] = {
+    'trend':         '趋势 / 均线',
+    'momentum':      '动量 / 振荡',
+    'volatility':    '波动 / 风险',
+    'volume':        '量能',
+    'location':      '位置 / 极值 / 标准化',
+    'relation':      '关系 / 回归',
+    'stats':         '基础统计',
+    'confirm':       '形态确认',
+    'transform':     '变换 / 预处理',
+    'cross_section': '截面（需 2D 面板）',
+    'math':          '数学（逐元素）',
+    'diagnostic':    '诊断（不进池）',
+}
+
+BUSINESS_GROUPS: Dict[str, str] = {
+    # ── 趋势 / 均线（含 ts 的回归族与 ta 的均线族）──
+    'ts_slope': 'trend', 'ts_intercept': 'trend', 'ts_predict': 'trend', 'ts_rsq': 'trend',
+    'ema': 'trend', 'wma': 'trend', 'dema': 'trend', 'kama': 'trend', 'trima': 'trend',
+    'tsf': 'trend', 'linearreg': 'trend', 'adx': 'trend',
+    # ─ 动量 / 振荡 ──
+    'ts_delta': 'momentum', 'ts_roc': 'momentum',
+    'rsi': 'momentum', 'macd': 'momentum', 'cci': 'momentum',
+    # ── 波动 / 风险 ──
+    'ts_std': 'volatility', 'ts_var': 'volatility',
+    'atr': 'volatility', 'atr_sma': 'volatility', 'natr': 'volatility',
+    'stddev': 'volatility', 'var': 'volatility', 'hv': 'volatility', 'bb_width': 'volatility',
+    # ── 量能 ──
+    'vol_ratio': 'volume', 'amt_ratio': 'volume',
+    # ── 位置 / 极值 / 标准化 ──
+    'ts_rank': 'location', 'ts_zscore': 'location', 'ts_scale': 'location',
+    'ts_quantile': 'location', 'ts_max': 'location', 'ts_min': 'location',
+    'ts_argmax': 'location', 'ts_argmin': 'location', 'ts_av_diff': 'location',
+    # ── 关系 / 回归 ──
+    'ts_corr': 'relation', 'ts_cov': 'relation', 'ts_autocorr': 'relation',
+    'ts_resid': 'relation', 'ts_ar_resid': 'relation', 'beta': 'relation',
+    'reg_slope': 'relation', 'reg_intercept': 'relation', 'reg_resid': 'relation',
+    'reg_predict': 'relation', 'reg_rsq': 'relation',
+    # ── 基础统计 ──
+    'ts_mean': 'stats', 'ts_median': 'stats', 'ts_sum': 'stats', 'ts_product': 'stats',
+    'ts_skew': 'stats', 'ts_kurt': 'stats',
+    'expanding_mean': 'stats', 'expanding_median': 'stats', 'expanding_std': 'stats',
+    'expanding_percentile': 'stats',
+    # ── 形态确认 ──
+    'persist': 'confirm', 'ts_step': 'confirm', 'ts_hump': 'confirm',
+    # ─ 变换 / 预处理 ──
+    'logret': 'transform', 'ts_delay': 'transform', 'ts_decay_linear': 'transform',
+    'wilder_smooth': 'transform',
+    # ── 截面 ──
+    'cs_rank': 'cross_section', 'cs_zscore': 'cross_section', 'cs_scale': 'cross_section',
+    'cs_winsorize': 'cross_section', 'cs_quantile': 'cross_section',
+    'cs_normalize': 'cross_section',
+    # ── 数学 ─
+    'abs': 'math', 'cos': 'math', 'exp': 'math', 'gauss': 'math', 'log': 'math',
+    'max': 'math', 'min': 'math', 'neg': 'math', 'p4': 'math', 'relu': 'math',
+    'sigmoid': 'math', 'sign': 'math', 'signed_power': 'math', 'sin': 'math',
+    'softsign': 'math', 'sqrt': 'math', 'square_sigmoid': 'math', 'tanh': 'math',
+    # ── 诊断 ──
+    'granger_f': 'diagnostic',
+}
