@@ -112,6 +112,16 @@ FUNC_CATEGORIES: Dict[str, List[str]] = {}
 VALID_FUNC_CATEGORIES = frozenset([
     'ts_function', 'cs_function', 'math_function',
     'ta_function', 'feature_function',
+    # [新增] 2026-09-14 统计检验类 (如 granger_f 因果检验)。
+    #   独立分类的目的: GP 默认权重池只从上面 4 类构建
+    #   (见 gp/v51/config.get_full_default_weights), 故本类**不会被 GP 自动采样**。
+    #   主用途 = DSL / ICValidator 直接调用 (诊断层), 不经 GP。
+    #   [已知缺口] 2026-09-14 实测: func_allowlist **只减不增** ——
+    #     tree_gen._random_call 仅当"白名单与当期池有交集"时才收窄候选,
+    #     池外函数(如本类)无法被拉入; 若白名单与池**全无交集**, 反而静默回退为全池搜索。
+    #     要在 GP 内使用本类, 目前只能 TreeGenConfig(ts_weights={}, func_allowlist={'...'}),
+    #     代价是同时放弃全部 ts_function。根治需改 _random_call 候选构造语义(见 ft2优化方案.md)。
+    'stat_function',
 ])
 
 
@@ -314,6 +324,18 @@ register('var', _feature_var, 'ta_function', param_pool=[10, 20])
 register('linearreg', _feature_linearreg, 'ta_function', param_pool=[10, 20])
 register('vol_ratio', _feature_vol_ratio, 'ta_function', param_pool=[(5, 20)], data_vars=['CLOSE', 'VOLUME'])
 register('amt_ratio', _feature_amt_ratio, 'ta_function', param_pool=[(5, 20)], data_vars=['AMOUNT'])
+
+# ── 统计检验 (stat_function — 不进 GP 默认搜索池; 引入方式与限制见 VALID_FUNC_CATEGORIES 上方注释) ──
+# [新增] 2026-09-14 因果检验原语: 滚动 Granger 因果 F 检验 (方向 x → y)
+#   返回 -log10(p) 序列, 越大因果证据越强。
+#   参数建议: d=60,p=5 → df2=44;  d=120,p=5 → df2=104;  d=60,p=10 → df2=29。
+#   因果族**仅此一个实现** (传递熵/卡尔曼已评估为不实现, 见 ft2优化方案.md §〇.5)。
+#   实现细节 / 统计陷阱 / 跨周期用法 见 functions.granger_f 文档字符串。
+register('granger_f', granger_f, 'stat_function',
+         data_args=2,
+         param_pool=[(60, 5), (120, 5), (60, 10), (120, 10)],
+         description='滚动 Granger 因果检验 (x 是否为 y 的因), 返回 -log10(p), '
+                     '越大因果证据越强; NaN=冷启动/样本不足')
 
 # ── 旧名别名 ──
 # [调整] 2026-07-17 param_pool 对齐主函数, 保持一致性

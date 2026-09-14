@@ -5,7 +5,9 @@ utils/ast/functions.py — 原语层 (公共基础设施)
 
 在五层架构中的位置: 第2层(原语) — 定义"能算什么"
 
-  函数定义 = 88 个 | FUNC_REGISTRY 条目 = 92 个 (含 4 别名)
+  函数定义 = 89 个 | FUNC_REGISTRY 条目 = 94 个 (含 4 别名 + 1 宏 beta)
+  [新增] 2026-09-14 granger_f: 函数定义 88→89, 条目 93→94
+           (此前文档计数 92 已偏低 1, 以源码实测为准)
 
 ═══════════════════════════════════════════════════════════════
 命名规范 (对齐 WQ101 行业标准)
@@ -54,7 +56,7 @@ utils/ast/functions.py — 原语层 (公共基础设施)
   - 1D 数组输入, 1D 数组输出 (由上层逐列调用实现 2D 面板)
 
 ═══════════════════════════════════════════════════════════════
-现有函数清单 (92 个 FUNC_REGISTRY 条目, 按分类)
+现有函数清单 (94 个 FUNC_REGISTRY 条目, 按分类)
 
   ┌─ 内部工具 (3)
   │  _rolling / _expanding / _persist
@@ -89,6 +91,10 @@ utils/ast/functions.py — 原语层 (公共基础设施)
 
   ├─ 信号 (1)
   │  persist
+
+  ├─ 统计检验 stat_ (1) — [新增] 2026-09-14, 不进 GP 默认搜索池
+  │  granger_f(x, y, d, lag)  滚动 Granger 因果 F 检验 → -log10(p)
+  │                           (方向 x→y; 诊断层工具, 非信号生成器)
 
   ├─ 特征 ta-lib (21)
   │  趋势:      ema / wma / dema / kama / trima / tsf / linearreg
@@ -1746,6 +1752,283 @@ def _feature_amt_ratio(amount: np.ndarray, short: int = 5, long: int = 20) -> np
     #        不填 0 伪装"低额比"; 顺带消除 ts_mean(a,long) 重复调用
     with np.errstate(invalid='ignore', divide='ignore'):
         return np.where(ml > 0, ms / ml, np.nan)
+
+
+# ============================================================
+# 模块九: 统计检验类原语 (stat_function — 不进 GP 默认搜索池)
+# ============================================================
+#
+# [新增] 2026-09-14 因果检验: 滚动 Granger 因果 F 检验 (granger_f)
+#
+#   背景: 原语层原本只有 ts_corr / ts_cov (同期相关, 对称), 无法区分
+#         "量驱动价 (有向因果)" 与 "量价同期共振 (非因果)"。
+#
+#   ts_corr(x, y, d)      → 同期相关, 对称, 无方向
+#   granger_f(x, y, d, p) → 有向预测力, 不对称: "x 是否为 y 的 Granger 因"
+#
+#   统计口径 (与 statsmodels.grangercausalitytests 的 ssr_ftest 同构):
+#     受限模型   : y_t = a0 + Σ_{i=1..p} a_i·y_{t-i}
+#     非受限模型 : y_t = a0 + Σ a_i·y_{t-i} + Σ b_i·x_{t-i}
+#     原假设 H0  : b_1 = ... = b_p = 0 (x 的滞后项对预测 y 无增量贡献)
+#     F = ((SSR_r - SSR_u) / p) / (SSR_u / df2),  df2 = n - (2p + 1)
+#     两个模型共用同一样本 (common sample) → SSR 可比, 避免样本差异污染 F。
+#
+#   返回值: -log10(p_value), 越大表示"x Granger-cause y"的证据越强。
+#           0   = 无证据 (F=0 ⇒ p=1);
+#           300 = 数值上限 (p 下溢到 1e-300);
+#           NaN = 冷启动 (前 d-1 点) / 有效样本不足 / 数值奇异 / y 为常数。
+#
+#   统计注意事项 (使用方必读, 陷阱已内建说明):
+#     1. 窗口 d 内有效回归行 n = d - p ⇒ df2 = d - 3p - 1。
+#        需 d ≥ 3p + 6; **推荐 df2 ≥ 20 (即 d ≥ 3p + 21)**;
+#        例: d=60,p=5 → df2=44 ✓;  d=60,p=10 → df2=29 ✓。
+#        df2 < 5 时本原语直接返回 NaN, 拒绝输出不可靠统计量。
+#     2. 滚动窗口之间互相重叠 ⇒ 相邻时点的输出强相关。
+#        **禁止**用"输出序列里有多少个 > 2"来推断 (伪重复);
+#        正确判据 = 序列中位数 / 显著比例, 并与**白噪声基准**对照。
+#     3. 跨周期检验: 请先在**数据层做非重叠重采样**, 再调用本原语。
+#        **不要**用 ts_mean(x, 5) 模拟周频 —— 滚动均值会让窗口重叠加剧, 虚高显著性。
+#
+#   复杂度: 滑动累加正规方程 O(T·(2p+1)²) + 每窗消元 O((2p+1)³)。
+#           (d=60,p=5,T≈1500 约 1ms 量级, 比 ts_corr 慢约两个数量级
+#            ⇒ 故独立 stat_function 分类, 不进 GP 默认搜索池)
+
+
+@njit(cache=True)
+def _accum_row(S, b, Z, t, yv, ku, sign):
+    """把第 t 行设计向量累加(+1)/扣除(-1)到正规方程 S/β 中。
+
+    [新增] 2026-09-14 滑动窗口累加子程序 (numba 不支持闭包改外部变量, 故独立成节)
+    sign = +1.0 表示进入窗口, -1.0 表示离开窗口。
+    """
+    for r in range(ku):
+        zr = Z[t, r]
+        for c in range(ku):
+            S[r, c] += sign * zr * Z[t, c]
+        b[r] += sign * zr * yv[t]
+
+
+@njit(cache=True)
+def _solve_normal_eq(S, b, k, syy):
+    """解正规方程 S·β = b (高斯消元 + 部分主元), 返回 OLS 残差平方和 SSR。
+
+    恒等式: SSR = y'y - β'X'y = syy - β'b  (含截距 OLS 成立)
+    奇异 (主元 < 1e-12) → 返回 -1.0, 由调用方转为 NaN。
+
+    [新增] 2026-09-14 纯 numba 实现, 避免在 @njit 内核里依赖 np.linalg/scipy。
+    """
+    A = np.empty((k, k + 1))
+    for r in range(k):
+        for c in range(k):
+            A[r, c] = S[r, c]
+        A[r, k] = b[r]
+
+    for col in range(k):
+        # 部分主元: 选绝对值最大的行, 提升数值稳定性
+        piv = col
+        best = abs(A[col, col])
+        for r in range(col + 1, k):
+            v = abs(A[r, col])
+            if v > best:
+                best = v
+                piv = r
+        if best < 1e-12:
+            return -1.0
+        if piv != col:
+            for c in range(col, k + 1):
+                tmp = A[col, c]
+                A[col, c] = A[piv, c]
+                A[piv, c] = tmp
+        pv = A[col, col]
+        for r in range(col + 1, k):
+            f = A[r, col] / pv
+            if f != 0.0:
+                for c in range(col, k + 1):
+                    A[r, c] -= f * A[col, c]
+
+    beta = np.empty(k)
+    for r in range(k - 1, -1, -1):
+        s = A[r, k]
+        for c in range(r + 1, k):
+            s -= A[r, c] * beta[c]
+        beta[r] = s / A[r, r]
+
+    ssr = syy
+    for r in range(k):
+        ssr -= beta[r] * b[r]
+    return ssr
+
+
+@njit(cache=True)
+def _granger_f_core(x, y, d, p):
+    """滚动 Granger F 统计量内核 → (F, df2)。
+
+    受限模型 = 非受限设计矩阵的**前 p+1 列** (截距 + y 滞后),
+    故只需累加一份 (2p+1) 阶正规方程, 受限模型取其左上 (p+1)×(p+1) 子块。
+
+    [新增] 2026-09-14 因果检验内核。
+    """
+    n_total = len(y)
+    F_out = np.full(n_total, np.nan)
+    df2_out = np.full(n_total, np.nan)
+    ku = 2 * p + 1
+    kr = p + 1
+
+    # 参数下限: d > p (窗口内至少 1 行有效) 且 df2 = d-3p-1 >= 5
+    if d <= p or d - 3 * p - 1 < 5:
+        return F_out, df2_out
+
+    # 1) 预计算设计矩阵 Z[t] = [1, y_{t-1..t-p}, x_{t-1..t-p}] 与有效性标记
+    #    有效性: y[t] 及两族滞后项全部非 NaN (两模型共用样本 ⇒ 一次判定)
+    Z = np.zeros((n_total, ku))
+    ok = np.zeros(n_total, dtype=np.int64)
+    for t in range(p, n_total):
+        good = not np.isnan(y[t])
+        if good:
+            for j in range(1, p + 1):
+                if np.isnan(y[t - j]) or np.isnan(x[t - j]):
+                    good = False
+                    break
+        if good:
+            Z[t, 0] = 1.0
+            for j in range(1, p + 1):
+                Z[t, j] = y[t - j]
+                Z[t, p + j] = x[t - j]
+            ok[t] = 1
+
+    # 2) 滑动累加正规方程 S(ku×ku) / b(ku) / syy / cnt
+    S = np.zeros((ku, ku))
+    b = np.zeros(ku)
+    syy = 0.0
+    cnt = 0
+
+    # 初始窗口 i = d-1 覆盖回归行 t ∈ [p, d-1]
+    for t in range(p, d):
+        if ok[t] == 1:
+            _accum_row(S, b, Z, t, y, ku, 1.0)
+            syy += y[t] * y[t]
+            cnt += 1
+
+    for i in range(d - 1, n_total):
+        if i > d - 1:
+            # 进入窗口: 行 i;  离开窗口: 行 i-d+p
+            if ok[i] == 1:
+                _accum_row(S, b, Z, i, y, ku, 1.0)
+                syy += y[i] * y[i]
+                cnt += 1
+            rem = i - d + p
+            if rem >= p and ok[rem] == 1:
+                _accum_row(S, b, Z, rem, y, ku, -1.0)
+                syy -= y[rem] * y[rem]
+                cnt -= 1
+
+        df2 = cnt - ku
+        # y 为常数 (syy<=0) / 样本不足 ⇒ 拒绝给出统计量
+        if df2 >= 5 and cnt >= kr + 5 and syy > 0.0:
+            ssr_u = _solve_normal_eq(S, b, ku, syy)
+            if ssr_u >= 0.0:
+                # 受限模型: 取左上 kr×kr 子块 (显式拷贝, 避免非连续视图)
+                S_r = np.empty((kr, kr))
+                for r in range(kr):
+                    for c in range(kr):
+                        S_r[r, c] = S[r, c]
+                b_r = np.empty(kr)
+                for r in range(kr):
+                    b_r[r] = b[r]
+                ssr_r = _solve_normal_eq(S_r, b_r, kr, syy)
+                if ssr_r >= 0.0:
+                    num = ssr_r - ssr_u
+                    if num < 0.0:
+                        num = 0.0  # 浮点误差容许: 嵌套模型必有 SSR_r >= SSR_u
+                    if ssr_u > 1e-300:
+                        F_out[i] = (num / p) / (ssr_u / df2)
+                        df2_out[i] = df2
+
+    return F_out, df2_out
+
+
+def granger_f(x, y, d=60, lag=5):
+    """滚动 Granger 因果 F 检验: "x 是否为 y 的 Granger 因" (方向 x → y)。
+
+    [新增] 2026-09-14 因果检验原语 (stat_function 分类, 不进 GP 默认搜索池)。
+
+    Args:
+        x:   候选"因"序列 (1D), 如 VOLUME / AMOUNT
+        y:   被预测序列 (1D), 如 CLOSE / RETURNS
+        d:   滚动窗口长度 (bar 数), 默认 60
+        lag: 滞后阶数 p, 默认 5
+
+    Returns:
+        np.ndarray (与输入等长): -log10(p_value), 越大因果证据越强。
+        NaN 的四种来源:
+          ① 冷启动 (前 d-1 点);
+          ② 有效样本不足 (df2 = d-3p-1 < 5);
+          ③ 数值奇异 (滚动窗内设计矩阵退化, 如 y 在窗内为常数);
+          ④ **[边界] x 恰为 y 的滞后 k 位且 k < p**: 此时 x 的滞后项
+             x_{t-i} = y_{t-k-i} 与受限模型的自回归项 y_{t-1..t-p} **完全重复**,
+             设计矩阵精确奇异 ⇒ 该窗全为 NaN (实测 k≥p 即恢复正常)。
+             语义上"测 y 对自身滞后的因果"本不成立, 故返回 NaN 属安全失败;
+             但**全 NaN 是静默的**, 若结果意外全空请先排查此项。
+             [实测 2026-09-14] p=5 时 k=1,2,3,4 全 NaN, k=5,6,10 正常。
+
+    参数选择 (实测功效曲线, 2026-09-14):
+        滚动窗口 Granger 功效依赖 df2 = d-3p-1, **默认 d=60 偏保守**。
+        同一 DGP (N=1750, p=5) 下稳定检出所需的真实效应 beta:
+          d=60  → beta≈0.32    (额外解释力 ~10%)
+          d=120 → beta≈0.20    (~4%)
+          d=250 → beta≈0.13    (~1.7%)
+        ⇒ 下结论(尤其"不显著"类结论)时建议 **d 取 120~250**;
+          用 d=60 得到的"不显著"不能排除 10% 量级的弱因果。
+          上表即 **MDE (最小可检出效应)**; 完整论证见 `ft2/量价因果检验报告.md`。
+
+    用法 (DSL):
+        "granger_f(VOLUME, CLOSE, 60, 5) > 2"     # p < 0.01: 量 → 价
+        "granger_f(CLOSE, VOLUME, 60, 5) > 2"     # 反向: 价 → 量
+    两个方向结论可以相反 —— 这正是它相对 ts_corr (对称相关) 的核心价值。
+
+    注意: 本原语**不**跨周期; 需要周频/双周频结论时, 请先做数据层非重叠重采样,
+          再对重采样后的序列调用 (禁止用 ts_mean 模拟周期, 会虚高显著性)。
+
+    GP 可用性 (实测 2026-09-14):
+        本原语属 `stat_function`, **不在 GP 默认搜索池**, 且 `func_allowlist` **无法**把它引入
+        (该参数是"只减不增"的过滤器, 池外函数拉不进来)。
+        要在 GP 内使用, 唯一路径 = `TreeGenConfig(ts_weights={}, func_allowlist={'granger_f'})`
+        (清空 ts 池以触发 `_random_call` 的 allowlist 分支), 代价是同时放弃全部 ts_function。
+        设计意图是"诊断层工具不应被 GP 随机嵌进信号树", 故默认路径不可用属预期;
+        需在 GP 内做因果门控时再按上述方式显式打开。
+    """
+    x = np.asarray(x, dtype=float)
+    y = np.asarray(y, dtype=float)
+    if x.ndim != 1 or y.ndim != 1:
+        raise ValueError(
+            f"granger_f 只接受 1D 数组, 收到 x.ndim={x.ndim}, y.ndim={y.ndim}。"
+            f"2D 面板需逐列调用。"
+        )
+    if x.shape[0] != y.shape[0]:
+        raise ValueError(
+            f"granger_f 需要等长序列, 收到 len(x)={x.shape[0]}, len(y)={y.shape[0]}"
+        )
+    d = _validate_window(d, 'granger_f')
+    p = _validate_window(lag, 'granger_f')
+    if p > 12:
+        raise ValueError(
+            f"granger_f 滞后阶数 lag={lag} 过大 (上限 12, 否则 (2p+1) 阶矩阵消元开销失控)"
+        )
+
+    F, df2 = _granger_f_core(x, y, d, p)
+
+    out = np.full(y.shape[0], np.nan)
+    m = np.isfinite(F) & np.isfinite(df2)
+    if m.any():
+        # [新增] 2026-09-14 惰性导入: 仅本原语需要 scipy, ft2 核心默认不引入 scipy 依赖
+        # 说明: scipy.stats 首次导入约 0.8s (一次性, 每进程只付一次);
+        #       ICValidator 等已有模块也依赖 scipy, 常规分析流程中该成本常已被摊掉。
+        from scipy import stats as _st
+        with np.errstate(invalid='ignore', under='ignore'):
+            pv = _st.f.sf(F[m], p, df2[m])
+        # p 下溢 → 上限 300 (对应 p ≤ 1e-300), 避免 inf 污染下游
+        out[m] = -np.log10(np.clip(pv, 1e-300, 1.0))
+    return out
 
 
 # [重构] 2026-07-15 模块九~十一 (注册/变量/用户API) 已移到 registry.py

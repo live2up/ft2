@@ -56,13 +56,10 @@ def get_functions_except(*exclude_categories: str) -> Set[str]:
 
 
 def _get_default_functions() -> Set[str]:
-    """从 FUNC_REGISTRY 获取所有 data_args > 0 的非宏函数。"""
-    try:
-        from utils.ast.v2.registry import FUNC_REGISTRY
-        return {name for name, spec in FUNC_REGISTRY.items()
-                if spec.data_args > 0 and not spec.macro_body}
-    except ImportError:
-        return set(_DEFAULT_FUNCTIONS_FALLBACK)
+    """按 GP 分类获取构建块函数集（排除 stat_function 等诊断类）。"""
+    return get_functions_by_category('ts_function', 'cs_function',
+                                       'ta_function', 'feature_function',
+                                       'math_function')
 
 
 def _filter_funcs_by_vars(allowed_functions: Set[str],
