@@ -30,41 +30,243 @@ __all__ = ['EvolutionConfig', 'Individual', 'TreeGenConfig']
 GP_VARIABLES = ['CLOSE', 'OPEN', 'HIGH', 'LOW', 'VOLUME', 'AMOUNT']
 GP_CONSTANTS = [0.0, 0.5, 1.0, -1.0, 2.0, 0.01, 0.02, 0.05, 1.5, 3.0]
 
+# 形状层默认权重（节点类型分布；函数类合计 45%）
+_DEFAULT_GROUP_WEIGHTS: Dict[str, float] = {
+    'ts_function': 30, 'math_function': 15, 'comparison': 15,
+    'logic': 13, 'binary_op': 13, 'unary_op': 9, 'ternary': 5,
+}
+
+# 安全默认池的遍历范围：只含"可搜索分类"（排除诊断/评价类 stat_function）
+# [新增] 2026-09-14 契约7 §8.6 ③：诊断类永不进池；与 utils/ast/constraints.py 的
+#   _NON_SEARCHABLE_CATEGORIES 对齐（那边负责范围解析时的硬黑名单）。
+_SEARCHABLE_GROUPS: tuple = (
+    'ts_function', 'cs_function', 'ta_function', 'feature_function',
+    'signal_function', 'math_function',
+)
+
+
+def _get_funcs_by_group(group_name: str) -> list:
+    """从 FUNC_CATEGORIES 获取指定分类下的函数名列表。"""
+    from utils.ast.v2.registry import FUNC_CATEGORIES
+    return sorted(set(FUNC_CATEGORIES.get(group_name, [])))
+
+
+def get_full_default_weights() -> dict:
+    """完整默认权重（安全池）：遍历可搜索分类，全部函数等权 1.0。
+
+    [修复] 2026-09-14 不再以 DEFAULT_TREE_GEN_CONFIG 的空字典为起点。
+      原实现有两处问题：
+        ① "默认池"与"配置模板"互相引用（模板空 ⇒ 池必先空，再由分类填充）；
+        ② TreeGenConfig 默认 ts_weights/math_weights 为 None/{} ⇒ `_random_call`
+           落到 else 分支扫 FUNC_REGISTRY 全池（含诊断类 `granger_f`）。
+      现在默认池 = 6 个可搜索分类的并集（不含 stat_function），与契约7 对齐。
+    """
+    ts_w: Dict[str, float] = {}
+    math_w: Dict[str, float] = {}
+    for group in _SEARCHABLE_GROUPS:
+        target = math_w if group == 'math_function' else ts_w
+        for name in _get_funcs_by_group(group):
+            target.setdefault(name, 1.0)
+    var_w: Dict[str, float] = {v: 1.0 for v in GP_VARIABLES}
+    return {
+        'group_weights': dict(_DEFAULT_GROUP_WEIGHTS),
+        'ts_weights': ts_w,
+        'math_weights': math_w,
+        'var_weights': var_w,
+    }
+
+
+# 默认池缓存：构建一次，按需深拷贝下发（避免多实例共享可变对象被就地修改）
+_DEFAULT_POOL_CACHE: Optional[dict] = None
+
+
+def default_pool(which: str) -> Dict[str, float]:
+    """取安全默认池的深拷贝（which ∈ {'ts_weights','math_weights','var_weights'}）。"""
+    global _DEFAULT_POOL_CACHE
+    if _DEFAULT_POOL_CACHE is None:
+        _DEFAULT_POOL_CACHE = get_full_default_weights()
+    return dict(_DEFAULT_POOL_CACHE[which])
+
+
 # ============================================================
 # TreeGenConfig — 树生成概率配置（从 v5/config.py 内嵌）
 # ============================================================
 
 @dataclass
 class TreeGenConfig:
-    """树生成概率配置
+    """树生成概率配置（= 搜索空间声明）
 
     控制 GP 随机生树时变量/函数的选择偏置，引导搜索往特定方向聚焦。
-    默认 None = 等概率 (完全兼容现有行为)。
+
+    [修复] 2026-09-14 默认值安全化（契约7 §8.7 / 不变量2）：
+      · 未指定的搜索空间字段（None 或空字典）⇒ 填**安全默认池**（6 个可搜索分类的
+        并集，不含 stat_function），故裸 `TreeGenConfig()` 可直接运行且行为可预期；
+      · 语义约定：**空 = 未指定**（"我要空池"请用 `func_allowlist=set()` 或后续的
+        ScopeSpec 闭集声明表达，而不是传空字典）；
+      · 启动期校验：权重池含未注册函数名 ⇒ 报错（不再静默忽略）；变量池不可为空。
     """
     mode: Optional[str] = None
-    group_weights: Optional[Dict[str, float]] = None
-    ts_weights: Optional[Dict[str, float]] = None
-    math_weights: Optional[Dict[str, float]] = None
-    var_weights: Optional[Dict[str, float]] = None
+    group_weights: Dict[str, float] = field(
+        default_factory=lambda: dict(_DEFAULT_GROUP_WEIGHTS))
+    # ── [新增] 2026-09-14 契约7 §8.3：平铺字段声明（**推荐主入口**）──
+    #   "按分类给权重、按细分给权重"，显式声明才使用（闭集）：
+    #     category_weights : 分类间比例     {'ta_function': 20} / {'ta_function'}（集合档）
+    #     func_weights     : 分类内细分比例 {'ta_function': {'natr': 3, 'atr': 1}}  分层
+    #                                      {'natr': 3, 'atr': 1}                  扁平
+    #                                      {'natr', 'atr'}                        集合档
+    #   归一化（含校验 / 变量适配 / 黑名单剔除）由
+    #   utils.ast.constraints.fields_to_scope_spec + resolve_scope 完成——与 MCTS 侧
+    #   ActionConfig 同源：**同一份声明，两个引擎各取所需**（GP 取概率档 /
+    #   MCTS 取集合档），relay 接力时两边合法集合必然一致。
+    category_weights: Optional[object] = None
+    func_weights: Optional[object] = None
+    # ── legacy 字段（保留兼容；新代码请用上面的平铺字段）──
+    # [说明] 默认 factory 给**空字典**（= "用户未指定"），真正的默认池填充在
+    #   __post_init__ 完成——否则无法区分"用户显式给出池"与"引擎默认池"，
+    #   而两者在范围语义上不同（前者=点名 ⇒ 变量冲突报错；后者=默认范围 ⇒ 静默剔除）。
+    ts_weights: Dict[str, float] = field(default_factory=dict)
+    math_weights: Dict[str, float] = field(default_factory=dict)
+    var_weights: Dict[str, float] = field(
+        default_factory=lambda: default_pool('var_weights'))
     var_allowlist: Optional[set] = None
     func_allowlist: Optional[set] = None
-    # [已知缺口] 2026-08-31 v51 尚未消费（v5→v51 迁移时 EMA 方向权重闭环
-    # 未实现，DirectionTracker 只做日志/报告）：设 adaptive=True 目前静默
-    # 无效果。字段保留以兼容 v5 调用方；实现路径=DirectionTracker 补 EMA
-    # 回写 TreeGenConfig 权重，或确认不需要后删除该三字段。
-    adaptive: bool = False
-    adaptive_lr: float = 0.3
-    adaptive_every: int = 3
+    # [新增] 2026-09-14 契约7：范围声明（utils.ast.constraints.ScopeSpec）。
+    #   给定 → 优先于 legacy 字段；None → 由 ts/math_weights + func_allowlist +
+    #   var_allowlist 归一化构造（legacy 等价路径，契约7 §8.3 扁平式）。
+    scope: Optional[object] = None
+    # [删除] 2026-09-14 adaptive / adaptive_lr / adaptive_every：v51 从未消费这三个
+    #   字段（v5→v51 迁移时 EMA 方向权重闭环未实现，DirectionTracker 只做日志/报告），
+    #   属死代码——"设了不生效"比"没有"更危险。若未来要做方向聚焦，应作为正式
+    #   特性立项（且只调结构偏好，绝不进评价函数——见 P1 Goodhart 教训），
+    #   不要复活这三个空转字段。
     rng: random.Random = field(default_factory=random.Random)
 
+    def __post_init__(self):
+        """[新增] 2026-09-14 默认值填充 + 白名单归一化 + 启动校验。
 
-DEFAULT_TREE_GEN_CONFIG = TreeGenConfig(
-    group_weights={'ts_function': 30, 'math_function': 15,
-                   'comparison': 15, 'logic': 13, 'binary_op': 13,
-                   'unary_op': 9, 'ternary': 5},
-    ts_weights={},
-    math_weights={},
-)
+        语义约定（契约7 不变量2：冲突不静默）：
+          · **空 = 未指定**：None/空字典的搜索空间字段一律填安全默认池；
+            要表达"空范围"请用 `func_allowlist`（其成员被解释为**全局白名单**）。
+          · 未注册函数名 / 白名单无可用项 / 未注册变量名 ⇒ 启动期报错。
+        """
+        if not self.group_weights:
+            self.group_weights = dict(_DEFAULT_GROUP_WEIGHTS)
+        # [新增] 2026-09-14 记录"用户是否显式给出权重池"——决定范围声明的形态：
+        #   显式给出 → 扁平式（点名，变量冲突报错）；未给出（默认池）→ 分层式（静默剔除）。
+        #   必须在下方"空 ⇒ 填默认池"之前判定。
+        _explicit_pool = bool(self.ts_weights) or bool(self.math_weights)
+        if not self.ts_weights:
+            self.ts_weights = default_pool('ts_weights')
+        if not self.math_weights:
+            self.math_weights = default_pool('math_weights')
+        if not self.var_weights:
+            self.var_weights = default_pool('var_weights')
+
+        from utils.ast.v2.registry import FUNC_REGISTRY, is_valid_variable
+
+        unknown = sorted((set(self.ts_weights) | set(self.math_weights))
+                         - set(FUNC_REGISTRY))
+        if unknown:
+            raise ValueError(
+                f"权重池含未注册函数名: {unknown}（契约7 不变量2：冲突不静默；"
+                f"请检查拼写，或先用 register_function 注册）")
+
+        # [说明] func_allowlist 的池过滤**不在此处做**——统一由范围解析（resolve_scope）
+        #   裁决，避免"两处各过滤一次"造成语义漂移。历史缺陷：ts/math 两池**各自**
+        #   过滤 allowlist ⇒ 与白名单无交集的那个池静默保持全池（实测
+        #   allowlist={'ts_mean','ts_std'} 仍采出 22 个函数，math 池 19 个不受约束）。
+        #   现由 scope_adapter 走"扁平式（点名）"路径：池外函数按契约7 §8.3 引入、
+        #   诊断类由黑名单报错（§8.6 ③）、变量冲突报错（§8.5 规则3）；
+        #   最终候选 = 解析产物 category_pools（生成侧唯一来源）。
+        if self.var_allowlist:
+            bad = sorted(str(v) for v in self.var_allowlist
+                         if not is_valid_variable(str(v)))
+            if bad:
+                raise ValueError(f"var_allowlist 含未注册变量: {bad}")
+
+        # ── [新增] 2026-09-14 契约7：解析范围 → 分类池 + 分类权重（生成侧唯一来源）──
+        #   入口优先级：平铺字段（推荐）＞ 显式 scope（工具链）＞ legacy 归一化。
+        #   解析链（变量适配 / 黑名单 / 空集校验 / 两级归一化）见 utils/ast/constraints.py。
+        from utils.ast.constraints import fields_to_scope_spec, resolve_scope
+        from .scope_adapter import legacy_to_scope_spec, scope_to_category_pools
+
+        _has_fields = bool(self.category_weights) or bool(self.func_weights)
+        if _has_fields and self.scope is not None:
+            raise ValueError("同时声明了平铺字段（category_weights/func_weights）与 "
+                             "scope（ScopeSpec）——两套显式声明冲突，请二选一")
+        if _has_fields and _explicit_pool:
+            raise ValueError("同时声明了平铺字段（category_weights/func_weights）与 "
+                             "显式权重池（ts_weights/math_weights）——请二选一："
+                             "平铺字段已覆盖集合与权重；legacy 池会按默认填池参与，"
+                             "无需重复声明")
+        if _has_fields:
+            _spec = fields_to_scope_spec(
+                category_weights=self.category_weights,
+                func_weights=self.func_weights,
+                variables=self.var_allowlist)
+        elif self.scope is not None:
+            _spec = self.scope
+        else:
+            _spec = legacy_to_scope_spec(
+                ts_weights=self.ts_weights, math_weights=self.math_weights,
+                func_allowlist=self.func_allowlist, var_allowlist=self.var_allowlist,
+                explicit_pool=_explicit_pool)
+        self._resolved = resolve_scope(_spec)
+        self._category_pools, self._category_weights = scope_to_category_pools(self._resolved)
+        # 生效变量集：闭集声明（var_allowlist）→ 解析产物；否则 var_weights 的键
+        self._allowed_variables = (set(self._resolved.variables)
+                                   if self._resolved.variables
+                                   else {str(v).upper() for v in self.var_weights})
+
+    # ── 范围消费出口（契约7 §8.7）──
+
+    @property
+    def resolved_scope(self):
+        """解析产物（ResolvedScope）：分类池 + 权重 + 剔除原因 + 警告。"""
+        return self._resolved
+
+    @property
+    def category_pools(self) -> Dict[str, Dict[str, float]]:
+        """分类 → {原语: 分类内归一化权重}（两级采样的第二级）。"""
+        return self._category_pools
+
+    @property
+    def resolved_category_weights(self) -> Dict[str, float]:
+        """分类 → 归一化权重（两级采样的第一级，**解析产物**，只读）。
+
+        [命名] 2026-09-14：与输入字段 `category_weights`（用户声明）区分——
+          声明字段 = "我要什么"；本属性 = 解析归一化后的结果，供报告/核对。
+        """
+        return self._category_weights
+
+    @property
+    def allowed_variables(self) -> set:
+        """生效变量集（闭集声明时为解析产物，否则为 var_weights 的键）。"""
+        return set(self._allowed_variables)
+
+    def pool_of(self, category: str) -> Dict[str, float]:
+        """某分类的候选池（不存在 → 空字典）。"""
+        return dict(self._category_pools.get(category, {}))
+
+    def sample_category(self, rng):
+        """按分类权重抽一个分类；无候选 → None。"""
+        cats = list(self._category_weights)
+        if not cats:
+            return None
+        weights = [self._category_weights[c] for c in cats]
+        return rng.choices(cats, weights=weights, k=1)[0]
+
+    def to_syntax_constraint(self):
+        """验证侧出口（契约7 §8.8 双道闸）：白名单约束，注入 constraint_manager。"""
+        return self._resolved.to_syntax_constraint()
+
+    def describe(self) -> str:
+        """一行范围摘要（供实验日志）。"""
+        return self._resolved.summary()
+
+
+# 默认配置 = 全部走 default_factory（安全默认池）；保留符号供下游引用
+DEFAULT_TREE_GEN_CONFIG = TreeGenConfig()
 
 _FILL_GROUP_KEYS = list(DEFAULT_TREE_GEN_CONFIG.group_weights.keys())
 
@@ -108,39 +310,8 @@ def _filter_funcs_by_var_scope(ts_weights: dict, math_weights: dict,
     return filtered_ts, filtered_math
 
 
-def _get_funcs_by_group(group_name: str) -> list:
-    """从 FUNC_CATEGORIES 获取指定 group_weights 大类下的函数名列表。"""
-    from utils.ast.v2.registry import FUNC_CATEGORIES
-    return sorted(set(FUNC_CATEGORIES.get(group_name, [])))
-
-
-def get_full_default_weights() -> dict:
-    """获取包含自定义注册函数的完整默认权重配置（从 v5/config.py 内嵌）。"""
-    ts_w = dict(DEFAULT_TREE_GEN_CONFIG.ts_weights)
-    math_w = dict(DEFAULT_TREE_GEN_CONFIG.math_weights)
-    var_w = dict(DEFAULT_TREE_GEN_CONFIG.var_weights) if DEFAULT_TREE_GEN_CONFIG.var_weights else {}
-
-    for name in _get_funcs_by_group('ts_function'):
-        ts_w.setdefault(name, 1.0)
-    for name in _get_funcs_by_group('cs_function'):
-        ts_w.setdefault(name, 1.0)
-    for name in _get_funcs_by_group('ta_function'):
-        ts_w.setdefault(name, 1.0)
-    for name in _get_funcs_by_group('feature_function'):
-        ts_w.setdefault(name, 1.0)
-    for name in _get_funcs_by_group('signal_function'):
-        ts_w.setdefault(name, 1.0)
-    for name in _get_funcs_by_group('math_function'):
-        math_w.setdefault(name, 1.0)
-    for name in GP_VARIABLES:
-        var_w.setdefault(name, 1.0)
-
-    return {
-        'group_weights': DEFAULT_TREE_GEN_CONFIG.group_weights,
-        'ts_weights': ts_w,
-        'math_weights': math_w,
-        'var_weights': var_w,
-    }
+# [搬移] 2026-09-14 _get_funcs_by_group / get_full_default_weights 已上移至文件头部
+#   ——TreeGenConfig 的 default_factory 需要它们在"类实例化"之前就绪（模块加载期即调用）。
 
 
 # ============================================================

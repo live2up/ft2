@@ -9,6 +9,7 @@ import ast
 import copy
 import random
 import logging
+from typing import Dict, Optional
 
 from utils.ast.v2.dsl import ast_depth, walk_nodes
 from utils.ast.v2.spec import make_var, make_const, make_compare, make_boolop, make_ifexp, make_unaryop
@@ -28,26 +29,26 @@ logger = logging.getLogger(__name__)
 # ============================================================
 
 def _random_variable(cfg: TreeGenConfig) -> ast.Name:
+    """叶子变量采样（契约7 §8.5 原则 V：变量闭集 = 物理硬边界）。
+
+    [重构] 2026-09-14 候选 = var_weights 的键 ∩ **生效变量集**
+      （生效变量集来自 TreeGenConfig 的范围解析：闭集声明时即 var_allowlist）。
+      · 闭集声明 → 只在集合内采样（原实现"空交集时静默下沉到 var_weights 全量"
+        与"显式声明最严格"矛盾）；
+      · 未声明 → var_weights 的键（默认 6 个基础变量），权重取自 var_weights。
+      注：自带变量的原语（atr/natr 等）由"原则 V 变量适配"在**范围层**剔除，
+      其 data_vars 仍由 _build_call_args 直接注入（用户 2026-09-14 确认允许）。
+    """
     rng = cfg.rng
-    vw = cfg.var_weights
-    # [修复] 2026-07-08 var_allowlist 不再与 GP_VARIABLES 取交集.
-    # 原实现 list(var_allowlist & set(GP_VARIABLES)) 会过滤掉所有自定义变量
-    # (如 REL_CLOSE/MY_VAR), 导致 var_allowlist 完全失效.
-    # 新逻辑: 优先与 var_weights keys 取交集 (保持权重一致性),
-    #         若无 var_weights 则直接使用 var_allowlist (用户显式白名单已是最严约束).
-    # 自定义变量通过 ast.register_variable() 注册合法性 + var_weights 指定生成偏置.
-    if cfg.var_allowlist:
-        if vw:
-            choices = list(cfg.var_allowlist & set(vw.keys()))
-        else:
-            choices = list(cfg.var_allowlist)
-        if choices:
-            return make_var(rng.choice(choices))
-    if vw:
-        var_names = list(vw.keys())
-        var_weights = [vw[v] for v in var_names]
-        return make_var(rng.choices(var_names, weights=var_weights, k=1)[0])
-    return make_var(rng.choice(GP_VARIABLES))
+    vw = cfg.var_weights or {}
+    allowed = getattr(cfg, 'allowed_variables', None) or set(vw) or set(GP_VARIABLES)
+    candidates = [v for v in (list(vw) or sorted(allowed)) if v in allowed]
+    if not candidates:
+        candidates = sorted(allowed)
+    if not candidates:
+        raise ValueError("变量集为空（契约7 不变量2：搜索空间不能为空）")
+    weights = [float(vw.get(v, 1.0)) for v in candidates]
+    return make_var(rng.choices(candidates, weights=weights, k=1)[0])
 
 
 def _random_constant(cfg: TreeGenConfig) -> ast.Constant:
@@ -66,33 +67,35 @@ def _get_func_spec(func_name: str):
     return FUNC_REGISTRY.get(func_name.lower())
 
 
-def _random_call(cfg: TreeGenConfig, depth: int, weight_key: str) -> ast.Call:
-    """统一函数调用生成器：从 ast FunctionSpec 读取全部参数元数据。
+def _random_call(cfg: TreeGenConfig, depth: int,
+                 category: Optional[str] = None) -> ast.Call:
+    """统一函数调用生成器（契约7 §8.7：分类 → 细分原语 两级采样的**第二级**）。
 
-    [重构] 2026-07-08 合并 _random_data_call + _random_math_call。
-    所有函数元数据 (data_args / data_vars / param_pool / param_ranges)
-    统一从 FUNC_REGISTRY 读取，GP 不再维护参数知识。
+    [重构] 2026-09-14 从"ts_weights / math_weights 两池"改为"按注册分类取池"：
+      · `category` 给定 → 用该分类池；None → 按分类权重现场抽一个分类；
+      · 分类池来自 `TreeGenConfig` 的范围解析产物（已含变量适配 / 黑名单 / 白名单，
+        故此处不再重复过滤）；
+      · 池皆空 → 报错（契约7 不变量2，绝不回退 `FUNC_REGISTRY` 全池）。
 
-    Args:
-        weight_key: 'ts_weights' 或 'math_weights'，指定从哪个权重池选函数
+    [历史] 2026-07-08 合并 _random_data_call + _random_math_call；
+      函数元数据 (data_args/data_vars/param_pool/param_ranges) 统一从 FUNC_REGISTRY 读。
     """
     rng = cfg.rng
-    weights = getattr(cfg, weight_key, None)
-    if weights:
-        func_names = list(weights.keys())
-        func_weights = [weights[fn] for fn in func_names]
-        if cfg.func_allowlist:
-            filtered = [(n, w) for n, w in zip(func_names, func_weights) if n in cfg.func_allowlist]
-            if filtered:
-                func_names, func_weights = zip(*filtered)
-        func_name = rng.choices(func_names, weights=func_weights, k=1)[0]
-    elif cfg.func_allowlist:
-        from utils.ast.v2.registry import FUNC_REGISTRY
-        available = [f for f in cfg.func_allowlist if f in FUNC_REGISTRY]
-        func_name = rng.choice(available) if available else rng.choice(list(FUNC_REGISTRY.keys()))
-    else:
-        from utils.ast.v2.registry import FUNC_REGISTRY
-        func_name = rng.choice(list(FUNC_REGISTRY.keys()))
+    if category is None:
+        category = cfg.sample_category(rng)
+    pool = cfg.pool_of(category) if category else {}
+    if not pool:
+        # 回退：合并全部分类池（分类权重为 0 但形状层仍选中"函数类"时）
+        merged: Dict[str, float] = {}
+        for cat in cfg.category_pools:
+            merged.update(cfg.pool_of(cat))
+        pool = merged
+    if not pool:
+        raise ValueError("范围为空：无任何可用原语（契约7 不变量2）")
+
+    func_names = list(pool.keys())
+    func_weights = [pool[f] for f in func_names]
+    func_name = rng.choices(func_names, weights=func_weights, k=1)[0]
 
     spec = _get_func_spec(func_name)
     args = _build_call_args(cfg, spec, depth)
@@ -181,10 +184,15 @@ def _grow_tree(cfg: TreeGenConfig, depth: int, prefer_variable: bool = False) ->
     gweights = [gw[g] for g in groups]
     chosen = rng.choices(groups, weights=gweights, k=1)[0]
 
-    if chosen in ('ts_function', 'cs_function', 'ta_function', 'feature_function', 'signal_function'):
-        return _random_call(cfg, depth, 'ts_weights')
-    elif chosen == 'math_function':
-        return _random_call(cfg, depth, 'math_weights')
+    if chosen in ('ts_function', 'cs_function', 'ta_function', 'feature_function',
+                  'signal_function', 'math_function'):
+        # [重构] 2026-09-14 契约7：**分类路由** —— "函数类"内部再按分类权重选分类，
+        #   而不是"非 math 五类共走 ts_weights"。原实现使分类概率不可表达
+        #   （cs/ta/feature/signal 混装进 ts 池 ⇒ math 单函数中选概率 1.8 倍优待）。
+        #   注：group_weights 的 ts_function / math_function 两键**权重和**决定
+        #   "函数节点 vs 形状节点"的比例；两键之间的差异由 ResolvedScope 的
+        #   category_weights（来自范围声明）决定。
+        return _random_call(cfg, depth, cfg.sample_category(rng))
     elif chosen == 'comparison':
         return _random_compare(cfg, _grow_tree(cfg, depth - 1, prefer_variable=True))
     elif chosen == 'logic':

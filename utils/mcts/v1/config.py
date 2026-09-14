@@ -40,9 +40,18 @@ def get_functions_by_category(*categories: str) -> Set[str]:
 
 
 def get_functions_except(*exclude_categories: str) -> Set[str]:
-    """获取排除指定分类后的函数集。
+    """获取排除指定分类后的函数集（**手工工具**，产出裸集合）。
 
-    例（单变量探索排除多变量 TA 指标）:
+    [定位] 2026-09-14 契约7 落地后，声明式入口已覆盖本函数的典型用途——
+      新代码优先用 `ActionConfig(category_weights=..., func_weights=...,
+      var_allowlist=...)`：
+        · "单变量探索排除多变量指标" → `var_allowlist={'HIGH'}` 自动收窄
+          （`narrow_by_variables`：含注册校验 + 剔除可见性）；
+        · "排除某分类" → 声明分类白名单（未列分类 = 0）。
+      本函数保留为公开工具，但**产出不经范围解析**（无注册校验 / 无变量适配 /
+      无剔除记录），仅在临时探查时使用；注意其排除结果不写 `dropped`。
+
+    例（历史用法，单变量探索排除多变量 TA 指标）:
       get_functions_except('ta_function')  → 所有非 TA 的时序+截面+数学函数
     """
     try:
@@ -62,33 +71,11 @@ def _get_default_functions() -> Set[str]:
                                        'math_function')
 
 
-def _filter_funcs_by_vars(allowed_functions: Set[str],
-                          var_allowlist: Set[str]) -> Set[str]:
-    """排除 data_vars 超限的函数（如单变量 HIGH 模式排除 atr）。
-
-    例: var_allowlist={'HIGH'}, atr 的 data_vars=['HIGH','LOW','CLOSE']
-    → atr 被排除（需要 LOW/CLOSE 但不在白名单）。
-    """
-    try:
-        from utils.ast.v2.registry import FUNC_REGISTRY
-        filtered = set()
-        excluded = []
-        for f in allowed_functions:
-            spec = FUNC_REGISTRY.get(f.lower())
-            if spec and spec.data_vars:
-                if not all(v in var_allowlist for v in spec.data_vars):
-                    excluded.append(f)
-                    continue
-            filtered.add(f)
-        if excluded:
-            import logging
-            logger = logging.getLogger(__name__)
-            logger.info(
-                f"[MCTS] var_allowlist={var_allowlist} → 自动排除: {sorted(excluded)}"
-            )
-        return filtered
-    except ImportError:
-        return allowed_functions
+# [删除] 2026-09-14 `_filter_funcs_by_vars`：变量闭集过滤统一由
+#   `utils.ast.constraints.narrow_by_variables` 承担（契约7 §8.5 原则 V 的唯一实现）。
+#   原实现是"同一纪律多处实现"的典型（GP v51 `_filter_funcs_by_var_scope`、
+#   MCTS v1 本函数），各写过一遍、各有过同构缺陷。现 ActionConfig.__post_init__
+#   直接调用公共层，删掉本地副本。
 
 
 # ============================================================
@@ -148,7 +135,10 @@ class ActionConfig:
 
     # ── 搜索空间边界 ──
     allowed_variables: Set[str] = field(default_factory=lambda: set(DEFAULT_VARIABLES))
-    allowed_functions: Set[str] = field(default_factory=_get_default_functions)
+    # [调整] 2026-09-14：factory 改空集 + __post_init__ 填充默认池——这样能区分
+    #   "用户显式给的 allowed_functions"与"引擎默认"，供声明式入口裁决
+    #   （显式集合与范围声明同时给 = 冲突报错；两者都未给 = 默认池）。
+    allowed_functions: Set[str] = field(default_factory=set)
 
     # ── 动作空间 ──
     allowed_actions: Set[str] = field(default_factory=lambda: set(DEFAULT_ACTIONS))
@@ -161,11 +151,70 @@ class ActionConfig:
     var_allowlist: Optional[Set[str]] = None
     auto_filter_funcs: bool = True
 
+    # ── [新增] 2026-09-14 契约7 §8.3：范围声明（与 GP TreeGenConfig 同源）──
+    #   "同一份声明，两个引擎各取所需"：MCTS 只消费**集合档**——展平为
+    #   allowed_functions；权重被忽略（方向由 UCB 决定，不由配置权重决定）：
+    #     category_weights={'ta_function': 20} / {'ta_function'}（集合档）
+    #     func_weights={'ta_function': {'natr': 3, 'atr': 1}} / {'natr', 'atr'}
+    category_weights: Optional[object] = None
+    func_weights: Optional[object] = None
+
     def __post_init__(self):
-        """自动根据 var_allowlist 过滤不兼容的函数。"""
+        """[重构] 2026-09-14 契约7：范围声明 → 集合；变量闭集自动收窄。
+
+        入口优先级（显式之间冲突不静默）：
+          ① 平铺字段（category_weights/func_weights）→ resolve_scope → 集合
+          ② allowed_functions 显式集合 → 原样使用
+          ③ 都未给 → 默认池（可搜索分类，排除 stat 诊断类）
+        var_allowlist 非空 = 变量闭集：自动剔除 data_vars 越界的原语，
+        并把 allowed_variables 收敛为该闭集（唯一实现在公共层）。
+        """
+        has_decl = bool(self.category_weights) or bool(self.func_weights)
+        if has_decl and self.allowed_functions:
+            raise ValueError(
+                "同时声明了 allowed_functions 与 category_weights/func_weights"
+                "——两套显式声明冲突，请二选一（声明式写法会自动展平为集合）")
+        if has_decl:
+            from utils.ast.constraints import fields_to_scope_spec, resolve_scope
+            resolved = resolve_scope(fields_to_scope_spec(
+                category_weights=self.category_weights,
+                func_weights=self.func_weights,
+                variables=self.var_allowlist))
+            self.allowed_functions = set(resolved.flatten_functions())
+            if resolved.variables:
+                self.allowed_variables = set(resolved.variables)
+            self._resolved = resolved          # 供报告/一致性核对（只读产物）
+            return
+        if not self.allowed_functions:
+            self.allowed_functions = _get_default_functions()
         if self.var_allowlist and self.auto_filter_funcs:
-            self.allowed_functions = _filter_funcs_by_vars(
-                self.allowed_functions, self.var_allowlist)
+            # 变量闭集自动收窄（原 `_filter_funcs_by_vars` 职责，公共层唯一实现）
+            import logging
+            from utils.ast.constraints import narrow_by_variables
+            keep, dropped = narrow_by_variables(self.allowed_functions,
+                                                self.var_allowlist)
+            self.allowed_functions = set(keep)
+            self.allowed_variables = {str(v).upper() for v in self.var_allowlist}
+            if dropped:
+                logging.getLogger(__name__).info(
+                    "[MCTS v1] 变量闭集 %s → 自动剔除 %d 个不兼容原语: %s",
+                    sorted(self.var_allowlist), len(dropped), sorted(dropped))
+
+    @classmethod
+    def from_scope(cls, resolved) -> 'ActionConfig':
+        """契约7 §8.7 集合档：从范围解析产物构造（程序化入口）。
+
+        MCTS 不消费概率档（方向由 UCB 决定）；权重信息如需可见，
+        请查阅 `resolved.category_weights` 或用 describe_scope 报告。
+        """
+        funcs = set(resolved.flatten_functions())
+        if not funcs:
+            raise ValueError("范围为空：无可用函数（契约7 不变量2）")
+        cfg = cls(allowed_functions=funcs)
+        if getattr(resolved, 'variables', None):
+            cfg.allowed_variables = set(resolved.variables)
+        cfg._resolved = resolved
+        return cfg
 
     def with_seed(self, seed: int) -> 'ActionConfig':
         """创建使用指定种子的配置副本"""

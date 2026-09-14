@@ -6,11 +6,15 @@ utils/gp/v51/population.py — 种群管理器 + 协议
 """
 
 from typing import List, Optional, Callable, Any, Protocol, runtime_checkable
+import ast as _ast
 import copy
+import logging
 import numpy as np
 
 from .config import Individual, TreeGenConfig
 from .evaluator import evaluate_individual
+
+logger = logging.getLogger(__name__)
 
 
 # ============================================================
@@ -91,6 +95,7 @@ class PopulationManager:
                 continue
             ind.fitness = self._evaluate(ind)
             ind._seed_source = getattr(spec, 'source', '')  # [契约1] 保留溯源
+            self._record_scope_outside(ind)                 # [契约7 §8.8] 豁免但可见
             # [新增] 2026-08-25 P0-C: 保留种子父签名（lineage 透传，relay 已规范化 parent_sigs）
             ind._seed_parent_sigs = tuple((spec.meta or {}).get('lineage', {}).get('parent_sigs', []))
             population.append(ind)
@@ -101,6 +106,7 @@ class PopulationManager:
                 continue
             ind.fitness = self._evaluate(ind)
             ind._seed_source = 'motif'
+            self._record_scope_outside(ind)                 # [契约7 §8.8] 豁免但可见
             population.append(ind)
 
         # 第二步：随机填充剩余
@@ -250,10 +256,32 @@ class PopulationManager:
     def _fitness_array(population):
         return np.array([ind.fitness or -999.0 for ind in population])
 
+    def _record_scope_outside(self, ind) -> None:
+        """记录种子/motif 的范围越界（契约7 §8.8：豁免必须可见）。
+
+        种子/motif 因接力（relay）场景需要**豁免**验证侧硬拒绝，但越界必须可追溯，
+        否则"实验结论只能归因于声明范围"这一可解释性前提失守。
+        """
+        rs = getattr(self.tree_config, 'resolved_scope', None)
+        if rs is None or getattr(ind, 'tree', None) is None:
+            return
+        allowed = set(rs.flatten_functions())
+        used = {n.func.id for n in _ast.walk(ind.tree)
+                if isinstance(n, _ast.Call) and isinstance(n.func, _ast.Name)}
+        outside = tuple(sorted(used - allowed))
+        if outside:
+            ind._scope_outside = outside
+            logger.info(f"[GP] 种子越界（已豁免，仅记录）: {list(outside)}")
+
     def _constraint_check(self, individual) -> bool:
+        # [修复] 2026-09-14 原实现传 individual.expression_str（**字符串**），而
+        #   ConstraintManager.check 期望 **AST 树**：SyntaxConstraint 内部
+        #   ast.walk(str) 抛 TypeError 被其 try/except 吞掉 ⇒ 启用约束时全体个体
+        #   被判非法（fitness=-999）。此前 constraint_manager 默认 None 掩盖了该缺陷；
+        #   契约7 接入验证侧（双道闸）后必须修正，否则注入约束即杀死种群。
         if self.constraint_manager is None:
             return True
-        return self.constraint_manager.check(individual.expression_str)
+        return self.constraint_manager.check(individual.tree)
 
     def _evaluate(self, individual):
         # [重构] 2026-08-17 单段式 evaluator.evaluate(data, ind, engine) 改为

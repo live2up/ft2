@@ -20,6 +20,19 @@ from utils.search import SearchReport, SeedSpec, ExpressionRecord
 from utils.search.diversity import StructuralDiversity
 
 from .config import EvolutionConfig
+
+
+def _build_scope_constraint(tree_config):
+    """由范围声明构造验证侧白名单约束（契约7 §8.8 双道闸）。
+
+    无范围声明（tree_config 为空或未解析）→ 返回 None（等价于不启用验证侧）。
+    """
+    if tree_config is None or getattr(tree_config, 'resolved_scope', None) is None:
+        return None
+    from utils.ast.constraints import ConstraintLevel, ConstraintManager
+    cm = ConstraintManager(ConstraintLevel.SYNTAX)
+    cm.add(tree_config.to_syntax_constraint())
+    return cm
 from .selection import SelectionStrategy, selection_for_config
 from .evaluator import QuickFilter, RegexQuickFilter, Evaluator, Fitness
 from .operators import CrossoverOperator, MutationOperator, DefaultCrossoverOperator, MutationPipeline
@@ -125,7 +138,14 @@ class GPEngineV51:
             StagnationDetector(threshold=s_cfg.stagnation_threshold,
                                base_mut_prob=s_cfg.mutation_prob,
                                base_cross_prob=s_cfg.crossover_prob))
-        self.constraint_manager = constraint_manager  # None = 不启用约束
+        # [新增] 2026-09-14 契约7 §8.8 双道闸：范围声明的**验证侧**兜底。
+        #   生成侧（分类路由）已保证随机生成/变异来自声明范围，但种子注入与
+        #   兜底路径仍可能越界 ⇒ 用同一范围产出的 SyntaxConstraint 硬拒绝。
+        #   显式传入 constraint_manager 时以调用方为准（不清空、不覆盖）。
+        if constraint_manager is not None:
+            self.constraint_manager = constraint_manager
+        else:
+            self.constraint_manager = _build_scope_constraint(self.tree_config)
 
         # ── [新增] 2026-08-25 P2: 契约6 因子归档（可选）──
         self.archive = archive
@@ -143,6 +163,10 @@ class GPEngineV51:
             constraint_manager=self.constraint_manager,
             parsimony_penalty=s_cfg.parsimony_penalty,
             max_depth=s_cfg.max_depth)
+        # [新增] 2026-09-14 双道闸同步：外部注入的 population_manager 若未带约束，
+        #   继承引擎级 constraint_manager（契约7 §8.8：验证侧是共同底线）
+        if getattr(self.population, 'constraint_manager', None) is None:
+            self.population.constraint_manager = self.constraint_manager
 
         # ── 运行时状态 ──
         self._gen: int = 0
@@ -339,7 +363,9 @@ class GPEngineV51:
                 fitness=ind.fitness,
                 metric=self.metric,
                 source='gp/v51',
-                meta={'generation': ind.generation, 'is_seed': ind.is_seed},
+                meta={'generation': ind.generation, 'is_seed': ind.is_seed,
+                      # [新增] 2026-09-14 契约7 §8.8：种子/motif 豁免的越界必须可见
+                      'scope_outside': list(getattr(ind, '_scope_outside', ()) or ())},
             )
             self.archive.register(record)
 
