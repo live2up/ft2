@@ -205,6 +205,18 @@ class TreeGenConfig:
                 func_weights=self.func_weights,
                 variables=self.var_allowlist)
         elif self.scope is not None:
+            # [防呆] 2026-09-14：scope= 只接受 ScopeSpec 对象。误传 dict 时给出
+            #   明确指引（而不是让 resolve_scope 抛 AttributeError）。
+            if isinstance(self.scope, dict):
+                raise ValueError(
+                    "scope= 收到 dict：请改用平铺字段 "
+                    "TreeGenConfig(category_weights=..., func_weights=..., "
+                    "var_allowlist=...)；需要完整声明对象时请构造 "
+                    "utils.ast.constraints.ScopeSpec")
+            if not hasattr(self.scope, 'categories'):
+                raise ValueError(
+                    f"scope= 类型不支持: {type(self.scope).__name__}"
+                    "（要求 utils.ast.constraints.ScopeSpec，或改用平铺字段）")
             _spec = self.scope
         else:
             _spec = legacy_to_scope_spec(
