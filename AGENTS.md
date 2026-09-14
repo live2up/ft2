@@ -25,15 +25,17 @@
 
 上表解决"这个模块的 API 是什么"，技能解决"接到任务该走哪条路"。**任务模糊、或需要跨模块串联时，先加载 `ft2` 导航技能**。
 
-| 技能 | 位置 | 何时用 |
-|---|---|---|
-| `ft2` | `~/.workbuddy/skills/ft2/` | **导航层，优先**：判断该用哪个子技能 / 读哪份 AI.md |
-| `ft2-backtest` | `~/.workbuddy/skills/ft2-backtest/` | 回测/账户分析/Walk-Forward，含三条路径选型 + 19 指标表 |
-| `ft2-factor` | `~/.workbuddy/skills/ft2-factor/` | 因子探索/GP v51/MCTS v2，含契约3 两段式与实测坑 |
-| `notebook-report` | `~/.workbuddy/skills/notebook-report/` | HTML 报告生成，含三类章节模板 |
+| 技能 | 何时用 |
+|---|---|
+| `skills/ft2/` | **导航层，优先**：判断该用哪个子技能 / 读哪份 AI.md |
+| `skills/ft2-backtest/` | 回测/账户分析/Walk-Forward，含三条路径选型 + 19 指标表 |
+| `skills/ft2-factor/` | 因子探索/GP v51/MCTS v2，含契约3 两段式与实测坑 |
+| `skills/notebook-report/` | HTML 报告生成，含三类章节模板 |
 
-- 技能是**跨工具可迁移的离线副本**（`Quant/skills/` 为导出目录，不入库）。
+**双份结构**：`ft2/skills/` 是**维护源**（随本仓库提交），`~/.workbuddy/skills/ft2*` 是**生效副本**（WorkBuddy 只从这里加载）。改完维护源需同步到用户级，命令见 `skills/README.md`。
+
 - 技能内的版本状态、导入路径**以本仓库源码为准**；发现冲突先信源码，并回修技能。
+- **不写死数字常量**（版本号/原语数）—— 这类硬编码是过期重灾区，一律指向权威文件。
 - 三个技能均带自包含模板（合成数据可跑）：`references/backtest_templates.py`、`factor_search.py`、`template_report.py`，运行加前缀 `OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1`。
 
 ## 快速导入
