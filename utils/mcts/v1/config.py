@@ -19,12 +19,22 @@ from typing import Set, List, FrozenSet, Optional
 # 函数池 — 从 AST v2 注册表动态读取
 # ============================================================
 
+# 可搜索场景分类（2026-09-14 分类换代：8 个场景词；diagnostic 为隔离标记不在此列）
+_SEARCHABLE_CATEGORIES: tuple = (
+    'trend', 'momentum', 'volatility', 'location',
+    'relation', 'stats', 'math', 'cross_section',
+)
+
+
 def get_functions_by_category(*categories: str) -> Set[str]:
-    """按 GP 分类获取函数集，用于探索级原语配比。
+    """按场景分类获取函数集，用于探索级原语配比。
 
     例:
-      get_functions_by_category('ts_function', 'math_function') → {ts_rank, ts_kurt, abs, log, ...}
-      get_functions_by_category('cs_function')                  → {cs_rank, cs_zscore, ...}
+      get_functions_by_category('trend', 'math')          → {ema, ts_slope, abs, log, ...}
+      get_functions_by_category('cross_section')          → {cs_rank, cs_zscore, ...}
+
+    [历史包袱] 2026-09-14 前分类为"技术来源"（ts_function/ta_function/...），
+      类名全部作废，迁移对照见 utils/ast/v2/registry.py 顶部注释。
     """
     try:
         from utils.ast.v2.registry import FUNC_CATEGORIES, FUNC_REGISTRY
@@ -51,8 +61,8 @@ def get_functions_except(*exclude_categories: str) -> Set[str]:
       本函数保留为公开工具，但**产出不经范围解析**（无注册校验 / 无变量适配 /
       无剔除记录），仅在临时探查时使用；注意其排除结果不写 `dropped`。
 
-    例（历史用法，单变量探索排除多变量 TA 指标）:
-      get_functions_except('ta_function')  → 所有非 TA 的时序+截面+数学函数
+    例（单变量探索排除波动类指标）:
+      get_functions_except('volatility')  → 所有非波动类的场景函数
     """
     try:
         from utils.ast.v2.registry import FUNC_CATEGORIES
@@ -65,10 +75,12 @@ def get_functions_except(*exclude_categories: str) -> Set[str]:
 
 
 def _get_default_functions() -> Set[str]:
-    """按 GP 分类获取构建块函数集（排除 stat_function 等诊断类）。"""
-    return get_functions_by_category('ts_function', 'cs_function',
-                                       'ta_function', 'feature_function',
-                                       'math_function')
+    """按场景分类获取构建块函数集（排除 diagnostic 诊断隔离类）。
+
+    [历史包袱] 原实现为 `('ts_function', 'cs_function', 'ta_function',
+      'feature_function', 'math_function')`（技术来源分类，已作废）。
+    """
+    return get_functions_by_category(*_SEARCHABLE_CATEGORIES)
 
 
 # [删除] 2026-09-14 `_filter_funcs_by_vars`：变量闭集过滤统一由
@@ -153,9 +165,13 @@ class ActionConfig:
 
     # ── [新增] 2026-09-14 契约7 §8.3：范围声明（与 GP TreeGenConfig 同源）──
     #   "同一份声明，两个引擎各取所需"：MCTS 只消费**集合档**——展平为
-    #   allowed_functions；权重被忽略（方向由 UCB 决定，不由配置权重决定）：
-    #     category_weights={'ta_function': 20} / {'ta_function'}（集合档）
-    #     func_weights={'ta_function': {'natr': 3, 'atr': 1}} / {'natr', 'atr'}
+    #   allowed_functions；权重被忽略（方向由 UCB 决定，不由配置权重决定）。
+    #   统一组语法（首推，2026-09-14 最优方案：组 = 预算单位，成员自动展平）：
+    #     weights={'trend': 30, 'my_pack': (['rsi', 'cci'], 15), 'natr': 5}
+    #   分字段写法（等价）：
+    #     category_weights={'trend': 20} / {'trend'}（集合档）
+    #     func_weights={'volatility': {'natr': 3, 'atr': 1}} / {'natr', 'atr'}
+    weights: Optional[object] = None
     category_weights: Optional[object] = None
     func_weights: Optional[object] = None
 
@@ -163,23 +179,34 @@ class ActionConfig:
         """[重构] 2026-09-14 契约7：范围声明 → 集合；变量闭集自动收窄。
 
         入口优先级（显式之间冲突不静默）：
-          ① 平铺字段（category_weights/func_weights）→ resolve_scope → 集合
+          ① 统一组语法 weights（首推）/ 平铺字段（category_weights/func_weights）
+             → resolve_scope → 集合（同一份声明的两种写法，互斥）
           ② allowed_functions 显式集合 → 原样使用
-          ③ 都未给 → 默认池（可搜索分类，排除 stat 诊断类）
+          ③ 都未给 → 默认池（8 个场景分类，排除 diagnostic）
         var_allowlist 非空 = 变量闭集：自动剔除 data_vars 越界的原语，
         并把 allowed_variables 收敛为该闭集（唯一实现在公共层）。
         """
-        has_decl = bool(self.category_weights) or bool(self.func_weights)
+        has_weights = bool(self.weights)
+        has_fields = bool(self.category_weights) or bool(self.func_weights)
+        if has_weights and has_fields:
+            raise ValueError(
+                "同时声明了 weights 与 category_weights/func_weights——同一份声明的"
+                "两种写法互斥，请只用一个（推荐 weights，见契约7 §8.3）")
+        has_decl = has_weights or has_fields
         if has_decl and self.allowed_functions:
             raise ValueError(
-                "同时声明了 allowed_functions 与 category_weights/func_weights"
-                "——两套显式声明冲突，请二选一（声明式写法会自动展平为集合）")
+                "同时声明了 allowed_functions 与范围声明（weights / "
+                "category_weights / func_weights）——两套显式声明冲突，请二选一"
+                "（声明式写法会自动展平为集合）")
         if has_decl:
-            from utils.ast.constraints import fields_to_scope_spec, resolve_scope
-            resolved = resolve_scope(fields_to_scope_spec(
-                category_weights=self.category_weights,
-                func_weights=self.func_weights,
-                variables=self.var_allowlist))
+            from utils.ast.constraints import (fields_to_scope_spec, resolve_scope,
+                                               weights_to_scope_spec)
+            resolved = resolve_scope(
+                weights_to_scope_spec(self.weights, variables=self.var_allowlist)
+                if has_weights else
+                fields_to_scope_spec(category_weights=self.category_weights,
+                                     func_weights=self.func_weights,
+                                     variables=self.var_allowlist))
             self.allowed_functions = set(resolved.flatten_functions())
             if resolved.variables:
                 self.allowed_variables = set(resolved.variables)

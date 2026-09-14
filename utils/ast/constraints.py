@@ -582,9 +582,11 @@ class ScopeError(ValueError):
 
 
 # 不可搜索分类：诊断 / 评价类，永不进池（优先于任何显式集合；契约7 §8.6 ③）
-#   依据：stat_function 为诊断层工具（如 granger_f 因果检验），把检验统计量嵌进
-#   信号树属语义错配（详见 ft2优化方案.md §P1·GP 实测结论）。
-_NON_SEARCHABLE_CATEGORIES: FrozenSet[str] = frozenset({'stat_function'})
+#   依据：诊断层工具（如 granger_f 因果检验）把检验统计量嵌进信号树属语义错配
+#   （详见 ft2优化方案.md §P1·GP 实测结论）。
+# [重构] 2026-09-14 分类体系换代为场景分类：旧名 'stat_function' → 'diagnostic'
+#   （旧技术分类 ts/ta/math/cs/feature/stat 全部作废，见 registry.py 顶部迁移对照）。
+_NON_SEARCHABLE_CATEGORIES: FrozenSet[str] = frozenset({'diagnostic'})
 
 
 # ── 数据模型 ──
@@ -648,16 +650,24 @@ class CategoryScope:
 
 @dataclass
 class ScopeSpec:
-    """一份跨引擎通用的范围声明（分层式 / 扁平式 / 混用）。
+    """一份跨引擎通用的范围声明（分层式 / 扁平式 / 自定义组 / 混用）。
 
     [删除] 2026-09-14 shape 字段：GP 形状层已由 `TreeGenConfig.group_weights`
       独立持有，该字段无任何消费者（死字段）。形状预算与函数范围正交，
       本就不该进公共结构（契约7 §8.1：公共层只放"统一"的东西）。
+
+    [新增] 2026-09-14 custom_groups：**用户自定义组**（区别于注册表预置分类）。
+      · 预置分类（categories）：键 ∈ VALID_FUNC_CATEGORIES，成员 = 该类全体（自动适配）；
+      · 自定义组（custom_groups）：键任意（不得与分类名/函数名撞名），成员**显式列出**、
+        可跨分类、**组间可重叠**（同一函数可属多个组，概率天然相加）。
+      · 两者在解析链中**同构**（都进入 merged: {组名: {原语: 组内权重}}）——
+        "组"就是预算单位，预置分类只是"成员自动填充"的组。
     """
 
     categories: Mapping[str, CategoryScope] = field(default_factory=dict)
     primitives_flat: Optional[PrimitiveScope] = None
     variables: Optional[PrimitiveScope] = None
+    custom_groups: Mapping[str, CategoryScope] = field(default_factory=dict)
     blacklist: FrozenSet[str] = field(default_factory=frozenset)
 
     # ── 便捷构造 ──
@@ -690,6 +700,14 @@ class ScopeSpec:
         return cls(categories=dict(categories), variables=variables,
                    blacklist=frozenset(blacklist))
 
+    @classmethod
+    def grouped(cls, groups: Mapping[str, CategoryScope], *,
+                variables: Optional[PrimitiveScope] = None,
+                blacklist: Iterable[str] = ()) -> 'ScopeSpec':
+        """自定义组式：任意命名 → CategoryScope（成员显式、可跨分类、可重叠）。"""
+        return cls(custom_groups=dict(groups), variables=variables,
+                   blacklist=frozenset(blacklist))
+
 
 @dataclass(frozen=True)
 class ResolvedScope:
@@ -711,11 +729,22 @@ class ResolvedScope:
     warnings: Tuple[str, ...] = ()
 
     def __len__(self) -> int:
-        return sum(len(v) for v in self.by_category.values())
+        """生效原语数（**去重**——组间重叠时同一函数计一次，见 flatten_functions）。"""
+        return len(self.flatten_functions())
 
     def flatten_functions(self) -> Tuple[str, ...]:
-        """集合档出口：全部生效原语（有序）——MCTS / LLM 等只需"能/不能"的引擎消费。"""
-        return tuple(f for cat in sorted(self.by_category) for f in self.by_category[cat])
+        """集合档出口：全部生效原语（有序**去重**）——MCTS / LLM 等只需"能/不能"的引擎消费。
+
+        [说明] 2026-09-14 自定义组引入"组间重叠"（同一函数可属多组，概率相加）：
+          · by_category 保留各组的重叠成员（概率相加的载体，供 GP 两级采样）；
+          · 集合档只关心"能/不能" ⇒ 去重（避免下游 set/白名单/LLM 清单被重复项干扰），
+            顺序 = 组名字典序 + 组内原语字典序（可复现）。
+        """
+        seen: Dict[str, None] = {}
+        for cat in sorted(self.by_category):
+            for f in self.by_category[cat]:
+                seen.setdefault(f, None)
+        return tuple(seen)
 
     def to_syntax_constraint(self) -> 'SyntaxConstraint':
         """验证侧出口（契约7 §8.8 双道闸）：白名单约束，可直接注入 constraint_manager。
@@ -726,12 +755,19 @@ class ResolvedScope:
         return SyntaxConstraint(set(self.flatten_functions()))
 
     def expected_frequency(self, name: str) -> Optional[float]:
-        """某原语的边际概率 = 分类权重 × 分类内归一化权重（每位置抽样的期望）。"""
+        """某原语的边际概率 = **Σ_组** [组权重 × 组内归一化权重]（每位置抽样的期望）。
+
+        [修复] 2026-09-14：原实现"返回首个匹配组"——在**组间重叠**（自定义组特性）
+          下会漏算：同一函数属多组时，各组的贡献应**相加**。改为全组累加。
+        """
+        total = 0.0
+        found = False
         for cat, funcs in self.by_category.items():
             if name in funcs:
-                return (self.category_weights.get(cat, 0.0)
-                        * self.primitive_weights.get(cat, {}).get(name, 0.0))
-        return None
+                total += (self.category_weights.get(cat, 0.0)
+                          * self.primitive_weights.get(cat, {}).get(name, 0.0))
+                found = True
+        return total if found else None
 
     def summary(self) -> str:
         """一行摘要（供实验日志/报告头）。"""
@@ -821,7 +857,9 @@ def resolve_scope(spec: ScopeSpec, *,
             if fspec is None:
                 errors.append(f"未注册原语: {name}")
                 continue
-            cat = getattr(fspec, 'category', None) or 'math_function'
+            # [历史包袱] 兜底 'math_function' 是旧技术分类时代的默认；新体系兜底 'math'。
+            #   实际不可达：注册表每个条目都带合法 category（VALID_FUNC_CATEGORIES 校验）。
+            cat = getattr(fspec, 'category', None) or 'math'
             if cat not in valid_cats:
                 errors.append(f"原语 {name} 的分类 {cat} 非法（合法: {sorted(valid_cats)}）")
                 continue
@@ -872,6 +910,44 @@ def resolve_scope(spec: ScopeSpec, *,
                     explicit.add(key)
             merged[cat] = ps.apply_to(members)
         cat_weight[cat] = float(cscope.weight)
+
+    # ── ①c [新增] 2026-09-14 自定义组归一（用户命名，成员显式，可跨分类）──
+    #   与预置分类在合并后的解析链中**同构**（都进 merged / cat_weight）：
+    #     · 组名任意，但不得与分类名或函数名撞名（显式报错，不静默裁决）；
+    #     · 成员显式列出的即全部（点名语义 → 变量冲突报错，同 ①b 的 primitives 档）；
+    #     · **组间可重叠**：同一函数属多个组时，各组的 merged 键独立 ⇒ 概率天然相加
+    #       （"方向可重叠"是自定义组相对预置分类的核心增量，见最优方案讨论）。
+    for gname_raw, gscope in spec.custom_groups.items():
+        gname = str(gname_raw)
+        if gname in valid_cats:
+            errors.append(f"自定义组名 {gname} 与预置分类同名，请改名")
+            continue
+        if gname in func_registry:
+            errors.append(f"自定义组名 {gname} 与函数名冲突，请改名")
+            continue
+        if gname in merged:
+            errors.append(f"组 {gname} 被两种形态同时声明，请二选一")
+            continue
+        if gscope.weight <= 0:
+            dropped[f"<组 {gname}>"] = "组权重为 0（显式排除）"
+            continue
+        ps = gscope.primitives
+        if ps is None or ps.is_empty:
+            errors.append(f"自定义组 {gname} 必须显式列出成员"
+                          f"（形态: (['rsi', 'cci'], 15)）")
+            continue
+        bucket: Dict[str, float] = {}
+        for name, w in ps.items.items():
+            key = str(name).lower()
+            if func_registry.get(key) is None:
+                errors.append(f"未注册原语: {name}（组 {gname}）")
+                continue
+            bucket[key] = float(w)
+            if not auto_narrow:
+                explicit.add(key)
+        if bucket:
+            merged[gname] = bucket
+            cat_weight[gname] = float(gscope.weight)
 
     # ── ② 原则 V：变量闭集适配（物理约束优先）──
     allowed_vars: Optional[Set[str]] = None
@@ -1020,11 +1096,18 @@ def fields_to_scope_spec(*, category_weights: Any = None, func_weights: Any = No
     """平铺字段 → ScopeSpec（契约7 §8.3 公共声明语法，GP/MCTS 同构消费）。
 
     两个字段的分工（"按分类给权重、按细分给权重"）：
-      category_weights : 分类间比例      {'ta_function': 20} / {'ta_function'}（集合档）
-      func_weights     : 分类内细分比例  {'ta_function': {'natr': 3, 'atr': 1}}  分层
+      category_weights : 分类间比例      {'volatility': 20} / {'volatility'}（集合档）
+      func_weights     : 分类内细分比例  {'volatility': {'natr': 3, 'atr': 1}}  分层
                                         {'natr': 3, 'atr': 1}                  扁平（自动归属）
                                         {'natr', 'atr'}                        扁平集合档
       variables        : 变量闭集        {'HIGH', 'LOW'} / ['HIGH'] / {'HIGH': 1.0}
+
+    [分类名表] 8 个场景分类（2026-09-14 起，旧技术分类名已作废）：
+      trend / momentum / volatility / location / relation / stats / math
+      / cross_section（详见 utils/ast/v2/registry.py 顶部注释与迁移对照）
+
+    [与 weights_to_scope_spec 的关系] 本函数是"分字段"写法（历史主入口，
+      继续支持）；`weights_to_scope_spec` 是统一超集（支持自定义组与混写）。
 
     规则（与 resolve_scope 配套，任一步失败即报错不回退）：
       · **显式声明才使用**：未列出的分类 = 0；某分类给了细分 → 该类只用列出的原语
@@ -1078,7 +1161,7 @@ def fields_to_scope_spec(*, category_weights: Any = None, func_weights: Any = No
                 if fspec is None:
                     errors.append(f"未注册原语: {k}（func_weights；请检查拼写）")
                     continue
-                cat = getattr(fspec, 'category', None) or 'math_function'
+                cat = getattr(fspec, 'category', None) or 'math'  # 兜底同 ①a 注释
                 if cat not in valid_cats:
                     errors.append(f"原语 {k} 的分类 {cat} 非法")
                     continue
@@ -1117,6 +1200,123 @@ def fields_to_scope_spec(*, category_weights: Any = None, func_weights: Any = No
         raise ScopeError("范围声明失败（共 %d 项）：\n  - %s"
                          % (len(errors), "\n  - ".join(errors)))
     return ScopeSpec(categories=categories, variables=var_scope,
+                     blacklist=frozenset(blacklist))
+
+
+def weights_to_scope_spec(groups: Any, *,
+                          variables: Any = None,
+                          blacklist: Iterable[str] = ()) -> ScopeSpec:
+    """统一组语法 → ScopeSpec（2026-09-14 最优方案：单一入口、单位自由）。
+
+    一份声明同时覆盖四种粒度——**组 = 预算单位**，预置分类只是"成员自动填充"的组：
+
+      weights={
+          'trend': 30,                                      # 预置组：整体 30%，组内等权
+          'volatility': ({'natr': 3, 'atr': 1}, 20),         # 预置组 + 组内精调（3:1）
+          'reversal_pack': (['rsi', 'cci', 'ts_rank'], 15),  # 自定义组：整体 15%，可跨分类
+          'natr': 5,                                         # 单函数：直接份额（自动归属分类）
+      }
+
+    编译规则（键/值形态判别，全部确定性、无静默歧义）：
+
+      键的形态                     值的形态              编译为
+      ──────────────────────────  ────────────────────  ──────────────────────────────
+      ∈ 预置分类名（8 场景词）      数字                  组权重；成员 = 该类全体等权
+      ∈ 预置分类名                  (成员容器, 数字)      组权重 + 组内权重（成员须属该类）
+      ∈ 预置分类名                  成员容器              组权重 = 组内权重和（同扁平语义）
+      ∈ 注册函数名                  数字                  单函数份额（自动归属其分类）
+      其他名（自定义组）            (成员容器, 数字)      组权重 + 成员（可跨分类）
+      diagnostic                   任意                  **报错**（隔离标记不可搜索）
+      其他形态                                            **报错**（一次列全）
+
+    [与 fields_to_scope_spec 的关系] 本函数是它的超集——额外支持"自定义组"
+      （跨分类、**组间可重叠**：同一函数属多组时概率天然相加）与"单函数份额
+      并入组"混写。两者同时使用由调用方报错（TreeGenConfig），不静默裁决。
+    """
+    registry, _func_categories, valid_categories = _load_registry_sources()
+    valid_cats = frozenset(valid_categories) - _NON_SEARCHABLE_CATEGORIES
+    errors: List[str] = []
+
+    if not isinstance(groups, Mapping):
+        raise ScopeError(
+            f"weights 必须为 dict（'名字: 数字' / '名字: (成员, 数字)'），"
+            f"实际 {type(groups).__name__}")
+
+    def _is_num(v: Any) -> bool:
+        return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+    def _members(obj: Any, where: str) -> PrimitiveScope:
+        return PrimitiveScope(_as_weight_map(obj, where=where, errors=errors))
+
+    categories: Dict[str, CategoryScope] = {}
+    custom: Dict[str, CategoryScope] = {}
+    flat_items: Dict[str, float] = {}
+
+    for key_raw, val in groups.items():
+        key = str(key_raw)
+        # ── 诊断隔离标记：显式报错（不可搜索）──
+        if key in _NON_SEARCHABLE_CATEGORIES:
+            errors.append(f"weights['{key}']: 诊断隔离标记不可搜索"
+                          f"（诊断工具永不进池，见契约7 §8.6 ③）")
+            continue
+        # ── ① 预置分类名 ──
+        if key in valid_cats:
+            if _is_num(val):
+                categories[key] = CategoryScope(weight=float(val))
+                continue
+            if (isinstance(val, tuple) and len(val) == 2 and _is_num(val[1])):
+                ps = _members(val[0], where=f"weights['{key}']")
+                if ps.is_empty:
+                    errors.append(f"weights['{key}'] 成员为空")
+                    continue
+                categories[key] = CategoryScope(weight=float(val[1]), primitives=ps)
+                continue
+            if isinstance(val, (Mapping, set, frozenset, list, tuple)):
+                ps = _members(val, where=f"weights['{key}']")
+                if ps.is_empty:
+                    errors.append(f"weights['{key}'] 成员为空")
+                    continue
+                categories[key] = CategoryScope(weight=sum(ps.items.values()),
+                                                primitives=ps)
+                continue
+            errors.append(f"weights['{key}'] 值形态非法: {val!r}"
+                          f"（分类名可给 数字 / 成员容器 / (容器, 数字)）")
+            continue
+        # ── ② 注册函数名（单函数份额）──
+        if registry.get(key.lower()) is not None:
+            if _is_num(val):
+                flat_items[key.lower()] = float(val)
+                continue
+            errors.append(f"weights['{key}'] 单函数值必须为数字（份额），"
+                          f"实际 {val!r}")
+            continue
+        # ── ③ 自定义组 ──
+        if isinstance(val, tuple) and len(val) == 2 and _is_num(val[1]):
+            ps = _members(val[0], where=f"weights['{key}']")
+            if ps.is_empty:
+                errors.append(f"weights['{key}']（自定义组）成员为空")
+                continue
+            custom[key] = CategoryScope(weight=float(val[1]), primitives=ps)
+            continue
+        errors.append(
+            f"未注册组/分类/函数: {key}（合法分类: {sorted(valid_cats)}；"
+            f"自定义组请用 (成员, 权重) 形态，如 'my_pack': (['rsi', 'cci'], 15)）")
+
+    # 变量归一（与上面共用一轮错误汇总）
+    var_scope: Optional[PrimitiveScope] = None
+    if variables is not None:
+        try:
+            var_scope = variables_scope(variables)
+        except ScopeError as e:
+            errors.append(str(e))
+
+    if errors:
+        raise ScopeError("weights 声明失败（共 %d 项）：\n  - %s"
+                         % (len(errors), "\n  - ".join(errors)))
+
+    flat = PrimitiveScope(flat_items) if flat_items else None
+    return ScopeSpec(categories=categories, custom_groups=custom,
+                     primitives_flat=flat, variables=var_scope,
                      blacklist=frozenset(blacklist))
 
 

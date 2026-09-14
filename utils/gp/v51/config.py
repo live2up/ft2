@@ -31,22 +31,30 @@ GP_VARIABLES = ['CLOSE', 'OPEN', 'HIGH', 'LOW', 'VOLUME', 'AMOUNT']
 GP_CONSTANTS = [0.0, 0.5, 1.0, -1.0, 2.0, 0.01, 0.02, 0.05, 1.5, 3.0]
 
 # 形状层默认权重（节点类型分布；函数类合计 45%）
+# [重构] 2026-09-14：'ts_function'/'math_function' 两键合并为 'func'。
+#   旧实现是"双重控制 + 同名歧义"：形状层按 ts:math=30:15 选分类，范围层
+#   category_weights 又能再控一次类间比例，且 `group_weights['ts_function']`
+#   与 `category_weights['ts_function']` 同名不同义。
+#   现在：形状层只管"函数类节点 vs 形状节点"的占比（func=45%），
+#   **类间比例一律由范围声明（weights/category_weights）决定**——两级正交。
 _DEFAULT_GROUP_WEIGHTS: Dict[str, float] = {
-    'ts_function': 30, 'math_function': 15, 'comparison': 15,
+    'func': 45, 'comparison': 15,
     'logic': 13, 'binary_op': 13, 'unary_op': 9, 'ternary': 5,
 }
 
-# 安全默认池的遍历范围：只含"可搜索分类"（排除诊断/评价类 stat_function）
+# 形状层合法的组键（启动期校验；旧分类键会**报错**而非静默落进 else 分支）
+_VALID_SHAPE_GROUPS: frozenset = frozenset(
+    {'func', 'comparison', 'logic', 'binary_op', 'unary_op', 'ternary'})
+
+# 安全默认池的遍历范围：只含"可搜索分类"（排除诊断隔离类 diagnostic）
 # [新增] 2026-09-14 契约7 §8.6 ③：诊断类永不进池；与 utils/ast/constraints.py 的
 #   _NON_SEARCHABLE_CATEGORIES 对齐（那边负责范围解析时的硬黑名单）。
+# [重构] 2026-09-14 分类体系换代为 8 个场景分类（旧技术分类名作废，迁移对照
+#   见 utils/ast/v2/registry.py 顶部注释）。
 _SEARCHABLE_GROUPS: tuple = (
-    'ts_function', 'cs_function', 'ta_function', 'feature_function',
-    'math_function',
+    'trend', 'momentum', 'volatility', 'location',
+    'relation', 'stats', 'math', 'cross_section',
 )
-# [清理] 2026-09-14 删除幽灵 'signal_function'：它从未存在于 VALID_FUNC_CATEGORIES
-#   （FUNC_CATEGORIES 里恒为空）——列在这里只造成"存在该分类"的误导。
-#   注：feature_function 在 2026-09-14 归属修正后为空类（wilder_smooth → ta），
-#   保留在列表内无害（_get_funcs_by_group 返回空列表）。
 
 
 def _get_funcs_by_group(group_name: str) -> list:
@@ -63,19 +71,24 @@ def get_full_default_weights() -> dict:
         ① "默认池"与"配置模板"互相引用（模板空 ⇒ 池必先空，再由分类填充）；
         ② TreeGenConfig 默认 ts_weights/math_weights 为 None/{} ⇒ `_random_call`
            落到 else 分支扫 FUNC_REGISTRY 全池（含诊断类 `granger_f`）。
-      现在默认池 = 6 个可搜索分类的并集（不含 stat_function），与契约7 对齐。
+      现在默认池 = 8 个可搜索分类的并集（不含 diagnostic），与契约7 对齐。
+
+    [重构] 2026-09-14 分类换代后不再分"ts/math 两池"，返回值：
+      · ts_weights   : 全部可搜索函数（89）——legacy 池 1（兼容旧消费点与默认填充）；
+      · math_weights : **恒为 {}**（legacy 池 2 已并入池 1；键保留仅兼容旧读者）；
+      · func_weights : 全部可搜索函数（**新统一池**，供探索通道/新代码使用）；
+      · group_weights / var_weights：形状层与变量池。
     """
-    ts_w: Dict[str, float] = {}
-    math_w: Dict[str, float] = {}
+    all_funcs: Dict[str, float] = {}
     for group in _SEARCHABLE_GROUPS:
-        target = math_w if group == 'math_function' else ts_w
         for name in _get_funcs_by_group(group):
-            target.setdefault(name, 1.0)
+            all_funcs.setdefault(name, 1.0)
     var_w: Dict[str, float] = {v: 1.0 for v in GP_VARIABLES}
     return {
         'group_weights': dict(_DEFAULT_GROUP_WEIGHTS),
-        'ts_weights': ts_w,
-        'math_weights': math_w,
+        'ts_weights': dict(all_funcs),
+        'math_weights': {},
+        'func_weights': dict(all_funcs),
         'var_weights': var_w,
     }
 
@@ -108,12 +121,18 @@ class TreeGenConfig:
     【legacy】ts_weights / math_weights / func_allowlist（冻结：能用，"勿用于新代码"）
     【引擎私有，不进契约7】group_weights / mode / var_weights / rng
 
+    ── 声明入口规范（2026-09-14 定稿，契约7 §8.3；四入口互斥）──
+      【首推】统一组语法 weights：预置组（8 场景分类）+ 自定义组 + 单函数份额
+      【分字段】category_weights / func_weights（同一份声明的两种写法）
+      【工具链】scope=ScopeSpec(...)（程序化构造，完整无糖）
+      【legacy】ts_weights / math_weights / func_allowlist（冻结：能用，"勿用于新代码"）
+
     ── legacy → 推荐 迁移对照（机械可换）──
-      ts_weights={'ts_mean': 3, 'ts_std': 1}    → func_weights={'ts_mean': 3, 'ts_std': 1}
-      ts_weights={'atr': 1}（混装，实为 ta 类） → func_weights={'ta_function': {'atr': 1}}
-      func_allowlist={'a', 'b'}                 → func_weights={'a', 'b'}（集合档）
-      func_allowlist + ts_weights（两处写）      → 一个 func_weights={'a': 3, 'b': 1}
-      var_allowlist={'HIGH'}                    → 不变
+      ts_weights={'ts_mean': 3, 'ts_std': 1}    → weights={'ts_mean': 3, 'ts_std': 1}
+      ts_weights={'atr': 1}                      → weights={'volatility': ({'atr': 1}, 1)}
+      func_allowlist={'a', 'b'}                 → weights={'a', 'b'}（集合档）
+      func_allowlist + ts_weights（两处写）      → 一个 weights={'a': 3, 'b': 1}
+      var_allowlist={'HIGH'}                    → weights={'HIGH' 外的函数…}, var_allowlist 不变
     显式使用 legacy 字段时打迁移提示（logger.warning，仅一次）；默认填池不提示。
 
     [修复] 2026-09-14 默认值安全化（契约7 §8.7 / 不变量2）：
@@ -126,16 +145,26 @@ class TreeGenConfig:
     mode: Optional[str] = None
     group_weights: Dict[str, float] = field(
         default_factory=lambda: dict(_DEFAULT_GROUP_WEIGHTS))
-    # ── [新增] 2026-09-14 契约7 §8.3：平铺字段声明（**推荐主入口**）──
+    # ── [新增] 2026-09-14 最优方案：统一组语法（**首推入口**）──
+    #   一份声明覆盖四种粒度（组 = 预算单位；预置分类只是"成员自动填充"的组）：
+    #     weights={
+    #         'trend': 30,                                      # 预置组（8 场景分类）
+    #         'volatility': ({'natr': 3, 'atr': 1}, 20),         # 预置组 + 组内精调（3:1）
+    #         'reversal_pack': (['rsi', 'cci', 'ts_rank'], 15),  # 自定义组（可跨分类、可重叠）
+    #         'natr': 5,                                         # 单函数份额（自动归属分类）
+    #     }
+    #   编译 = utils.ast.constraints.weights_to_scope_spec（形态判别规则见其文档）；
+    #   与 MCTS 侧 ActionConfig 同源：**同一份声明，两个引擎各取所需**
+    #   （GP 取概率档 / MCTS 取集合档），relay 接力时两边合法集合必然一致。
+    weights: Optional[object] = None
+    # ── 平铺字段声明（分字段写法；与 weights 二选一）──
     #   "按分类给权重、按细分给权重"，显式声明才使用（闭集）：
-    #     category_weights : 分类间比例     {'ta_function': 20} / {'ta_function'}（集合档）
-    #     func_weights     : 分类内细分比例 {'ta_function': {'natr': 3, 'atr': 1}}  分层
+    #     category_weights : 分类间比例     {'volatility': 20} / {'volatility'}（集合档）
+    #     func_weights     : 分类内细分比例 {'volatility': {'natr': 3, 'atr': 1}}  分层
     #                                      {'natr': 3, 'atr': 1}                  扁平
     #                                      {'natr', 'atr'}                        集合档
     #   归一化（含校验 / 变量适配 / 黑名单剔除）由
-    #   utils.ast.constraints.fields_to_scope_spec + resolve_scope 完成——与 MCTS 侧
-    #   ActionConfig 同源：**同一份声明，两个引擎各取所需**（GP 取概率档 /
-    #   MCTS 取集合档），relay 接力时两边合法集合必然一致。
+    #   utils.ast.constraints.fields_to_scope_spec + resolve_scope 完成。
     category_weights: Optional[object] = None
     func_weights: Optional[object] = None
     # ── legacy 字段（保留兼容；新代码请用上面的平铺字段）──
@@ -169,6 +198,17 @@ class TreeGenConfig:
         """
         if not self.group_weights:
             self.group_weights = dict(_DEFAULT_GROUP_WEIGHTS)
+        # [新增] 2026-09-14 形状层键校验：未知键**报错**（不静默）——
+        #   否则旧分类键（ts_function/math_function）会落进形状层 else 分支被当
+        #   ternary 处理（静默语义漂移）。旧键迁移 = 合并进 'func'。
+        _bad_groups = sorted(set(self.group_weights) - _VALID_SHAPE_GROUPS)
+        if _bad_groups:
+            raise ValueError(
+                f"group_weights 含未知形状组: {_bad_groups}\n"
+                f"  合法形状组: {sorted(_VALID_SHAPE_GROUPS)}\n"
+                f"  [迁移] 2026-09-14 旧分类键 'ts_function'/'math_function' 已合并为 "
+                f"'func'（函数类节点占比）；类间比例请用 weights / category_weights "
+                f"表达（契约7 §8.3）")
         # [新增] 2026-09-14 记录"用户是否显式给出权重池"——决定范围声明的形态：
         #   显式给出 → 扁平式（点名，变量冲突报错）；未给出（默认池）→ 分层式（静默剔除）。
         #   必须在下方"空 ⇒ 填默认池"之前判定。
@@ -219,22 +259,33 @@ class TreeGenConfig:
             if bad:
                 raise ValueError(f"var_allowlist 含未注册变量: {bad}")
 
-        # ── [新增] 2026-09-14 契约7：解析范围 → 分类池 + 分类权重（生成侧唯一来源）──
-        #   入口优先级：平铺字段（推荐）＞ 显式 scope（工具链）＞ legacy 归一化。
+        # ── [新增] 2026-09-14 契约7：解析范围 → 组池 + 组权重（生成侧唯一来源）──
+        #   入口优先级（**四入口互斥**，多给即报错，不静默裁决）：
+        #     ① weights（统一组语法，**首推**：预置组 / 自定义组 / 单函数）
+        #     ② category_weights / func_weights（分字段写法）
+        #     ③ scope=ScopeSpec（工具链/程序化）
+        #     ④ ts_weights / math_weights / func_allowlist（legacy，冻结）
         #   解析链（变量适配 / 黑名单 / 空集校验 / 两级归一化）见 utils/ast/constraints.py。
-        from utils.ast.constraints import fields_to_scope_spec, resolve_scope
+        from utils.ast.constraints import (fields_to_scope_spec, resolve_scope,
+                                           weights_to_scope_spec)
         from .scope_adapter import legacy_to_scope_spec, scope_to_category_pools
 
+        _has_weights = bool(self.weights)
         _has_fields = bool(self.category_weights) or bool(self.func_weights)
-        if _has_fields and self.scope is not None:
-            raise ValueError("同时声明了平铺字段（category_weights/func_weights）与 "
-                             "scope（ScopeSpec）——两套显式声明冲突，请二选一")
-        if _has_fields and _explicit_pool:
-            raise ValueError("同时声明了平铺字段（category_weights/func_weights）与 "
-                             "显式权重池（ts_weights/math_weights）——请二选一："
-                             "平铺字段已覆盖集合与权重；legacy 池会按默认填池参与，"
-                             "无需重复声明")
-        if _has_fields:
+        _entries = [name for name, used in (
+            ('weights', _has_weights),
+            ('category_weights/func_weights', _has_fields),
+            ('scope', self.scope is not None),
+            ('ts_weights/math_weights', _explicit_pool)) if used]
+        if len(_entries) > 1:
+            raise ValueError(
+                f"范围声明入口冲突: {_entries}——四个入口互斥，请只用一个"
+                f"（推荐 weights；category_weights/func_weights 是同一份声明的"
+                f"分字段写法，见契约7 §8.3）")
+        if _has_weights:
+            _spec = weights_to_scope_spec(self.weights,
+                                          variables=self.var_allowlist)
+        elif _has_fields:
             _spec = fields_to_scope_spec(
                 category_weights=self.category_weights,
                 func_weights=self.func_weights,
@@ -244,14 +295,14 @@ class TreeGenConfig:
             #   明确指引（而不是让 resolve_scope 抛 AttributeError）。
             if isinstance(self.scope, dict):
                 raise ValueError(
-                    "scope= 收到 dict：请改用平铺字段 "
-                    "TreeGenConfig(category_weights=..., func_weights=..., "
+                    "scope= 收到 dict：请改用统一组语法 TreeGenConfig(weights={...})，"
+                    "或分字段 TreeGenConfig(category_weights=..., func_weights=..., "
                     "var_allowlist=...)；需要完整声明对象时请构造 "
                     "utils.ast.constraints.ScopeSpec")
             if not hasattr(self.scope, 'categories'):
                 raise ValueError(
                     f"scope= 类型不支持: {type(self.scope).__name__}"
-                    "（要求 utils.ast.constraints.ScopeSpec，或改用平铺字段）")
+                    "（要求 utils.ast.constraints.ScopeSpec，或改用统一组语法 weights）")
             _spec = self.scope
         else:
             _spec = legacy_to_scope_spec(
@@ -318,43 +369,13 @@ DEFAULT_TREE_GEN_CONFIG = TreeGenConfig()
 _FILL_GROUP_KEYS = list(DEFAULT_TREE_GEN_CONFIG.group_weights.keys())
 
 
-def _filter_funcs_by_var_scope(ts_weights: dict, math_weights: dict,
-                                var_allowlist: set) -> tuple:
-    """自动排除 data_vars 超限的函数（从 v5/config.py 内嵌）。"""
-    if not var_allowlist:
-        return ts_weights, math_weights
-
-    from utils.ast.v2.registry import FUNC_REGISTRY
-
-    def _in_scope(func_name: str) -> bool:
-        spec = FUNC_REGISTRY.get(func_name)
-        if spec and spec.data_vars:
-            return all(v in var_allowlist for v in spec.data_vars)
-        return True
-
-    filtered_ts = {}
-    excluded_ts = []
-    for f, w in (ts_weights or {}).items():
-        if w > 0 and not _in_scope(f):
-            excluded_ts.append(f)
-        else:
-            filtered_ts[f] = w
-
-    filtered_math = {}
-    excluded_math = []
-    for f, w in (math_weights or {}).items():
-        if w > 0 and not _in_scope(f):
-            excluded_math.append(f)
-        else:
-            filtered_math[f] = w
-
-    if excluded_ts or excluded_math:
-        logger.info(
-            f"[GP] var_allowlist={var_allowlist} → "
-            f"自动排除函数: {sorted(excluded_ts + excluded_math)}"
-        )
-
-    return filtered_ts, filtered_math
+# [删除] 2026-09-14 `_filter_funcs_by_var_scope`：变量闭集过滤统一由
+#   `utils.ast.constraints.narrow_by_variables` / resolve_scope 的解析链承担
+#   （契约7 §8.5 原则 V 的唯一实现）。原实现是"同一纪律多处实现"的典型
+#   （v5/v6 各自副本 + 本副本），各写过一遍、各有过同构缺陷（"只减不增"、
+#   静默剔除无记录）。v51 内的两处调用（探索通道 / 子树替换变异）已在
+#   tree_gen._unbiased_cfg 中改为"复用解析产物"，本函数无调用者。
+#   注：v5/v6 为冻结副本，其同名副本保留不动（见各自文件注释）。
 
 
 # [搬移] 2026-09-14 _get_funcs_by_group / get_full_default_weights 已上移至文件头部

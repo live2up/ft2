@@ -111,26 +111,55 @@ class FunctionSpec:
 
 FUNC_REGISTRY: Dict[str, FunctionSpec] = {}
 FUNC_CATEGORIES: Dict[str, List[str]] = {}
+# ══════════════════════════════════════════════════════════════════════════
+# [重构] 2026-09-14 分类体系: 技术来源分类 → 8 个场景分类 + 1 隔离标记
+# ══════════════════════════════════════════════════════════════════════════
+# 分类 = **搜索场景**（用户写 category_weights 时说的词），不再是实现来源。
+#   trend          趋势 / 均线        (13)  均线、斜率、趋势拟合
+#   momentum       动量 / 量价        ( 8)  超买超卖、变化率、量价配合
+#   volatility     波动 / 风险        ( 9)  波动率、振幅
+#   location       位置 / 极值        ( 9)  百分位、标准化、极值位置
+#   relation       关系 / 回归        (12)  相关、回归、持续性
+#   stats          统计 / 形态        (14)  描述统计、形态判定、基础算子
+#   math           数学变换           (18)  非线性逐元素变换
+#   cross_section  截面              ( 6)  截面排名 / 中性化
+#   diagnostic     诊断（隔离）        ( 1)  granger_f；不可搜索（硬黑名单）
+#
+# [历史包袱] 2026-09-14 前为**技术来源**分类（ts_function / ta_function /
+#   math_function / cs_function / feature_function / stat_function）：
+#     · 旧体系把"实现来源"当分类，与"搜索场景"错位——ta_function 混装
+#       趋势/波动/动量/量能四个方向，无法按方向给概率预算；
+#     · 配套的"分类权重 = 类整体占比"在类内函数数悬殊时产生反直觉
+#       （44 个 ts 与 18 个 math 等权 ⇒ 单函数概率差 2.4 倍）；
+#     · 旧名全部失效（未注册分类 = 报错，不静默）。迁移对照：
+#         ts_function(44)  → stats 14 | relation 12 | location 9 | trend 4
+#                            | momentum 3 | volatility 2
+#         ta_function(21)  → trend 9 | volatility 7 | momentum 5
+#         math_function(18)→ math 18（不变）   cs_function(6) → cross_section 6（不变）
+#         stat_function(1) → diagnostic 1（不变性质）  feature_function(0) → 撤销
+#     · BUSINESS_GROUPS（descriptions.py，12 业务族）曾按"业务视角"横跨旧分类，
+#       本次重构后与新分类同源——该表保留仅作校验与文档（见其文件内注释）。
 VALID_FUNC_CATEGORIES = frozenset([
-    'ts_function', 'cs_function', 'math_function',
-    'ta_function', 'feature_function',
-    # [新增] 2026-09-14 统计检验类 (如 granger_f 因果检验)。
-    #   独立分类的目的: GP 默认权重池只从上面 4 类构建
-    #   (见 gp/v51/config.get_full_default_weights), 故本类**不会被 GP 自动采样**。
-    #   主用途 = DSL / ICValidator 直接调用 (诊断层), 不经 GP。
-    #   [已知缺口] 2026-09-14 实测: func_allowlist **只减不增** ——
-    #     tree_gen._random_call 仅当"白名单与当期池有交集"时才收窄候选,
-    #     池外函数(如本类)无法被拉入; 若白名单与池**全无交集**, 反而静默回退为全池搜索。
-    #     要在 GP 内使用本类, 目前只能 TreeGenConfig(ts_weights={}, func_allowlist={'...'}),
-    #     代价是同时放弃全部 ts_function。根治需改 _random_call 候选构造语义(见 ft2优化方案.md)。
-    'stat_function',
+    'trend', 'momentum', 'volatility', 'location', 'relation',
+    'stats', 'math', 'cross_section',
+    # [隔离] diagnostic = 诊断层工具（granger_f 因果检验），永不进搜索池：
+    #   ① GP 默认池不遍历本类（gp/v51/config._SEARCHABLE_GROUPS）；
+    #   ② 范围解析硬黑名单（utils/ast/constraints._NON_SEARCHABLE_CATEGORIES）；
+    #   ③ 任何显式白名单含它 → 启动期报错（不静默）。
+    #   主用途 = DSL / ICValidator 直接调用（诊断层），不经 GP。
+    'diagnostic',
 ])
 
 
 def get_func_category(name: str) -> str:
-    """查询函数所属 GP 大类"""
+    """查询函数所属搜索场景分类（未注册 → 'math'，历史默认值）。
+
+    [历史包袱] 返回 'math' 作为兜底是旧技术分类时代的选择（math 曾是最"无害"
+      的类）。新体系下未注册函数本就该报错而非兜底——本函数只用于报告展示，
+      消费侧（范围解析）走 VALID_FUNC_CATEGORIES 校验，不会静默。
+    """
     spec = FUNC_REGISTRY.get(name.lower())
-    return spec.category if spec is not None else 'math_function'
+    return spec.category if spec is not None else 'math'
 
 
 def _check_param_arity(name: str, func: Callable,
@@ -199,7 +228,10 @@ def register(name: str, impl, category: str, *,
     if category not in VALID_FUNC_CATEGORIES:
         raise ValueError(
             f"无效函数分类 '{category}' (函数 '{name_lower}')。"
-            f"有效分类: {sorted(VALID_FUNC_CATEGORIES)}"
+            f"有效分类: {sorted(VALID_FUNC_CATEGORIES)}\n"
+            f"  [历史包袱] 2026-09-14 分类换代：旧技术分类名 ts_function/"
+            f"ta_function/math_function/cs_function/feature_function/stat_function "
+            f"已作废，迁移对照见本文件顶部注释。"
         )
     # 统一签名校验 (宏/原语走同一个 _check_param_arity)
     _check_param_arity(name_lower, func, data_args, param_pool, param_ranges)
@@ -223,125 +255,125 @@ def register(name: str, impl, category: str, *,
 # ============================================================
 
 # ── 时序 (ts_) ──
-register('ts_mean', ts_mean, 'ts_function', param_pool=[5, 10, 20, 60])
-register('ts_std', ts_std, 'ts_function', param_pool=[10, 20, 60])
+register('ts_mean', ts_mean, 'stats', param_pool=[5, 10, 20, 60])
+register('ts_std', ts_std, 'volatility', param_pool=[10, 20, 60])
 # [调整] 2026-07-17 统一 param_pool 覆盖 5/10/20/60 (周/双周/月/季), 缺 60 的补上
-register('ts_sum', ts_sum, 'ts_function', param_pool=[5, 10, 20, 60])
-register('ts_max', ts_max, 'ts_function', param_pool=[10, 20, 60])
-register('ts_min', ts_min, 'ts_function', param_pool=[10, 20, 60])
-register('ts_median', ts_median, 'ts_function', param_pool=[10, 20, 60])
-register('ts_delta', ts_delta, 'ts_function', param_pool=[1, 5, 10, 20, 60])
-register('ts_delay', ts_delay, 'ts_function', param_pool=[1, 5, 10, 20, 60])
-register('ts_rank', ts_rank, 'ts_function', param_pool=[5, 10, 20, 60])
-register('ts_corr', ts_corr, 'ts_function', data_args=2, param_pool=[10, 20, 60])
-register('ts_skew', ts_skew, 'ts_function', param_pool=[20, 60])
-register('ts_kurt', ts_kurt, 'ts_function', param_pool=[20, 60])
-register('ts_argmax', ts_argmax, 'ts_function', param_pool=[10, 20, 60])
-register('ts_argmin', ts_argmin, 'ts_function', param_pool=[10, 20, 60])
-register('ts_roc', ts_roc, 'ts_function', param_pool=[5, 10, 20, 60])
-register('ts_cov', ts_cov, 'ts_function', data_args=2, param_pool=[5, 10, 20, 60])
-register('ts_var', lambda x, d: ts_std(x, d) ** 2, 'ts_function', param_pool=[10, 20, 60])
+register('ts_sum', ts_sum, 'stats', param_pool=[5, 10, 20, 60])
+register('ts_max', ts_max, 'location', param_pool=[10, 20, 60])
+register('ts_min', ts_min, 'location', param_pool=[10, 20, 60])
+register('ts_median', ts_median, 'stats', param_pool=[10, 20, 60])
+register('ts_delta', ts_delta, 'momentum', param_pool=[1, 5, 10, 20, 60])
+register('ts_delay', ts_delay, 'stats', param_pool=[1, 5, 10, 20, 60])
+register('ts_rank', ts_rank, 'location', param_pool=[5, 10, 20, 60])
+register('ts_corr', ts_corr, 'relation', data_args=2, param_pool=[10, 20, 60])
+register('ts_skew', ts_skew, 'stats', param_pool=[20, 60])
+register('ts_kurt', ts_kurt, 'stats', param_pool=[20, 60])
+register('ts_argmax', ts_argmax, 'location', param_pool=[10, 20, 60])
+register('ts_argmin', ts_argmin, 'location', param_pool=[10, 20, 60])
+register('ts_roc', ts_roc, 'momentum', param_pool=[5, 10, 20, 60])
+register('ts_cov', ts_cov, 'relation', data_args=2, param_pool=[5, 10, 20, 60])
+register('ts_var', lambda x, d: ts_std(x, d) ** 2, 'volatility', param_pool=[10, 20, 60])
 # [修正] 2026-09-14 分类归属: math → ts（实现含 ts_delay，属时序变换；
 #   原归 math 使"math 类=逐元素无状态"的假设失真，也让 category_weights
 #   的 math 类意外带上一个需要历史窗口的函数）
-register('logret', lambda x: safe_log(x / ts_delay(x, 1)), 'ts_function')
-register('ts_zscore', ts_zscore, 'ts_function', param_pool=[10, 20, 60])
-register('ts_autocorr', ts_autocorr, 'ts_function', param_pool=[(1, 10), (5, 20), (10, 60)])
-register('ts_step', ts_step, 'ts_function', param_pool=[5, 10, 20, 60])
-register('ts_hump', ts_hump, 'ts_function', param_pool=[10, 20, 60])
-register('ts_scale', ts_scale, 'ts_function', param_pool=[10, 20, 60])
-register('ts_quantile', ts_quantile, 'ts_function', param_pool=[5, 10, 20, 60],
+register('logret', lambda x: safe_log(x / ts_delay(x, 1)), 'momentum')
+register('ts_zscore', ts_zscore, 'location', param_pool=[10, 20, 60])
+register('ts_autocorr', ts_autocorr, 'relation', param_pool=[(1, 10), (5, 20), (10, 60)])
+register('ts_step', ts_step, 'stats', param_pool=[5, 10, 20, 60])
+register('ts_hump', ts_hump, 'stats', param_pool=[10, 20, 60])
+register('ts_scale', ts_scale, 'location', param_pool=[10, 20, 60])
+register('ts_quantile', ts_quantile, 'location', param_pool=[5, 10, 20, 60],
          param_ranges=[ParamRange('p', 'float', 0.0, 1.0)])
-register('ts_av_diff', ts_av_diff, 'ts_function', param_pool=[10, 20, 60])
-register('ts_decay_linear', ts_decay_linear, 'ts_function', param_pool=[5, 10, 20, 60])
-register('ts_product', ts_product, 'ts_function', param_pool=[10, 20, 60])
+register('ts_av_diff', ts_av_diff, 'location', param_pool=[10, 20, 60])
+register('ts_decay_linear', ts_decay_linear, 'stats', param_pool=[5, 10, 20, 60])
+register('ts_product', ts_product, 'stats', param_pool=[10, 20, 60])
 # ── 双变量回归 reg_ ──
 # [调整] 2026-07-17 param_pool [5,10] → [5,10,20,60], 对齐 ts_* 标准窗口
-register('reg_slope', lambda y, x, d: regression(y, x, d, 0), 'ts_function', data_args=2, param_pool=[5, 10, 20, 60])
-register('reg_intercept', lambda y, x, d: regression(y, x, d, 1), 'ts_function', data_args=2, param_pool=[5, 10, 20, 60])
-register('reg_resid', lambda y, x, d: regression(y, x, d, 2), 'ts_function', data_args=2, param_pool=[5, 10, 20, 60])
-register('reg_predict', lambda y, x, d: regression(y, x, d, 3), 'ts_function', data_args=2, param_pool=[5, 10, 20, 60])
-register('reg_rsq', lambda y, x, d: regression(y, x, d, 4), 'ts_function', data_args=2, param_pool=[5, 10, 20, 60])
-register('ts_slope', ts_slope, 'ts_function', param_pool=[10, 20, 60])
-register('ts_intercept', ts_intercept, 'ts_function', param_pool=[10, 20, 60])
-register('ts_resid', ts_resid, 'ts_function', param_pool=[10, 20, 60])
-register('ts_predict', ts_predict, 'ts_function', param_pool=[10, 20, 60])
-register('ts_rsq', ts_rsq, 'ts_function', param_pool=[10, 20, 60])
-register('ts_ar_resid', ts_ar_resid, 'ts_function', param_pool=[3, 5, 10])
+register('reg_slope', lambda y, x, d: regression(y, x, d, 0), 'relation', data_args=2, param_pool=[5, 10, 20, 60])
+register('reg_intercept', lambda y, x, d: regression(y, x, d, 1), 'relation', data_args=2, param_pool=[5, 10, 20, 60])
+register('reg_resid', lambda y, x, d: regression(y, x, d, 2), 'relation', data_args=2, param_pool=[5, 10, 20, 60])
+register('reg_predict', lambda y, x, d: regression(y, x, d, 3), 'relation', data_args=2, param_pool=[5, 10, 20, 60])
+register('reg_rsq', lambda y, x, d: regression(y, x, d, 4), 'relation', data_args=2, param_pool=[5, 10, 20, 60])
+register('ts_slope', ts_slope, 'trend', param_pool=[10, 20, 60])
+register('ts_intercept', ts_intercept, 'trend', param_pool=[10, 20, 60])
+register('ts_resid', ts_resid, 'relation', param_pool=[10, 20, 60])
+register('ts_predict', ts_predict, 'trend', param_pool=[10, 20, 60])
+register('ts_rsq', ts_rsq, 'trend', param_pool=[10, 20, 60])
+register('ts_ar_resid', ts_ar_resid, 'relation', param_pool=[3, 5, 10])
 
 # ── 扩张统计 (expanding_) ──
-register('expanding_mean', expanding_mean, 'ts_function', param_pool=[20, 60])
-register('expanding_median', expanding_median, 'ts_function', param_pool=[20, 60])
-register('expanding_std', expanding_std, 'ts_function', param_pool=[20, 60])
-register('expanding_percentile', expanding_percentile, 'ts_function', param_pool=[(0.1, 20), (0.5, 20), (0.9, 20)])
+register('expanding_mean', expanding_mean, 'stats', param_pool=[20, 60])
+register('expanding_median', expanding_median, 'stats', param_pool=[20, 60])
+register('expanding_std', expanding_std, 'stats', param_pool=[20, 60])
+register('expanding_percentile', expanding_percentile, 'stats', param_pool=[(0.1, 20), (0.5, 20), (0.9, 20)])
 
 # ── 截面 (cs_) ──
-register('cs_rank', cs_rank, 'cs_function')
-register('cs_zscore', cs_zscore, 'cs_function')
-register('cs_scale', cs_scale, 'cs_function',
+register('cs_rank', cs_rank, 'cross_section')
+register('cs_zscore', cs_zscore, 'cross_section')
+register('cs_scale', cs_scale, 'cross_section',
          param_ranges=[ParamRange('scale', 'float', 0.5, 2.0)])
-register('cs_winsorize', cs_winsorize, 'cs_function',
+register('cs_winsorize', cs_winsorize, 'cross_section',
          param_ranges=[ParamRange('std', 'float', 2.0, 5.0)])
-register('cs_quantile', cs_quantile, 'cs_function')
-register('cs_normalize', cs_normalize, 'cs_function')
+register('cs_quantile', cs_quantile, 'cross_section')
+register('cs_normalize', cs_normalize, 'cross_section')
 
 # ── 数学 ──
-register('abs', safe_abs, 'math_function')
-register('log', safe_log, 'math_function')
-register('sqrt', safe_sqrt, 'math_function')
-register('sign', safe_sign, 'math_function')
-register('exp', safe_exp, 'math_function')
-register('tanh', safe_tanh, 'math_function')
-register('sigmoid', safe_sigmoid, 'math_function')
-register('relu', safe_relu, 'math_function')
-register('softsign', safe_softsign, 'math_function')
-register('sin', lambda x: np.sin(x), 'math_function')
-register('cos', lambda x: np.cos(x), 'math_function')
-register('gauss', safe_gauss, 'math_function')
-register('p4', safe_p4, 'math_function')
-register('neg', safe_neg, 'math_function')
-register('square_sigmoid', safe_square_sigmoid, 'math_function')
-register('signed_power', signed_power, 'math_function',
+register('abs', safe_abs, 'math')
+register('log', safe_log, 'math')
+register('sqrt', safe_sqrt, 'math')
+register('sign', safe_sign, 'math')
+register('exp', safe_exp, 'math')
+register('tanh', safe_tanh, 'math')
+register('sigmoid', safe_sigmoid, 'math')
+register('relu', safe_relu, 'math')
+register('softsign', safe_softsign, 'math')
+register('sin', lambda x: np.sin(x), 'math')
+register('cos', lambda x: np.cos(x), 'math')
+register('gauss', safe_gauss, 'math')
+register('p4', safe_p4, 'math')
+register('neg', safe_neg, 'math')
+register('square_sigmoid', safe_square_sigmoid, 'math')
+register('signed_power', signed_power, 'math',
          param_ranges=[ParamRange('exponent', 'float', 0.5, 4.0)])
-register('max', safe_max, 'math_function', data_args=2)
-register('min', safe_min, 'math_function', data_args=2)
+register('max', safe_max, 'math', data_args=2)
+register('min', safe_min, 'math', data_args=2)
 
 # ── 信号 ──
-register('persist', persist, 'ts_function', param_pool=[3, 5, 10])
+register('persist', persist, 'relation', param_pool=[3, 5, 10])
 
 # ── 特征计算 ──
 # [调整] 2026-07-17 TA 函数 param_pool 补齐 60 (季度), 单值池扩展多选项
-register('rsi', _feature_rsi, 'ta_function', param_pool=[14, 20])
-register('atr', _feature_atr, 'ta_function', data_args=3, param_pool=[14], data_vars=['HIGH', 'LOW', 'CLOSE'])
-register('atr_sma', _feature_atr_sma, 'ta_function', data_args=3, param_pool=[14], data_vars=['HIGH', 'LOW', 'CLOSE'])
-register('bb_width', _feature_bbwidth, 'ta_function', param_pool=[10, 20, 60])
-register('stddev', _feature_stddev, 'ta_function', param_pool=[10, 20, 60])
-register('adx', _feature_adx, 'ta_function', data_args=3, param_pool=[14, 20], data_vars=['HIGH', 'LOW', 'CLOSE'])
-register('cci', _feature_cci, 'ta_function', data_args=3, param_pool=[14, 20], data_vars=['HIGH', 'LOW', 'CLOSE'])
-register('macd', _feature_macd, 'ta_function', param_pool=[(12, 26, 9)])
-register('trima', _feature_trima, 'ta_function', param_pool=[20, 40, 60])
-register('ema', _feature_ema, 'ta_function', param_pool=[5, 10, 20, 60])
+register('rsi', _feature_rsi, 'momentum', param_pool=[14, 20])
+register('atr', _feature_atr, 'volatility', data_args=3, param_pool=[14], data_vars=['HIGH', 'LOW', 'CLOSE'])
+register('atr_sma', _feature_atr_sma, 'volatility', data_args=3, param_pool=[14], data_vars=['HIGH', 'LOW', 'CLOSE'])
+register('bb_width', _feature_bbwidth, 'volatility', param_pool=[10, 20, 60])
+register('stddev', _feature_stddev, 'volatility', param_pool=[10, 20, 60])
+register('adx', _feature_adx, 'trend', data_args=3, param_pool=[14, 20], data_vars=['HIGH', 'LOW', 'CLOSE'])
+register('cci', _feature_cci, 'momentum', data_args=3, param_pool=[14, 20], data_vars=['HIGH', 'LOW', 'CLOSE'])
+register('macd', _feature_macd, 'momentum', param_pool=[(12, 26, 9)])
+register('trima', _feature_trima, 'trend', param_pool=[20, 40, 60])
+register('ema', _feature_ema, 'trend', param_pool=[5, 10, 20, 60])
 # [修正] 2026-09-14 分类归属: feature → ta（消除孤例分类；与同族 talib 平滑函数一致；
 #   feature_function 由此变为空类，保留在 VALID_FUNC_CATEGORIES 中无害）
-register('wilder_smooth', _wilder_smooth, 'ta_function', param_pool=[10, 20, 60])
-register('tsf', _feature_tsf, 'ta_function', param_pool=[10, 20, 60])
-register('kama', _feature_kama, 'ta_function', param_pool=[10, 20, 30])
-register('wma', _feature_wma, 'ta_function', param_pool=[5, 10, 20, 60])
-register('dema', _feature_dema, 'ta_function', param_pool=[10, 20, 60])
-register('hv', _feature_hv, 'ta_function', param_pool=[20, 60])
-register('natr', _feature_natr, 'ta_function', data_args=3, param_pool=[5, 14], data_vars=['HIGH', 'LOW', 'CLOSE'])
-register('var', _feature_var, 'ta_function', param_pool=[10, 20])
-register('linearreg', _feature_linearreg, 'ta_function', param_pool=[10, 20])
-register('vol_ratio', _feature_vol_ratio, 'ta_function', param_pool=[(5, 20)], data_vars=['CLOSE', 'VOLUME'])
-register('amt_ratio', _feature_amt_ratio, 'ta_function', param_pool=[(5, 20)], data_vars=['AMOUNT'])
+register('wilder_smooth', _wilder_smooth, 'trend', param_pool=[10, 20, 60])
+register('tsf', _feature_tsf, 'trend', param_pool=[10, 20, 60])
+register('kama', _feature_kama, 'trend', param_pool=[10, 20, 30])
+register('wma', _feature_wma, 'trend', param_pool=[5, 10, 20, 60])
+register('dema', _feature_dema, 'trend', param_pool=[10, 20, 60])
+register('hv', _feature_hv, 'volatility', param_pool=[20, 60])
+register('natr', _feature_natr, 'volatility', data_args=3, param_pool=[5, 14], data_vars=['HIGH', 'LOW', 'CLOSE'])
+register('var', _feature_var, 'volatility', param_pool=[10, 20])
+register('linearreg', _feature_linearreg, 'trend', param_pool=[10, 20])
+register('vol_ratio', _feature_vol_ratio, 'momentum', param_pool=[(5, 20)], data_vars=['CLOSE', 'VOLUME'])
+register('amt_ratio', _feature_amt_ratio, 'momentum', param_pool=[(5, 20)], data_vars=['AMOUNT'])
 
-# ── 统计检验 (stat_function — 不进 GP 默认搜索池; 引入方式与限制见 VALID_FUNC_CATEGORIES 上方注释) ──
+# ── 诊断类 (diagnostic — 不进搜索池; 三条封死路径见 VALID_FUNC_CATEGORIES 上方注释) ──
 # [新增] 2026-09-14 因果检验原语: 滚动 Granger 因果 F 检验 (方向 x → y)
 #   返回 -log10(p) 序列, 越大因果证据越强。
 #   参数建议: d=60,p=5 → df2=44;  d=120,p=5 → df2=104;  d=60,p=10 → df2=29。
 #   因果族**仅此一个实现** (传递熵/卡尔曼已评估为不实现, 见 ft2优化方案.md §〇.5)。
 #   实现细节 / 统计陷阱 / 跨周期用法 见 functions.granger_f 文档字符串。
-register('granger_f', granger_f, 'stat_function',
+register('granger_f', granger_f, 'diagnostic',
          data_args=2,
          param_pool=[(60, 5), (120, 5), (60, 10), (120, 10)],
          description='滚动 Granger 因果检验 (x 是否为 y 的因), 返回 -log10(p), '
@@ -378,7 +410,7 @@ def _register_builtin_macros() -> None:
     _BUILTIN_MACROS_REGISTERED = True
 
     # ── 风险指标 ──
-    register('beta', 'ts_cov(x, y, d) / (ts_std(y, d) ** 2)', 'ts_function',
+    register('beta', 'ts_cov(x, y, d) / (ts_std(y, d) ** 2)', 'relation',
              data_args=2, param_pool=[20, 60],
              description='Beta系数: Cov(资产,市场) / Var(市场)')
 
@@ -721,14 +753,19 @@ def _sync_var_backward_compat():
 def register_function(
     name: str,
     func: Callable,
-    category: str = 'math_function',
+    category: str = 'math',   # [历史包袱] 原默认 'math_function'（技术分类，已作废）
     data_args: Optional[int] = None,
     param_pool: Optional[List[Any]] = None,
     param_ranges: Optional[List[ParamRange]] = None,
     data_vars: Optional[List[str]] = None,
     description: str = '',
 ) -> None:
-    """临时注册自定义函数到表达式引擎 (覆盖时警告)"""
+    """临时注册自定义函数到表达式引擎 (覆盖时警告)
+
+    category 须为 8 个场景分类之一（trend/momentum/volatility/location/
+    relation/stats/math/cross_section；'diagnostic' 注册后会进隔离不进池）。
+    缺省 'math'（逐元素变换——自定义函数最常见的形态）。
+    """
     name_lower = name.lower()
     if name_lower in FUNC_REGISTRY:
         import warnings
@@ -744,14 +781,14 @@ def register_function(
 def register_macro(
     name: str,
     body: str,
-    category: str = 'math_function',
+    category: str = 'math',   # [历史包袱] 原默认 'math_function'（技术分类，已作废）
     data_args: Optional[int] = None,
     param_pool: Optional[List[Any]] = None,
     param_ranges: Optional[List[ParamRange]] = None,
     data_vars: Optional[List[str]] = None,
     description: str = '',
 ) -> None:
-    """临时注册宏函数 (DSL 短语封装, 覆盖时警告)"""
+    """临时注册宏函数 (DSL 短语封装, 覆盖时警告)；category 同 register_function。"""
     name_lower = name.lower()
     if name_lower in FUNC_REGISTRY:
         import warnings

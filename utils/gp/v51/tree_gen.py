@@ -15,7 +15,7 @@ from utils.ast.v2.dsl import ast_depth, walk_nodes
 from utils.ast.v2.spec import make_var, make_const, make_compare, make_boolop, make_ifexp, make_unaryop
 from .config import (
     GP_VARIABLES, GP_CONSTANTS,
-    TreeGenConfig, get_full_default_weights, _filter_funcs_by_var_scope,
+    TreeGenConfig, get_full_default_weights,
 )
 from utils.ast.surgery import (
     _collect_replaceable, _replace_subtree, _simplify_ast, _parent_map,
@@ -162,13 +162,18 @@ def _random_compare(cfg: TreeGenConfig, left: ast.AST) -> ast.Compare:
 
 
 def _mode_filtered_groups(gw: dict, mode: str) -> dict:
+    """形状层模式过滤。
+
+    [重构] 2026-09-14：函数类节点由 5 个分类键（ts/cs/ta/feature/math_function）
+      **合并为单键 'func'**——形状层只管"函数节点 vs 形状节点"，类间比例由范围
+      声明（weights/category_weights）决定，两级正交（消除旧"双重控制"）。
+    """
     if not mode or mode == 'hybrid':
         return gw
     if mode == 'continuous':
         invalid = {'comparison', 'logic', 'ternary'}
     elif mode == 'predicate':
-        invalid = {'ts_function', 'cs_function', 'ta_function', 'feature_function',
-                   'math_function', 'binary_op', 'unary_op'}
+        invalid = {'func', 'binary_op', 'unary_op'}
     else:
         return gw
     return {k: v for k, v in gw.items() if k not in invalid}
@@ -184,14 +189,13 @@ def _grow_tree(cfg: TreeGenConfig, depth: int, prefer_variable: bool = False) ->
     gweights = [gw[g] for g in groups]
     chosen = rng.choices(groups, weights=gweights, k=1)[0]
 
-    if chosen in ('ts_function', 'cs_function', 'ta_function', 'feature_function',
-                  'math_function'):
-        # [重构] 2026-09-14 契约7：**分类路由** —— "函数类"内部再按分类权重选分类，
-        #   而不是"非 math 五类共走 ts_weights"。原实现使分类概率不可表达
-        #   （cs/ta/feature/signal 混装进 ts 池 ⇒ math 单函数中选概率 1.8 倍优待）。
-        #   注：group_weights 的 ts_function / math_function 两键**权重和**决定
-        #   "函数节点 vs 形状节点"的比例；两键之间的差异由 ResolvedScope 的
-        #   category_weights（来自范围声明）决定。
+    if chosen == 'func':
+        # [重构] 2026-09-14 契约7：**组路由**（两级采样的第一级）。
+        #   形状层命中 'func'（函数类节点）后，按 ResolvedScope 的组权重抽一个
+        #   "组"（预置分类或自定义组），再由 `_random_call` 在组内按原语权重抽样。
+        #   历史包袱：旧实现为 5 个分类键（ts/cs/ta/feature/math_function）在此
+        #   分支内分别路由，且 group_weights 曾**兼作**类间比例（双重控制 + 同名
+        #   歧义）；现合并为单键 'func'，类间比例唯一归范围声明。
         return _random_call(cfg, depth, cfg.sample_category(rng))
     elif chosen == 'comparison':
         return _random_compare(cfg, _grow_tree(cfg, depth - 1, prefer_variable=True))
@@ -239,28 +243,41 @@ def _random_tree(cfg: TreeGenConfig, max_depth: int = 6) -> ast.Expression:
     return _simplify_ast(tree)
 
 
-def _random_tree_explore(user_cfg: TreeGenConfig, max_depth: int = 6) -> ast.Expression:
-    """ε-greedy 探索通道: 无视用户权重，用默认全空间生成树（含自定义注册函数）
+def _unbiased_cfg(cfg: Optional[TreeGenConfig]) -> TreeGenConfig:
+    """构造"用户范围内**等权**"的无偏置配置（探索通道 / 子树替换变异共用）。
 
-    [修复] 2026-07-09 传递 var_allowlist / func_allowlist，避免探索通道生成白名单外变量。
-    [修复] 2026-07-20 同步应用 _filter_funcs_by_var_scope，防止 data_vars 超限函数从探索通道漏入。
+    [重构] 2026-09-14：替代旧的"ts/math 两池 + 手工 `_filter_funcs_by_var_scope`"——
+      · 函数集 = 用户范围的**解析产物**展平（含变量适配 / 黑名单 / 组归一，契约7
+        不变量"生成侧白名单 = 解析产物"）⇒ 探索通道不再有越界漏洞；
+      · 等权化 = 每个函数权重 1.0（打破用户权重偏置，保留方向多样性）；
+      · 变量闭集照传（解析链自动适配，无需手工二次过滤）。
+    cfg 为 None → 引擎默认池（全可搜索分类等权）。
     """
-    user_mode = user_cfg.mode if user_cfg else None
-    full_defaults = get_full_default_weights()
-    ts_w = full_defaults['ts_weights']
-    math_w = full_defaults['math_weights']
-    allowlist = user_cfg.var_allowlist if user_cfg else None
-    if allowlist:
-        ts_w, math_w = _filter_funcs_by_var_scope(ts_w, math_w, allowlist)
-    explore_cfg = TreeGenConfig(
-        mode=user_mode,
-        group_weights=full_defaults['group_weights'],
-        ts_weights=ts_w,
-        math_weights=math_w,
-        var_allowlist=allowlist,
-        func_allowlist=user_cfg.func_allowlist if user_cfg else None,
-        rng=user_cfg.rng,
+    from utils.ast.constraints import PrimitiveScope, ScopeSpec
+    if cfg is None:
+        return TreeGenConfig()
+    funcs = cfg.resolved_scope.flatten_functions()
+    var = cfg.resolved_scope.variables
+    spec = ScopeSpec(
+        primitives_flat=PrimitiveScope({f: 1.0 for f in funcs}),
+        variables=(PrimitiveScope({v: 1.0 for v in var}) if var else None))
+    return TreeGenConfig(
+        mode=cfg.mode,
+        group_weights=dict(cfg.group_weights),
+        scope=spec,
+        rng=cfg.rng,
     )
+
+
+def _random_tree_explore(user_cfg: TreeGenConfig, max_depth: int = 6) -> ast.Expression:
+    """ε-greedy 探索通道: 在**用户声明范围内等权**生成树（打破权重偏置，不越界）。
+
+    [历史] 原实现"无视用户权重，用默认全空间生成树"（v5 语义）：
+      [修复] 2026-07-09 传递 var_allowlist / func_allowlist，避免探索通道生成白名单外变量；
+      [修复] 2026-07-20 同步应用 _filter_funcs_by_var_scope，防止 data_vars 超限函数漏入。
+    新实现下这些手工补丁不再需要——范围与变量边界统一由解析链保证（见 _unbiased_cfg）。
+    """
+    explore_cfg = _unbiased_cfg(user_cfg)
     rng = explore_cfg.rng
     depth = rng.randint(2, max(2, max_depth))
     body = _grow_tree(explore_cfg, depth)
@@ -286,20 +303,10 @@ def _mutate_subtree(cfg: TreeGenConfig, tree: ast.Expression, max_depth: int = 4
     if not candidates:
         return new_tree
     target = rng.choice(candidates)
-    # [修改] 2026-07-20 构建无偏置探索配置：用用户函数集，等权化去偏置
-    fd = get_full_default_weights()
-    ts_w = {f: 1.0 for f in (cfg.ts_weights or fd['ts_weights'])}
-    math_w = {f: 1.0 for f in (cfg.math_weights or fd['math_weights'])}
-    allowlist = cfg.var_allowlist if cfg else None
-    if allowlist:
-        ts_w, math_w = _filter_funcs_by_var_scope(ts_w, math_w, allowlist)
-    explore_cfg = TreeGenConfig(
-        mode=cfg.mode, group_weights=fd['group_weights'],
-        ts_weights=ts_w, math_weights=math_w,
-        var_allowlist=allowlist,
-        func_allowlist=cfg.func_allowlist if cfg else None,
-        rng=cfg.rng,
-    )
+    # [重构] 2026-09-14：无偏置配置统一由 _unbiased_cfg 构造（用户范围内等权）。
+    #   历史：原实现手工取"ts/math 两池 or 默认池"再 _filter_funcs_by_var_scope——
+    #   两处实现（此处与探索通道）易漂移，且"用户权重池含池外函数"时语义不闭合。
+    explore_cfg = _unbiased_cfg(cfg)
     replacement = _grow_tree(explore_cfg, rng.randint(1, max_depth))
     _replace_subtree(new_tree, target, replacement)
     ast.fix_missing_locations(new_tree)

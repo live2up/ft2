@@ -98,10 +98,14 @@ class ActionConfig:
 
     # ── [新增] 2026-09-14 契约7 §8.3：范围声明（与 GP TreeGenConfig 同源）──
     #   "同一份声明，两个引擎各取所需"：MCTS 只消费**集合档**——
-    #   展平为 allowed_functions，权重信息忽略（方向由 UCB 决定）：
-    #     category_weights={'ta_function': 20} / {'ta_function'}（集合档）
-    #     func_weights={'ta_function': {'natr': 3, 'atr': 1}} / {'natr', 'atr'}
+    #   展平为 allowed_functions，权重信息忽略（方向由 UCB 决定）。
+    #   统一组语法（首推，2026-09-14 最优方案：组 = 预算单位，成员自动展平）：
+    #     weights={'trend': 30, 'my_pack': (['rsi', 'cci'], 15), 'natr': 5}
+    #   分字段写法（等价）：
+    #     category_weights={'trend': 20} / {'trend'}（集合档）
+    #     func_weights={'volatility': {'natr': 3, 'atr': 1}} / {'natr', 'atr'}
     #   var_allowlist：变量闭集（触发多变量原语自动剔除 + allowed_variables 收敛）。
+    weights: Optional[object] = None
     category_weights: Optional[object] = None
     func_weights: Optional[object] = None
     var_allowlist: Optional[Set[str]] = None
@@ -156,18 +160,29 @@ class ActionConfig:
 
     def __post_init__(self):
         # ── [新增] 2026-09-14 契约7：范围声明 → 集合（MCTS 只消费集合档）──
-        #   显式之间冲突不静默：allowed_functions 与声明字段同时给 → 报错。
-        has_decl = bool(self.category_weights) or bool(self.func_weights)
+        #   显式之间冲突不静默：allowed_functions 与声明字段同时给 → 报错；
+        #   weights 与 category_weights/func_weights = 同一份声明的两种写法 → 互斥。
+        has_weights = bool(self.weights)
+        has_fields = bool(self.category_weights) or bool(self.func_weights)
+        if has_weights and has_fields:
+            raise ValueError(
+                "同时声明了 weights 与 category_weights/func_weights——同一份声明的"
+                "两种写法互斥，请只用一个（推荐 weights，见契约7 §8.3）")
+        has_decl = has_weights or has_fields
         if has_decl and self.allowed_functions:
             raise ValueError(
-                "同时声明了 allowed_functions 与 category_weights/func_weights"
-                "——两套显式声明冲突，请二选一（声明式写法会自动展平为集合）")
+                "同时声明了 allowed_functions 与范围声明（weights / "
+                "category_weights / func_weights）——两套显式声明冲突，请二选一"
+                "（声明式写法会自动展平为集合）")
         if has_decl:
-            from utils.ast.constraints import fields_to_scope_spec, resolve_scope
-            resolved = resolve_scope(fields_to_scope_spec(
-                category_weights=self.category_weights,
-                func_weights=self.func_weights,
-                variables=self.var_allowlist))
+            from utils.ast.constraints import (fields_to_scope_spec, resolve_scope,
+                                               weights_to_scope_spec)
+            resolved = resolve_scope(
+                weights_to_scope_spec(self.weights, variables=self.var_allowlist)
+                if has_weights else
+                fields_to_scope_spec(category_weights=self.category_weights,
+                                     func_weights=self.func_weights,
+                                     variables=self.var_allowlist))
             self.allowed_functions = set(resolved.flatten_functions())
             if resolved.variables:
                 self.allowed_variables = sorted(resolved.variables)

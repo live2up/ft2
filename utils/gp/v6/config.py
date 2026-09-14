@@ -1,7 +1,17 @@
 """
-utils/gp/v5/config.py — GP 配置、权重管理、个体定义
+utils/gp/v6/config.py — GP 配置、权重管理、个体定义（AURORA 内核）
 =============================================================================
 [抽取] 2026-07-05 从 factor/v5/gp_engine.py 抽取，供 factor 和 signals 共享
+
+★★★ [历史包袱·冻结副本] 2026-09-14 注册表分类体系换代（技术来源分类 →
+    8 个场景分类 + diagnostic），本模块**未跟随改造**（v6 = 冻结副本，
+    其缺陷同构保留，见 ft2优化方案.md）：
+      · 本文件 / tree_gen.py 中的 `_get_funcs_by_group('ts_function')` 等旧分类名
+        在新注册表下返回**空列表** → 填不出池 → 重新运行会在建池阶段失败；
+      · "冻结"冻结的是**代码**，注册表是活数据——复现历史实验请配 git 历史版本的
+        注册表（分类换代提交之前的 registry.py）；
+    新实验请用 utils/gp/v51（契约7 统一声明入口：weights / category_weights /
+    func_weights；8 个场景分类 + 自定义组，见 utils/search/规范架构.md §8）。
 """
 
 import ast

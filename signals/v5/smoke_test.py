@@ -34,7 +34,7 @@ print("    ✅ 解析+自省正常")
 
 # 3. 自定义原语注册测试
 print("\n[3] 自定义原语注册测试")
-register_function('v5_test', lambda x: x * 2, category='math_function')
+register_function('v5_test', lambda x: x * 2, category='math')  # [迁移] 原 'math_function'
 expr2 = Expression("v5_test(CLOSE) > 0")
 assert 'v5_test' in expr2.functions
 print("    ✅ register_function 正常")

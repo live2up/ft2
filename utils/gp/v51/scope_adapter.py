@@ -66,11 +66,13 @@ def legacy_to_scope_spec(*, ts_weights: Optional[Mapping[str, float]],
         return ScopeSpec(primitives_flat=PrimitiveScope(items), variables=variables)
 
     # ── 分层式：分类声明（该分类全部原语等权，非"显式聚焦"）──
+    # [历史包袱] 兜底 'math_function' 为旧技术分类名；2026-09-14 分类换代后为 'math'
+    #   （兜底不可达：池内函数均来自注册表，必带合法场景分类）。
     from utils.ast.v2.registry import FUNC_REGISTRY
     cat_sum: Dict[str, float] = {}
     for f, w in items.items():
         spec = FUNC_REGISTRY.get(f)
-        cat = getattr(spec, 'category', 'math_function') if spec is not None else 'math_function'
+        cat = getattr(spec, 'category', 'math') if spec is not None else 'math'
         cat_sum[cat] = cat_sum.get(cat, 0.0) + float(w)
     categories = {cat: CategoryScope(weight=w) for cat, w in cat_sum.items()}
     return ScopeSpec(categories=categories, variables=variables)

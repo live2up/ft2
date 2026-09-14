@@ -1752,7 +1752,9 @@ def _feature_amt_ratio(amount: np.ndarray, short: int = 5, long: int = 20) -> np
 
 
 # ============================================================
-# 模块九: 统计检验类原语 (stat_function — 不进 GP 默认搜索池)
+# 模块九: 诊断类原语 (diagnostic — 不进 GP 默认搜索池)
+#   [历史包袱] 2026-09-14 分类换代前为 stat_function（技术来源分类），
+#   现名 diagnostic（隔离标记；显式白名单含它 → 启动期报错）。
 # ============================================================
 #
 # [新增] 2026-09-14 因果检验: 滚动 Granger 因果 F 检验 (granger_f)
@@ -1788,7 +1790,7 @@ def _feature_amt_ratio(amount: np.ndarray, short: int = 5, long: int = 20) -> np
 #
 #   复杂度: 滑动累加正规方程 O(T·(2p+1)²) + 每窗消元 O((2p+1)³)。
 #           (d=60,p=5,T≈1500 约 1ms 量级, 比 ts_corr 慢约两个数量级
-#            ⇒ 故独立 stat_function 分类, 不进 GP 默认搜索池)
+#            ⇒ 故独立 diagnostic 分类, 不进 GP 默认搜索池)
 
 
 @njit(cache=True)
@@ -1986,13 +1988,13 @@ def granger_f(x, y, d=60, lag=5):
     注意: 本原语**不**跨周期; 需要周频/双周频结论时, 请先做数据层非重叠重采样,
           再对重采样后的序列调用 (禁止用 ts_mean 模拟周期, 会虚高显著性)。
 
-    GP 可用性 (实测 2026-09-14):
-        本原语属 `stat_function`, **不在 GP 默认搜索池**, 且 `func_allowlist` **无法**把它引入
-        (该参数是"只减不增"的过滤器, 池外函数拉不进来)。
-        要在 GP 内使用, 唯一路径 = `TreeGenConfig(ts_weights={}, func_allowlist={'granger_f'})`
-        (清空 ts 池以触发 `_random_call` 的 allowlist 分支), 代价是同时放弃全部 ts_function。
-        设计意图是"诊断层工具不应被 GP 随机嵌进信号树", 故默认路径不可用属预期;
-        需在 GP 内做因果门控时再按上述方式显式打开。
+    GP 可用性 (2026-09-14 契约7 落地后):
+        本原语属 `diagnostic`（诊断隔离标记），**不可搜索**——三条路径全部封死：
+          · GP 默认池不遍历该分类；
+          · 范围解析硬黑名单（显式列入 = 启动期报错，非静默剔除）；
+          · 验证侧白名单亦不含它。
+        设计意图是"诊断层工具不应被 GP 随机嵌进信号树"。需要在 GP 内做因果门控时，
+        应作为正式特性立项（例如独立的"门控前置"阶段），而不是把它塞回搜索池。
     """
     x = np.asarray(x, dtype=float)
     y = np.asarray(y, dtype=float)

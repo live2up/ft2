@@ -12,9 +12,11 @@ utils/ast — 公共 AST 基础设施 (signals 和 factor 模块共享)
      normalize_data_keys() — 数据键 ALL_CAPS 规范化
 
   2. 原语+变量层  (functions.py)  → 定义"能算什么"+"能引用什么"
-     FUNC_REGISTRY          — 90 时序/截面/数学/特征/统计检验函数
-                              ([新增] 2026-09-14 granger_f 因果检验, 独立 stat_function 分类;
-                               [删除] 2026-09-14 清理 4 个旧名别名, 条目 94 → 90)
+     FUNC_REGISTRY          — 90 函数（8 场景分类 + diagnostic 隔离标记）
+                              ([新增] 2026-09-14 granger_f 因果检验 → diagnostic 隔离;
+                               [删除] 2026-09-14 清理 4 个旧名别名, 条目 94 → 90;
+                               [重构] 2026-09-14 分类体系: 技术来源分类 → 8 场景分类,
+                                      迁移对照见 registry.py 顶部注释)
      FunctionSpec           — 函数元数据 (category/data_args/param_pool/param_ranges)
      ParamRange             — 参数值域约束 (dtype/min/max/pool)
      FUNC_CATEGORIES        — 按类别索引
