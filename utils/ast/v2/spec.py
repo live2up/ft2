@@ -352,30 +352,10 @@ AST_GRAMMAR_SPEC = """
 - `/`   → 安全除法 (分母 ≈0 返回 0)
 - `a if cond else b` → 逐元素选择
 
-### 函数分类
-1. **时序统计** (ts_*): ts_mean, ts_std, ts_sum, ts_max, ts_min,
-   ts_median, ts_delta, ts_delay, ts_rank, ts_corr, ts_cov,
-   ts_skew, ts_kurt, ts_argmax, ts_argmin, ts_roc, ts_zscore,
-   ts_scale, ts_quantile, ts_av_diff, ts_decay_linear, ts_product,
-   ts_var, ts_resid
-   reg_slope, reg_intercept, reg_resid, reg_predict, reg_rsq (双变量回归, 参数 y,x,d)
-
-2. **扩张统计** (expanding_*): expanding_mean, expanding_median,
-   expanding_std, expanding_percentile
-
-3. **截面算子** (cs_*): cs_rank, cs_zscore, cs_scale, cs_winsorize,
-   cs_quantile, cs_normalize
-   注意: 截面函数需要完整 2D 面板数据, 不能在单品种择时中使用
-
-4. **特征计算**: rsi, atr, atr_sma, macd, adx, cci, bb_width,
-   stddev, ema, tsf, kama, trima, wma, dema, hv, natr, var,
-   linearreg, vol_ratio, amt_ratio, wilder_smooth
-
-5. **数学运算**: abs, log, sqrt, sign, exp, tanh, sigmoid, relu,
-   softsign, sin, cos, gauss, p4, neg, square_sigmoid,
-   signed_power, safe_max, safe_min
-
-6. **信号确认**: persist(expr, n) — 连续 n 日同向才触发
+### 函数清单
+{FUNCTIONS_BY_BUSINESS_GROUP}
+（上述清单由 grammar_spec_for_llm() 从注册表**动态注入**，按业务族；
+  函数用途说明见 docs/原语手册.md 或 descriptions.DESCRIPTIONS）
 
 ### 典型表达式模式
 - 趋势跟踪: ema(CLOSE, 20) > ts_mean(CLOSE, 50)
@@ -388,13 +368,43 @@ AST_GRAMMAR_SPEC = """
 
 
 def grammar_spec_for_llm() -> str:
-    """返回可直接注入 LLM prompt 的语法规格"""
-    return AST_GRAMMAR_SPEC.strip()
+    """返回可直接注入 LLM prompt 的语法规格。
+
+    [重构] 2026-09-14：函数清单**从注册表动态生成**（按业务族）——
+      原手写清单已漂移：漏列 14/43 个 ts 函数、`safe_max`/`safe_min` 与注册名
+      `max`/`min` 不符、persist 归类与注册层不一致。动态生成后永不漂移；
+      函数用途见 docs/原语手册.md（或 descriptions.DESCRIPTIONS）。
+    """
+    return AST_GRAMMAR_SPEC.strip().replace(
+        '{FUNCTIONS_BY_BUSINESS_GROUP}', _functions_block())
+
+
+def _functions_block() -> str:
+    """按业务族列出全部原语（供 LLM prompt 注入）。
+
+    [设计] 用**业务族**而非 category（实现来源）：LLM 按"要解决什么问题"
+      选题材，不该按 talib/自研 分组选。
+    """
+    from .descriptions import BUSINESS_GROUPS, BUSINESS_GROUP_TITLES
+    from .registry import FUNC_REGISTRY
+    lines = []
+    for g, title in BUSINESS_GROUP_TITLES.items():
+        names = sorted(n for n in FUNC_REGISTRY if BUSINESS_GROUPS.get(n) == g)
+        if names:
+            lines.append(f'- **{title}**（{len(names)}）: ' + ', '.join(names))
+    return '\n'.join(lines)
 
 
 def grammar_spec_compact() -> str:
-    """返回紧凑版语法规格 (减少 token)"""
-    from .registry import FUNC_CATEGORIES, VAR_CATEGORIES
+    """返回紧凑版语法规格 (减少 token)。
+
+    [修复] 2026-09-14：原实现使用 `FUNC_REGISTRY` 但**从未 import**
+      （NameError；因 utils/llm 零引用而未被触发——属于"死了的 bug"）。
+    [重构] 同批：函数清单改为按**业务族**分组（与 grammar_spec_for_llm /
+      原语手册一致；分类名不出现在 prompt 里，避免误导 LLM 按实现来源选）。
+    """
+    from .descriptions import BUSINESS_GROUPS, BUSINESS_GROUP_TITLES
+    from .registry import FUNC_REGISTRY, VAR_CATEGORIES
 
     lines = [
         "# AST DSL Compact Grammar",
@@ -404,10 +414,12 @@ def grammar_spec_compact() -> str:
         "Functions: func(arg1, arg2, kw=val)",
         "Variables: ALL_CAPS, window param: d",
         "",
-        f"## Functions ({len(FUNC_REGISTRY)} total)",
+        f"## Functions ({len(FUNC_REGISTRY)} total, by business group)",
     ]
-    for cat, names in FUNC_CATEGORIES.items():
-        lines.append(f"  {cat}: {', '.join(names)}")
+    for g, title in BUSINESS_GROUP_TITLES.items():
+        names = sorted(n for n in FUNC_REGISTRY if BUSINESS_GROUPS.get(n) == g)
+        if names:
+            lines.append(f"  {g}: {', '.join(names)}")
 
     lines.append("")
     lines.append("## Variables (70+ prefixes)")
