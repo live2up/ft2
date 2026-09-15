@@ -114,16 +114,9 @@ FUNC_CATEGORIES: Dict[str, List[str]] = {}
 # ══════════════════════════════════════════════════════════════════════════
 # [重构] 2026-09-14 分类体系: 技术来源分类 → 8 个场景分类 + 1 隔离标记
 # ══════════════════════════════════════════════════════════════════════════
-# 分类 = **搜索场景**（用户写 category_weights 时说的词），不再是实现来源。
-#   trend          趋势 / 均线        (13)  均线、斜率、趋势拟合
-#   momentum       动量 / 量价        ( 8)  超买超卖、变化率、量价配合
-#   volatility     波动 / 风险        ( 9)  波动率、振幅
-#   location       位置 / 极值        ( 9)  百分位、标准化、极值位置
-#   relation       关系 / 回归        (12)  相关、回归、持续性
-#   stats          统计 / 形态        (14)  描述统计、形态判定、基础算子
-#   math           数学变换           (18)  非线性逐元素变换
-#   cross_section  截面              ( 6)  截面排名 / 中性化
-#   diagnostic     诊断（隔离）        ( 1)  granger_f；不可搜索（硬黑名单）
+# 分类 = **搜索场景**（用户写 category_weights / weights 时说的词），不再是实现来源。
+#   标题与一句话说明见下方 CATEGORY_TITLES / CATEGORY_NOTES（**唯一权威**，
+#   手册、LLM 语法出口、报错信息一律从这里取，禁止各处再硬编码中文名）。
 #
 # [历史包袱] 2026-09-14 前为**技术来源**分类（ts_function / ta_function /
 #   math_function / cs_function / feature_function / stat_function）：
@@ -137,8 +130,11 @@ FUNC_CATEGORIES: Dict[str, List[str]] = {}
 #         ta_function(21)  → trend 9 | volatility 7 | momentum 5
 #         math_function(18)→ math 18（不变）   cs_function(6) → cross_section 6（不变）
 #         stat_function(1) → diagnostic 1（不变性质）  feature_function(0) → 撤销
-#     · BUSINESS_GROUPS（descriptions.py，12 业务族）曾按"业务视角"横跨旧分类，
-#       本次重构后与新分类同源——该表保留仅作校验与文档（见其文件内注释）。
+#     · [删除] 2026-09-14（A 方案）descriptions.py 的 `BUSINESS_GROUPS`（12 业务族）
+#       已**硬删除**：它与新分类 90% 重叠却在 9 个函数上冲突（如 persist 属
+#       relation 还是 confirm），留着就是第二套权威。处置 = 单一权威（category）；
+#       量能/形态/变换这类"方向预算"改由 `weights=` 自定义组表达（配方见
+#       docs/原语手册.md 尾部"方向组配方"）。
 VALID_FUNC_CATEGORIES = frozenset([
     'trend', 'momentum', 'volatility', 'location', 'relation',
     'stats', 'math', 'cross_section',
@@ -149,6 +145,44 @@ VALID_FUNC_CATEGORIES = frozenset([
     #   主用途 = DSL / ICValidator 直接调用（诊断层），不经 GP。
     'diagnostic',
 ])
+
+# ── 分类元数据（标题 + 一句话说明）────────────────────────────────────────
+# [新增] 2026-09-14 A 方案：分类中文名的**唯一来源**。此前中文名散落三处
+#   （registry 注释 / descriptions.BUSINESS_GROUP_TITLES / 手册生成脚本），
+#   改一处忘一处；现统一在此，供：
+#     ① docs/原语手册.md（tmp/gen_primitive_manual.py 生成时读取）
+#     ② LLM 语法出口（spec.py 的 _functions_block / grammar_spec_compact）
+#     ③ 任何需要"分类名 → 人话"的地方
+CATEGORY_TITLES: Dict[str, str] = {
+    'trend':         '趋势 / 均线',
+    'momentum':      '动量 / 量价',
+    'volatility':    '波动 / 风险',
+    'location':      '位置 / 极值',
+    'relation':      '关系 / 回归',
+    'stats':         '统计 / 形态',
+    'math':          '数学变换',
+    'cross_section': '截面',
+    'diagnostic':    '诊断（隔离，不进池）',
+}
+
+CATEGORY_NOTES: Dict[str, str] = {
+    'trend':         '均线、斜率、趋势拟合',
+    'momentum':      '超买超卖、变化率、量价配合',
+    'volatility':    '波动率、振幅',
+    'location':      '百分位、标准化、极值位置',
+    'relation':      '相关、回归、持续性',
+    'stats':         '描述统计、形态判定、基础算子',
+    'math':          '非线性逐元素变换',
+    'cross_section': '截面排名 / 中性化（需 2D 面板）',
+    'diagnostic':    'granger_f 因果检验；不可搜索（硬黑名单）',
+}
+
+# 启动期自检：分类集合与元数据表必须同步（漏写标题 = 直接报错，不静默降级）
+_missing_meta = VALID_FUNC_CATEGORIES - set(CATEGORY_TITLES) - set(CATEGORY_NOTES)
+if _missing_meta:
+    raise ValueError(
+        f"registry: 分类 {sorted(_missing_meta)} 缺少 CATEGORY_TITLES/CATEGORY_NOTES 条目"
+        f"（新增分类必须同时补元数据，供手册与 LLM 语法出口使用）")
 
 
 def get_func_category(name: str) -> str:

@@ -164,8 +164,8 @@ cfg = TreeGenConfig(
 | 字段 | 类型 | 聚焦对象 | 行为要点 |
 |------|------|----------|----------|
 | `var_weights` | `Dict[str, float]` | 变量 | **部分传入 = 未列出的变量被填 0 即禁用**；权重越高该变量被选中概率越大 |
-| `ts_weights` | `Dict[str, float]` | 时序/截面/特征函数 | 控制 `ts_*` / `cs_*` / `linearreg` / `natr` / `amt_ratio` 等**全部非数学函数**；**未列即禁**（键来自 `FUNC_REGISTRY` 动态填充，不再有独立 `feature_weights`） |
-| `math_weights` | `Dict[str, float]` | 数学函数 | 控制 `sin/cos/exp/...` 等，键来自 `FUNC_REGISTRY` 的 `math_function` 分类 |
+| `ts_weights` | `Dict[str, float]` | 全部可搜索函数（v5/v6 口径） | 控制 `ts_*` / `cs_*` / `linearreg` / `natr` / `amt_ratio` 等；**未列即禁**（键来自 `FUNC_REGISTRY` 动态填充，不再有独立 `feature_weights`）。<br>**[迁移] 2026-09-14 v51**：两池合一 —— `ts_weights` 承载全部可搜索函数、`math_weights` 恒空；新代码请用 `func_weights` / `weights`（见 `规范架构.md` 契约7 §8.3） |
+| `math_weights` | `Dict[str, float]` | 数学函数（v5/v6 口径） | 控制 `sin/cos/exp/...` 等，键来自 `FUNC_REGISTRY` 的 `math` 分类（见下注） |
 | `group_weights` | `Dict[str, float]` | 运算大类 | 控制 ts/math/comparison/logic/binary_op/unary_op/ternary **七大类**的相对概率（一般不改） |
 
 > **权重聚焦的本质**：权重不是「附加偏好」，而是**选择概率分布**。引擎用
@@ -192,8 +192,16 @@ cfg = TreeGenConfig(
 
 权重字段的合法键**不再是手写常量表**，而是运行时从 `utils.ast.functions.FUNC_REGISTRY` 动态读取（见 `config.get_full_default_weights()`）：
 - 变量 `var_weights` 的键：`GP_VARIABLES = ['CLOSE','OPEN','HIGH','LOW','VOLUME','AMOUNT']`（仅 fallback 池；自定义变量经 `ast.register_variable()` 注册后由 `var_weights` 指定偏置，不在此列）
-- `ts_weights` 的键：**所有非数学函数** —— `ts_function` / `cs_function` / `ta_function` / `feature_function` / `signal_function` 分类下的全部函数（如 `ts_rank/ts_roc/ts_cov/linearreg/natr/amt_ratio/...`）
-- `math_weights` 的键：`math_function` 分类（如 `sin/cos/exp/log/sqrt/abs/tanh/gauss/p4/neg`）
+- `ts_weights` 的键：**所有非数学函数**（如 `ts_rank/ts_roc/ts_cov/linearreg/natr/amt_ratio/...`）
+- `math_weights` 的键：`math` 分类（如 `sin/cos/exp/log/sqrt/abs/tanh/gauss/p4/neg`）
+
+> **[分类口径更新] 2026-09-14**：注册分类已从"技术来源"（`ts_function` / `ta_function` /
+> `math_function` / `cs_function` / `feature_function` / `stat_function`）换代成
+> **8 个搜索场景分类 + `diagnostic` 隔离标记**：`trend` / `momentum` / `volatility` /
+> `location` / `relation` / `stats` / `math` / `cross_section`。
+> 权威定义（含中文标题/说明）见 `utils/ast/v2/registry.py::VALID_FUNC_CATEGORIES`
+> 与 `CATEGORY_TITLES` / `CATEGORY_NOTES`；手册见 `docs/原语手册.md`。
+> 旧名传参会**直接报错**（不静默），迁移对照见 registry.py 顶部注释。
 
 > **坑**：权重键拼错（如 `'Ts_Rank'`）会被忽略、该键退化为禁用（变量黑名单语义见 §5.1 表）。
 

@@ -129,71 +129,20 @@ DESCRIPTIONS: Dict[str, str] = {
 
 
 # ============================================================
-# 业务族（横跨 category 边界）— 业务视角的分组
+# [删除] 2026-09-14（A 方案）业务族表 BUSINESS_GROUPS / BUSINESS_GROUP_TITLES
 # ============================================================
-# [定位] 2026-09-14：`category` 是"实现来源"分组（talib / 自研 ts_ / 数学），
-#   不是业务逻辑——例如"趋势"这件事，`ta` 的 ema 与 `ts` 的 ts_slope 本该在一起。
-#   本表提供**业务视角分组**（12 族，每个都是能脱口而出的词）：
-#     ① 手册按业务族重排 → 智能体/人"一眼看全某类工具"
-#     ② 将来若需"按业务族聚焦"，数据已就绪
-#   **不替代 category**：建池 / 隔离 / category_weights 仍用 category。
-BUSINESS_GROUP_TITLES: Dict[str, str] = {
-    'trend':         '趋势 / 均线',
-    'momentum':      '动量 / 振荡',
-    'volatility':    '波动 / 风险',
-    'volume':        '量能',
-    'location':      '位置 / 极值 / 标准化',
-    'relation':      '关系 / 回归',
-    'stats':         '基础统计',
-    'confirm':       '形态确认',
-    'transform':     '变换 / 预处理',
-    'cross_section': '截面（需 2D 面板）',
-    'math':          '数学（逐元素）',
-    'diagnostic':    '诊断（不进池）',
-}
+# 曾有 12 个"业务族"（trend/momentum/volatility/volume/location/relation/stats/
+# confirm/transform/cross_section/math/diagnostic）横跨旧的技术分类。
+# 分类体系换代（8 场景分类 + diagnostic）后它与新分类 90% 重叠、却在 9 个函数上
+# 冲突（vol_ratio/amt_ratio 量能↔momentum、logret 变换↔momentum、persist/ts_step/
+# ts_hump 形态确认↔relation·stats、ts_delay/ts_decay_linear/wilder_smooth
+# 变换↔stats·trend）——留着即第二套权威，语义会持续漂移，故**硬删除**。
+#
+# 迁移指引（若旧代码 import 了这两个名字）：
+#   BUSINESS_GROUPS[n]        → FUNC_REGISTRY[n].category          （唯一权威）
+#   按组遍历                   → FUNC_CATEGORIES[cat] + registry.CATEGORY_TITLES
+#   "量能/形态确认/变换"等方向预算 → weights= 自定义组，配方见 docs/原语手册.md
+#                              （示例：weights={'volume_pack': (['vol_ratio','amt_ratio'], 2), ...}）
+# 不保留运行时别名解析（同"一语义一名"处置原则：减少调用面，兼容在调用侧改）。
 
-BUSINESS_GROUPS: Dict[str, str] = {
-    # ── 趋势 / 均线（含 ts 的回归族与 ta 的均线族）──
-    'ts_slope': 'trend', 'ts_intercept': 'trend', 'ts_predict': 'trend', 'ts_rsq': 'trend',
-    'ema': 'trend', 'wma': 'trend', 'dema': 'trend', 'kama': 'trend', 'trima': 'trend',
-    'tsf': 'trend', 'linearreg': 'trend', 'adx': 'trend',
-    # ─ 动量 / 振荡 ──
-    'ts_delta': 'momentum', 'ts_roc': 'momentum',
-    'rsi': 'momentum', 'macd': 'momentum', 'cci': 'momentum',
-    # ── 波动 / 风险 ──
-    'ts_std': 'volatility', 'ts_var': 'volatility',
-    'atr': 'volatility', 'atr_sma': 'volatility', 'natr': 'volatility',
-    'stddev': 'volatility', 'var': 'volatility', 'hv': 'volatility', 'bb_width': 'volatility',
-    # ── 量能 ──
-    'vol_ratio': 'volume', 'amt_ratio': 'volume',
-    # ── 位置 / 极值 / 标准化 ──
-    'ts_rank': 'location', 'ts_zscore': 'location', 'ts_scale': 'location',
-    'ts_quantile': 'location', 'ts_max': 'location', 'ts_min': 'location',
-    'ts_argmax': 'location', 'ts_argmin': 'location', 'ts_av_diff': 'location',
-    # ── 关系 / 回归 ──
-    'ts_corr': 'relation', 'ts_cov': 'relation', 'ts_autocorr': 'relation',
-    'ts_resid': 'relation', 'ts_ar_resid': 'relation', 'beta': 'relation',
-    'reg_slope': 'relation', 'reg_intercept': 'relation', 'reg_resid': 'relation',
-    'reg_predict': 'relation', 'reg_rsq': 'relation',
-    # ── 基础统计 ──
-    'ts_mean': 'stats', 'ts_median': 'stats', 'ts_sum': 'stats', 'ts_product': 'stats',
-    'ts_skew': 'stats', 'ts_kurt': 'stats',
-    'expanding_mean': 'stats', 'expanding_median': 'stats', 'expanding_std': 'stats',
-    'expanding_percentile': 'stats',
-    # ── 形态确认 ──
-    'persist': 'confirm', 'ts_step': 'confirm', 'ts_hump': 'confirm',
-    # ─ 变换 / 预处理 ──
-    'logret': 'transform', 'ts_delay': 'transform', 'ts_decay_linear': 'transform',
-    'wilder_smooth': 'transform',
-    # ── 截面 ──
-    'cs_rank': 'cross_section', 'cs_zscore': 'cross_section', 'cs_scale': 'cross_section',
-    'cs_winsorize': 'cross_section', 'cs_quantile': 'cross_section',
-    'cs_normalize': 'cross_section',
-    # ── 数学 ─
-    'abs': 'math', 'cos': 'math', 'exp': 'math', 'gauss': 'math', 'log': 'math',
-    'max': 'math', 'min': 'math', 'neg': 'math', 'p4': 'math', 'relu': 'math',
-    'sigmoid': 'math', 'sign': 'math', 'signed_power': 'math', 'sin': 'math',
-    'softsign': 'math', 'sqrt': 'math', 'square_sigmoid': 'math', 'tanh': 'math',
-    # ── 诊断 ──
-    'granger_f': 'diagnostic',
-}
+

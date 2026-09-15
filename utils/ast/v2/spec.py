@@ -352,10 +352,12 @@ AST_GRAMMAR_SPEC = """
 - `/`   → 安全除法 (分母 ≈0 返回 0)
 - `a if cond else b` → 逐元素选择
 
-### 函数清单
-{FUNCTIONS_BY_BUSINESS_GROUP}
-（上述清单由 grammar_spec_for_llm() 从注册表**动态注入**，按业务族；
+### 函数清单（按**搜索场景分类**；分类名即 `category_weights` / `weights` 的键）
+{FUNCTIONS_BY_CATEGORY}
+（上述清单由 grammar_spec_for_llm() 从注册表**动态注入**，与引擎可用分类同名；
   函数用途说明见 docs/原语手册.md 或 descriptions.DESCRIPTIONS）
+> 聚焦提示：`{"trend": 30, "volatility": 20}` 控制分类间配比；
+> `{"natr": 3, "atr": 1}` 直接点名原语（自动归属分类）。同一份声明 GP/MCTS 通用。
 
 ### 典型表达式模式
 - 趋势跟踪: ema(CLOSE, 20) > ts_mean(CLOSE, 50)
@@ -370,28 +372,35 @@ AST_GRAMMAR_SPEC = """
 def grammar_spec_for_llm() -> str:
     """返回可直接注入 LLM prompt 的语法规格。
 
-    [重构] 2026-09-14：函数清单**从注册表动态生成**（按业务族）——
+    [重构] 2026-09-14：函数清单**从注册表动态生成**——
       原手写清单已漂移：漏列 14/43 个 ts 函数、`safe_max`/`safe_min` 与注册名
       `max`/`min` 不符、persist 归类与注册层不一致。动态生成后永不漂移；
       函数用途见 docs/原语手册.md（或 descriptions.DESCRIPTIONS）。
+    [重构] 2026-09-14（A 方案）：清单分组从"业务族"改为 **category（8 场景分类）**
+      ——让 prompt 里的组名与 `category_weights` / `weights` 的键同名，
+      LLM 输出可直接喂引擎，无需翻译。
     """
     return AST_GRAMMAR_SPEC.strip().replace(
-        '{FUNCTIONS_BY_BUSINESS_GROUP}', _functions_block())
+        '{FUNCTIONS_BY_CATEGORY}', _functions_block())
 
 
 def _functions_block() -> str:
-    """按业务族列出全部原语（供 LLM prompt 注入）。
+    """按**搜索场景分类**列出全部原语（供 LLM prompt 注入）。
 
-    [设计] 用**业务族**而非 category（实现来源）：LLM 按"要解决什么问题"
-      选题材，不该按 talib/自研 分组选。
+    [设计] 分类名 = 用户在 `category_weights` / `weights` 里写的词 ⇒ prompt 与
+      引擎"同一套词"（此前用 12 业务族，LLM 会看到 volume/confirm/transform
+      这些引擎不认的组名，属口径不一致）。中文标题唯一来源 = registry.CATEGORY_TITLES。
+    [注意] `diagnostic` 也列出但显式标注"禁入搜索"——LLM 需要知道它存在（诊断
+      可用），但不该把它当搜索积木（硬黑名单，显式白名单也会报错）。
     """
-    from .descriptions import BUSINESS_GROUPS, BUSINESS_GROUP_TITLES
-    from .registry import FUNC_REGISTRY
+    from .registry import CATEGORY_TITLES, FUNC_CATEGORIES
     lines = []
-    for g, title in BUSINESS_GROUP_TITLES.items():
-        names = sorted(n for n in FUNC_REGISTRY if BUSINESS_GROUPS.get(n) == g)
-        if names:
-            lines.append(f'- **{title}**（{len(names)}）: ' + ', '.join(names))
+    for cat, title in CATEGORY_TITLES.items():
+        names = sorted(FUNC_CATEGORIES.get(cat, ()))
+        if not names:
+            continue
+        tag = f'{title} · 禁入搜索循环（诊断工具）' if cat == 'diagnostic' else title
+        lines.append(f'- **{cat}** {tag}（{len(names)}）: ' + ', '.join(names))
     return '\n'.join(lines)
 
 
@@ -400,11 +409,10 @@ def grammar_spec_compact() -> str:
 
     [修复] 2026-09-14：原实现使用 `FUNC_REGISTRY` 但**从未 import**
       （NameError；因 utils/llm 零引用而未被触发——属于"死了的 bug"）。
-    [重构] 同批：函数清单改为按**业务族**分组（与 grammar_spec_for_llm /
-      原语手册一致；分类名不出现在 prompt 里，避免误导 LLM 按实现来源选）。
+    [重构] 2026-09-14（A 方案）：函数清单按 **category（8 场景分类 + diagnostic）**
+      分组——组名与 `category_weights` / `weights` 的键同名，LLM 输出可直接使用。
     """
-    from .descriptions import BUSINESS_GROUPS, BUSINESS_GROUP_TITLES
-    from .registry import FUNC_REGISTRY, VAR_CATEGORIES
+    from .registry import CATEGORY_TITLES, FUNC_CATEGORIES, FUNC_REGISTRY, VAR_CATEGORIES
 
     lines = [
         "# AST DSL Compact Grammar",
@@ -414,12 +422,12 @@ def grammar_spec_compact() -> str:
         "Functions: func(arg1, arg2, kw=val)",
         "Variables: ALL_CAPS, window param: d",
         "",
-        f"## Functions ({len(FUNC_REGISTRY)} total, by business group)",
+        f"## Functions ({len(FUNC_REGISTRY)} total, by search category)",
     ]
-    for g, title in BUSINESS_GROUP_TITLES.items():
-        names = sorted(n for n in FUNC_REGISTRY if BUSINESS_GROUPS.get(n) == g)
+    for cat in CATEGORY_TITLES:
+        names = sorted(FUNC_CATEGORIES.get(cat, ()))
         if names:
-            lines.append(f"  {g}: {', '.join(names)}")
+            lines.append(f"  {cat}: {', '.join(names)}")
 
     lines.append("")
     lines.append("## Variables (70+ prefixes)")

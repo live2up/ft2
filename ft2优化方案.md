@@ -9,6 +9,11 @@
 > **v2.5**：2026-09-14 06:5x（**P1·GP 实测否定**：`granger_f` 不进 GP 循环任何位置 ——<br>作门禁与样本外 SR 稳健负相关（r=−0.140, p=0.005），且**旧成本论据"100x"修正为 5.1x**；<br>工具自证功效充足 → 完整报告 `因果检验在GP中的价值评估.md`，§九 问题 1 由此解决）  
 > **v2.6**：2026-09-14 06:5x（**订正隔离作用范围**：`stat_function` 的"不进搜索池"**只在 GP 成立** ——<br>MCTS 函数池走 `allowed_functions`、v1 默认直扫 `FUNC_REGISTRY`（实测 93 条**含 `granger_f`**）<br>⇒ 分类体系对 MCTS 无感，登记为 §九 问题 5；并沉淀"适不适合进搜索器"的六条语义判据 → 技能）  
 > **v3.0**：2026-09-14（**新增 §P★ GP v51 聚焦架构（基础核心）**，优先级高于 P0）——<br>实测出**四条泄露 + 两处静默 + 一个断点**（`func_allowlist` 只减不增 / 空集回退全池 / **math 池不受约束** / 裸默认扫全池**含 `granger_f`** / `var_allowlist` 空交集回退 / `data_vars` 绕过变量白名单 / **v51 主路径缺变量适配层**）；<br>定稿「三级逻辑树 + FocusSpec + 变量闭集自动适配」，用户拍板**不做软聚焦、取消 `var_affinity`**；<br>并清理 4 个旧名别名（`FUNC_REGISTRY` 94→90，commit `d5afdc9`，规范入 `AGENTS.md`）。<br>**§九 问题4（func_allowlist）+ 问题5（MCTS 隔离）由本架构根治**：<br>`utils/ast/constraints.py` 建立统一 `ScopeSpec` 层，GP/MCTS 从同一份声明消费，默认池自动排除 `stat_function`。  
+> **v3.1**：2026-09-14（**分类体系换代落地**）：注册分类从"技术来源"（`ts_function` 等 6 类）<br>
+> 改为 **8 个搜索场景分类 + `diagnostic` 隔离标记**（`trend/momentum/volatility/location/relation/stats/math/cross_section`）；<br>
+> 同批：统一组语法 `weights=`（预置组/自定义组/单函数份额）、形状层两键合并为 `func`、默认池 89；<br>
+> 并删除第二套分组表 `BUSINESS_GROUPS`（A 方案：单一权威 = category，方向预算走自定义组）。<br>
+> 权威定义 `utils/ast/v2/registry.py`（含 `CATEGORY_TITLES`/`CATEGORY_NOTES`）；迁移见 `utils/gp/v51/升级不兼容.md` §12–13。
 > **审核方式**：`utils/ast/v2/registry.py` / `dsl.py` / `functions.py` / `utils/gp/v51/{config,tree_gen,population,operators}.py` /
 > `utils/ic/validator.py` / `utils/search/experiment.py` / `d2/tdx/tdx_local.py` / 各项目 memory 实测比对
 
@@ -278,14 +283,14 @@ tdx     ─┘                └ vector: 矩阵          └因子: FactorExpre
 #### P★.2 三级逻辑树（定稿）
 
 ```
-【L0 事实层】FUNC_REGISTRY 90 条目（stat_function ⛔ 不进池）
-       ├─ ts_function 43 ─┐
-       ├─ cs_function  6  ├─→ ts_weights 池 ..... 70   ← 五类混装（问题根源）
-       ├─ ta_function 20  │
-       ├─ feature_function 1
-       ├─ signal_function 0
-       ├─ math_function 19 ─→ math_weights 池 ... 19
-       └─ stat_function  1 ─→ ⛔ 默认隔离
+【L0 事实层】FUNC_REGISTRY 90 条目
+       ├─ math 18 ├─ stats 14 ├─ trend 13 ├─ relation 12 ├─ volatility 9
+       ├─ location 9 ├─ momentum 8 ├─ cross_section 6  ─→ 默认池 ..... 89（等权）
+       └─ diagnostic 1 ─→ 硬黑名单（不进任何搜索池）
+```
+> **[修订 v3.1 · 2026-09-14]** L0 事实层已换代：分类 = **8 个搜索场景分类 + diagnostic**
+> （旧技术来源六类作废）；两池（`ts_weights`/`math_weights`）已合并（v51 侧 `math_weights` 恒空，
+> 统一池 = `func_weights`）；"五类混装"这一根因随之消失。下方 L1–L4 的设计结论不变。
 
 【L1 变量声明层】var_focus
        ├─ default = 0    → 闭集（定义域）→ 触发 L2 适配     ★ 定稿路径

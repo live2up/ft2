@@ -19,7 +19,8 @@ utils/ast — 公共 AST 基础设施 (signals 和 factor 模块共享)
                                       迁移对照见 registry.py 顶部注释)
      FunctionSpec           — 函数元数据 (category/data_args/param_pool/param_ranges)
      ParamRange             — 参数值域约束 (dtype/min/max/pool)
-     FUNC_CATEGORIES        — 按类别索引
+     FUNC_CATEGORIES        — 按分类索引（8 场景分类 + diagnostic）
+    CATEGORY_TITLES/NOTES  — 分类中文标题/说明（唯一来源，供手册与 LLM 语法出口）
      VALID_VAR_PREFIXES     — 70+ 合法变量前缀
      VAR_CATEGORIES         — 按类别索引
 
@@ -67,6 +68,7 @@ from .registry import (
     FunctionSpec, ParamRange, VarSpec,
     register, register_function, register_macro, unregister_function,
     FUNC_CATEGORIES, VALID_FUNC_CATEGORIES, get_func_category,
+    CATEGORY_TITLES, CATEGORY_NOTES,
     VALID_VAR_PREFIXES, is_valid_variable,
     register_variable, unregister_variable,
     VAR_CATEGORIES, get_var_category,
@@ -114,6 +116,7 @@ __all__ = [
     'FunctionSpec', 'ParamRange', 'VarSpec',
     'register', 'register_function', 'register_macro', 'unregister_function',
     'FUNC_CATEGORIES', 'VALID_FUNC_CATEGORIES', 'get_func_category',
+    'CATEGORY_TITLES', 'CATEGORY_NOTES',
     'VALID_VAR_PREFIXES', 'is_valid_variable',
     'register_variable', 'unregister_variable',
     'VAR_CATEGORIES', 'get_var_category',

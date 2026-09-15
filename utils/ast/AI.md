@@ -41,7 +41,10 @@
 
 ```python
 from utils.ast.v2 import (
-    FUNC_REGISTRY,    # ~92 函数: {'ts_mean': FunctionSpec, 'cs_rank': FunctionSpec, ...}
+    FUNC_REGISTRY,    # 90 函数: {'ts_mean': FunctionSpec, 'cs_rank': FunctionSpec, ...}
+    FUNC_CATEGORIES,  # 分类索引: {'trend': [...], 'momentum': [...], ...}
+    CATEGORY_TITLES, CATEGORY_NOTES,  # 分类中文标题/说明（唯一来源）
+    VALID_FUNC_CATEGORIES,  # 合法分类名（8 场景分类 + diagnostic）
     VAR_CATEGORIES,   # 变量分类
     VALID_VAR_PREFIXES,  # 70+ 合法变量前缀
     FunctionSpec, VarSpec, ParamRange,
@@ -55,10 +58,10 @@ from utils.ast.v2 import (
 
 ```python
 # 原语（Callable）
-register('my_fn', lambda x, d: ..., category='ts_function', data_args=1, param_pool=[5,10])
+register('my_fn', lambda x, d: ..., category='trend', data_args=1, param_pool=[5,10])
 
 # 宏（DSL 字符串，自动编译）
-register('beta', 'ts_cov(x,y,d)/(ts_std(y,d)**2)', 'ts_function', data_args=2, param_pool=[20,60])
+register('beta', 'ts_cov(x,y,d)/(ts_std(y,d)**2)', 'relation', data_args=2, param_pool=[20,60])
 
 # 变量
 register_variable('MY_VAR', category='自定义', is_prefix=False)
@@ -68,7 +71,19 @@ unregister_function('my_fn')
 unregister_macro('beta')
 ```
 
-`category` 必须是: `ts_function`, `cs_function`, `math_function`, `ta_function`, `feature_function`。
+`category` = **搜索场景分类**（`VALID_FUNC_CATEGORIES`，8 类 + 隔离标记；中文标题见 `CATEGORY_TITLES`）：
+
+| 分类 | 标题 | 分类 | 标题 |
+|:--|:--|:--|:--|
+| `trend` | 趋势 / 均线 | `relation` | 关系 / 回归 |
+| `momentum` | 动量 / 量价 | `stats` | 统计 / 形态 |
+| `volatility` | 波动 / 风险 | `math` | 数学变换 |
+| `location` | 位置 / 极值 | `cross_section` | 截面（需 2D 面板） |
+| `diagnostic` | 诊断（隔离，**不进搜索池**） | | |
+
+分类名即 `category_weights` / `weights=` 的键；分类元数据（标题/说明）在 `registry.py` 的
+`CATEGORY_TITLES` / `CATEGORY_NOTES`（**唯一来源**，手册与 LLM 语法出口共用）。
+`register` 传旧技术分类名（`ts_function` 等）会**直接报错并列出合法分类**。
 
 ## 注册函数表
 
