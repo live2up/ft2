@@ -388,7 +388,7 @@ register('macd', _feature_macd, 'momentum', param_pool=[(12, 26, 9)])
 register('trima', _feature_trima, 'trend', param_pool=[20, 40, 60])
 register('ema', _feature_ema, 'trend', param_pool=[5, 10, 20, 60])
 # [修正] 2026-09-14 分类归属: feature → ta（消除孤例分类；与同族 talib 平滑函数一致；
-#   feature_function 由此变为空类，保留在 VALID_FUNC_CATEGORIES 中无害）
+#   类中无条目时 VALID_FUNC_CATEGORIES 保留空分类无害）
 register('wilder_smooth', _wilder_smooth, 'trend', param_pool=[10, 20, 60])
 register('tsf', _feature_tsf, 'trend', param_pool=[10, 20, 60])
 register('kama', _feature_kama, 'trend', param_pool=[10, 20, 30])
@@ -787,7 +787,7 @@ def _sync_var_backward_compat():
 def register_function(
     name: str,
     func: Callable,
-    category: str = 'math',   # [历史包袱] 原默认 'math_function'（技术分类，已作废）
+    category: str = 'math',   # 逐元素变换——自定义函数最常见的形态
     data_args: Optional[int] = None,
     param_pool: Optional[List[Any]] = None,
     param_ranges: Optional[List[ParamRange]] = None,
@@ -815,7 +815,7 @@ def register_function(
 def register_macro(
     name: str,
     body: str,
-    category: str = 'math',   # [历史包袱] 原默认 'math_function'（技术分类，已作废）
+    category: str = 'math',   # 逐元素变换——自定义函数/宏最常见的形态
     data_args: Optional[int] = None,
     param_pool: Optional[List[Any]] = None,
     param_ranges: Optional[List[ParamRange]] = None,

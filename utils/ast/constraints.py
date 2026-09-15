@@ -584,8 +584,8 @@ class ScopeError(ValueError):
 # 不可搜索分类：诊断 / 评价类，永不进池（优先于任何显式集合；契约7 §8.6 ③）
 #   依据：诊断层工具（如 granger_f 因果检验）把检验统计量嵌进信号树属语义错配
 #   （详见 ft2优化方案.md §P1·GP 实测结论）。
-# [重构] 2026-09-14 分类体系换代为场景分类：旧名 'stat_function' → 'diagnostic'
-#   （旧技术分类 ts/ta/math/cs/feature/stat 全部作废，见 registry.py 顶部迁移对照）。
+# [重构] 2026-09-14 分类体系换代为 8 场景分类 + diagnostic 隔离。
+#   （旧技术分类 ts/ta/math/cs/feature/stat 全部作废，迁移对照见 registry.py 顶部注释）。
 _NON_SEARCHABLE_CATEGORIES: FrozenSet[str] = frozenset({'diagnostic'})
 
 
@@ -857,8 +857,7 @@ def resolve_scope(spec: ScopeSpec, *,
             if fspec is None:
                 errors.append(f"未注册原语: {name}")
                 continue
-            # [历史包袱] 兜底 'math_function' 是旧技术分类时代的默认；新体系兜底 'math'。
-            #   实际不可达：注册表每个条目都带合法 category（VALID_FUNC_CATEGORIES 校验）。
+            # 注册表每个条目都带合法 category（VALID_FUNC_CATEGORIES 校验），此兜底不可达。
             cat = getattr(fspec, 'category', None) or 'math'
             if cat not in valid_cats:
                 errors.append(f"原语 {name} 的分类 {cat} 非法（合法: {sorted(valid_cats)}）")

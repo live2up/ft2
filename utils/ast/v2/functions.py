@@ -1753,8 +1753,7 @@ def _feature_amt_ratio(amount: np.ndarray, short: int = 5, long: int = 20) -> np
 
 # ============================================================
 # 模块九: 诊断类原语 (diagnostic — 不进 GP 默认搜索池)
-#   [历史包袱] 2026-09-14 分类换代前为 stat_function（技术来源分类），
-#   现名 diagnostic（隔离标记；显式白名单含它 → 启动期报错）。
+#   隔离标记；显式白名单含它 → 启动期报错。
 # ============================================================
 #
 # [新增] 2026-09-14 因果检验: 滚动 Granger 因果 F 检验 (granger_f)
@@ -1949,7 +1948,7 @@ def _granger_f_core(x, y, d, p):
 def granger_f(x, y, d=60, lag=5):
     """滚动 Granger 因果 F 检验: "x 是否为 y 的 Granger 因" (方向 x → y)。
 
-    [新增] 2026-09-14 因果检验原语 (stat_function 分类, 不进 GP 默认搜索池)。
+    [新增] 2026-09-14 因果检验原语 (diagnostic 分类, 不进 GP 默认搜索池)。
 
     Args:
         x:   候选"因"序列 (1D), 如 VOLUME / AMOUNT
