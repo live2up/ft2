@@ -2,7 +2,7 @@
 utils/gp/v51/scope_adapter.py — 范围声明适配层（契约7 §8.7：GP 侧消费）
 =============================================================================
 职责：把"用户声明"（ScopeSpec 或 legacy 字段）归一化为 GP 生成侧可直接消费的
-      **分类池**（分类 → {原语: 分类内归一化权重}）+ **分类权重**，并提供范围摘要。
+      **平铺函数池**（{函数名: raw_weight}）+ **分类权重**，并提供范围摘要。
 
 [新增] 2026-09-14 契约7（utils/search/规范架构.md §8）：
   原实现把 cs/ta/feature/signal 四类混装进 ts_weights、group 层只有 ts/math 两键，
@@ -11,8 +11,12 @@ utils/gp/v51/scope_adapter.py — 范围声明适配层（契约7 §8.7：GP 侧
        的合并池 ⇒ math 单函数中选概率 0.75% vs 非 math 0.41%（1.8 倍优待）；
     ② **白名单被两池各自过滤**：与白名单无交集的那个池静默保持全池
        （实测 allowlist={'ts_mean','ts_std'} 仍采出 22 个函数）。
-  本模块把"两池"恢复为"按注册分类的一对一映射"，即契约7 的两层结构：
-       分类权重（第一层）→ 分类内原语权重（第二层）
+  本模块把"两池"恢复为"按注册分类的一对一映射"。
+
+[重构] 2026-09-15 一级平铺采样：
+  从"两级采样"（先选分类 → 再选函数）改为"一级平铺"（所有函数在一个池里）。
+  每个函数的 raw_weight = 分类权重 × 组内显式比例（无显式时 = 分类权重，不除以 n）。
+  解决了"分类函数越多，每函数概率越低"的稀释问题。
 """
 
 import logging
@@ -81,6 +85,7 @@ def legacy_to_scope_spec(*, ts_weights: Optional[Mapping[str, float]],
 def scope_to_category_pools(resolved) -> Tuple[Dict[str, Dict[str, float]], Dict[str, float]]:
     """ResolvedScope → (分类池, 分类权重)。
 
+    [已弃用] 2026-09-15 改为一级平铺采样。保留供报告/调试使用。
     分类池   : {分类: {原语: 分类内归一化权重}}
     分类权重 : {分类: 归一化权重}（形状层之下、分类之间的分布）
     """
@@ -90,6 +95,45 @@ def scope_to_category_pools(resolved) -> Tuple[Dict[str, Dict[str, float]], Dict
         n = max(len(funcs), 1)
         pools[cat] = {f: float(wmap.get(f, 1.0 / n)) for f in funcs}
     return pools, dict(resolved.category_weights)
+
+
+def to_flat_pool(resolved) -> Tuple[Dict[str, float], Dict[str, float]]:
+    """ResolvedScope → (平铺函数池, 分类权重)。
+
+    一级采样：所有函数在一个池里，每个函数的 raw_weight = 分类权重
+    × 组内显式比例（无显式时 = 1）。不做 1/n 稀释。
+
+    返回:
+      flat_pool: {函数名: raw_weight}  —— 直接用于 rng.choices
+      cat_weights: {分类: 归一化权重}    —— 仅供报告/调试
+    """
+    flat_pool: Dict[str, float] = {}
+    cat_weights = dict(resolved.category_weights)
+
+    for cat, funcs in resolved.by_category.items():
+        cat_w = cat_weights.get(cat, 0.0)
+        wmap = resolved.primitive_weights.get(cat, {})
+        n = max(len(funcs), 1)
+
+        # 判断是否有显式组内权重
+        has_explicit = any(
+            f in wmap and wmap[f] != 1.0 / n
+            for f in funcs
+        )
+
+        if has_explicit:
+            # 组内显式概率：按显式权重分配 category_weight 这个预算
+            sum_explicit = sum(wmap[f] for f in funcs if f in wmap)
+            if sum_explicit > 0:
+                for f in funcs:
+                    if f in wmap:
+                        flat_pool[f] = cat_w * (wmap[f] / sum_explicit)
+        else:
+            # 无显式：每个函数权重 = 分类权重（不稀释）
+            for f in funcs:
+                flat_pool[f] = cat_w
+
+    return flat_pool, cat_weights
 
 
 # [删除] 2026-09-14 describe_config / category_pool_weights / pool_of：

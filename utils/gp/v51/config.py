@@ -252,7 +252,7 @@ class TreeGenConfig:
         #   allowlist={'ts_mean','ts_std'} 仍采出 22 个函数，math 池 19 个不受约束）。
         #   现由 scope_adapter 走"扁平式（点名）"路径：池外函数按契约7 §8.3 引入、
         #   诊断类由黑名单报错（§8.6 ③）、变量冲突报错（§8.5 规则3）；
-        #   最终候选 = 解析产物 category_pools（生成侧唯一来源）。
+        #   最终候选 = 解析产物 flat_pool（生成侧唯一来源，一级平铺采样）。
         if self.var_allowlist:
             bad = sorted(str(v) for v in self.var_allowlist
                          if not is_valid_variable(str(v)))
@@ -268,7 +268,7 @@ class TreeGenConfig:
         #   解析链（变量适配 / 黑名单 / 空集校验 / 两级归一化）见 utils/ast/constraints.py。
         from utils.ast.constraints import (fields_to_scope_spec, resolve_scope,
                                            weights_to_scope_spec)
-        from .scope_adapter import legacy_to_scope_spec, scope_to_category_pools
+        from .scope_adapter import legacy_to_scope_spec, to_flat_pool
 
         _has_weights = bool(self.weights)
         _has_fields = bool(self.category_weights) or bool(self.func_weights)
@@ -310,7 +310,7 @@ class TreeGenConfig:
                 func_allowlist=self.func_allowlist, var_allowlist=self.var_allowlist,
                 explicit_pool=_explicit_pool)
         self._resolved = resolve_scope(_spec)
-        self._category_pools, self._category_weights = scope_to_category_pools(self._resolved)
+        self._flat_pool, self._category_weights = to_flat_pool(self._resolved)
         # 生效变量集：闭集声明（var_allowlist）→ 解析产物；否则 var_weights 的键
         self._allowed_variables = (set(self._resolved.variables)
                                    if self._resolved.variables
@@ -324,13 +324,30 @@ class TreeGenConfig:
         return self._resolved
 
     @property
+    def flat_pool(self) -> Dict[str, float]:
+        """平铺函数池（一级采样）：{函数名: raw_weight}。
+
+        [新增] 2026-09-15：替代 category_pools 做一级采样。
+        每个函数的权重 = 其分类权重 × 组内显式比例（无显式时 = 分类权重本身，不除以 n）。
+        """
+        return self._flat_pool
+
+    @property
     def category_pools(self) -> Dict[str, Dict[str, float]]:
-        """分类 → {原语: 分类内归一化权重}（两级采样的第二级）。"""
-        return self._category_pools
+        """[已弃用] 分类 → {原语: 分类内归一化权重}（两级采样，已改一级）。
+
+        仅供报告/调试使用。生成侧请用 flat_pool。
+        """
+        pools: Dict[str, Dict[str, float]] = {}
+        for cat, funcs in self._resolved.by_category.items():
+            wmap = self._resolved.primitive_weights.get(cat, {})
+            n = max(len(funcs), 1)
+            pools[cat] = {f: float(wmap.get(f, 1.0 / n)) for f in funcs}
+        return pools
 
     @property
     def resolved_category_weights(self) -> Dict[str, float]:
-        """分类 → 归一化权重（两级采样的第一级，**解析产物**，只读）。
+        """分类 → 归一化权重（**解析产物**，只读）。
 
         [命名] 2026-09-14：与输入字段 `category_weights`（用户声明）区分——
           声明字段 = "我要什么"；本属性 = 解析归一化后的结果，供报告/核对。

@@ -69,27 +69,21 @@ def _get_func_spec(func_name: str):
 
 def _random_call(cfg: TreeGenConfig, depth: int,
                  category: Optional[str] = None) -> ast.Call:
-    """统一函数调用生成器（契约7 §8.7：分类 → 细分原语 两级采样的**第二级**）。
+    """统一函数调用生成器（契约7 §8.7：一级平铺采样）。
 
-    [重构] 2026-09-14 从"ts_weights / math_weights 两池"改为"按注册分类取池"：
-      · `category` 给定 → 用该分类池；None → 按分类权重现场抽一个分类；
-      · 分类池来自 `TreeGenConfig` 的范围解析产物（已含变量适配 / 黑名单 / 白名单，
-        故此处不再重复过滤）；
-      · 池皆空 → 报错（契约7 不变量2，绝不回退 `FUNC_REGISTRY` 全池）。
+    [重构] 2026-09-15 从"两级采样"改为"一级平铺采样"：
+      · 所有函数在一个池里，每个函数的 raw_weight = 分类权重
+        （不除以函数数量，不稀释）；
+      · 组内显式概率：分类权重 × 显式权重比例；
+      · 直接 rng.choices 从统一池抽样；
+      · 池为空 → 报错（契约7 不变量2，绝不回退 FUNC_REGISTRY 全池）。
 
     [历史] 2026-07-08 合并 _random_data_call + _random_math_call；
       函数元数据 (data_args/data_vars/param_pool/param_ranges) 统一从 FUNC_REGISTRY 读。
     """
     rng = cfg.rng
-    if category is None:
-        category = cfg.sample_category(rng)
-    pool = cfg.pool_of(category) if category else {}
-    if not pool:
-        # 回退：合并全部分类池（分类权重为 0 但形状层仍选中"函数类"时）
-        merged: Dict[str, float] = {}
-        for cat in cfg.category_pools:
-            merged.update(cfg.pool_of(cat))
-        pool = merged
+    # [新增] 2026-09-15 一级平铺采样：直接从 flat_pool 抽
+    pool = dict(cfg.flat_pool) if cfg.flat_pool else {}
     if not pool:
         raise ValueError("范围为空：无任何可用原语（契约7 不变量2）")
 
@@ -190,13 +184,11 @@ def _grow_tree(cfg: TreeGenConfig, depth: int, prefer_variable: bool = False) ->
     chosen = rng.choices(groups, weights=gweights, k=1)[0]
 
     if chosen == 'func':
-        # [重构] 2026-09-14 契约7：**组路由**（两级采样的第一级）。
-        #   形状层命中 'func'（函数类节点）后，按 ResolvedScope 的组权重抽一个
-        #   "组"（预置分类或自定义组），再由 `_random_call` 在组内按原语权重抽样。
-        #   历史包袱：旧实现为 5 个分类键（ts/cs/ta/feature/math_function）在此
-        #   分支内分别路由，且 group_weights 曾**兼作**类间比例（双重控制 + 同名
-        #   歧义）；现合并为单键 'func'，类间比例唯一归范围声明。
-        return _random_call(cfg, depth, cfg.sample_category(rng))
+        # [重构] 2026-09-15 契约7：**一级平铺采样**。
+        #   形状层命中 'func'（函数类节点）后，`_random_call` 直接从
+        #   平铺池（所有函数按分类权重加权）抽样，不再两级分步。
+        #   分类权重 → 每个函数的 raw_weight（不除以 n，不稀释）。
+        return _random_call(cfg, depth)
     elif chosen == 'comparison':
         return _random_compare(cfg, _grow_tree(cfg, depth - 1, prefer_variable=True))
     elif chosen == 'logic':
