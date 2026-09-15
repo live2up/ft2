@@ -10,8 +10,8 @@ utils/gp/v6/config.py — GP 配置、权重管理、个体定义（AURORA 内�
         在新注册表下返回**空列表** → 填不出池 → 重新运行会在建池阶段失败；
       · "冻结"冻结的是**代码**，注册表是活数据——复现历史实验请配 git 历史版本的
         注册表（分类换代提交之前的 registry.py）；
-    新实验请用 utils/gp/v51（契约7 统一声明入口：weights / category_weights /
-    func_weights；8 个场景分类 + 自定义组，见 utils/search/规范架构.md §8）。
+    新实验请用 utils/gp/v51（契约7 统一声明入口：weights；8 个场景分类 +
+    自定义组，见 utils/search/规范架构.md §8）。
 """
 
 import ast

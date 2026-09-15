@@ -179,8 +179,8 @@ def template_a_gp_ic():
     # 权重聚焦：★ 6 个变量全写（否则未列的被禁用），AMOUNT/VOLUME 偏置
     tree_config = TreeGenConfig(
         var_weights={'CLOSE': 1, 'OPEN': 1, 'HIGH': 1, 'LOW': 1, 'VOLUME': 2, 'AMOUNT': 2.5},
-        ts_weights={'ts_rank': 2, 'ts_roc': 2, 'ts_mean': 1, 'ts_std': 1, 'ts_zscore': 1},
-        math_weights={'log': 1, 'sqrt': 1, 'abs': 1},
+        weights={'ts_rank': 2, 'ts_roc': 2, 'ts_mean': 1, 'ts_std': 1, 'ts_zscore': 1,
+                 'log': 1, 'sqrt': 1, 'abs': 1},
         mode='continuous',                            # 纯数值因子（非布尔信号）
     )
     evo = EvolutionConfig(population_size=60, generations=6, max_depth=4,

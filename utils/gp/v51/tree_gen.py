@@ -238,11 +238,12 @@ def _random_tree(cfg: TreeGenConfig, max_depth: int = 6) -> ast.Expression:
 def _unbiased_cfg(cfg: Optional[TreeGenConfig]) -> TreeGenConfig:
     """构造"用户范围内**等权**"的无偏置配置（探索通道 / 子树替换变异共用）。
 
-    [重构] 2026-09-14：替代旧的"ts/math 两池 + 手工 `_filter_funcs_by_var_scope`"——
+    [重构] 2026-09-15：替代旧的两级采样——
       · 函数集 = 用户范围的**解析产物**展平（含变量适配 / 黑名单 / 组归一，契约7
         不变量"生成侧白名单 = 解析产物"）⇒ 探索通道不再有越界漏洞；
       · 等权化 = 每个函数权重 1.0（打破用户权重偏置，保留方向多样性）；
       · 变量闭集照传（解析链自动适配，无需手工二次过滤）。
+      [入口] 2026-09-15 声明统一为 weights / scope 两入口，legacy 自动归一化。
     cfg 为 None → 引擎默认池（全可搜索分类等权）。
     """
     from utils.ast.constraints import PrimitiveScope, ScopeSpec
