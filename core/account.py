@@ -17,7 +17,7 @@
 #这个类是带东八时区的，逐一其他数据要时区一致
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 import pandas as pd
 from .storage import context
 from .symbol_classifier import classify_symbol
@@ -229,6 +229,73 @@ class AccountSnapshot:
     #   **仅股票持仓现价市值** = Σ股票(volume × price)；期货不贡献市值（只贡献 fpnl）
     #   ⚠ 恒等式为 `nav = balance + Σ股票成本 + fpnl` —— `fpnl` 已含股票，代入 `market_value` 会双算
     market_value: float = 0.0
+    # [新增] 2026-09-18 两融信用层（未注册任何 credit 标的时恒 0）：
+    liability: float = 0.0        # 总负债 = Σ融资本金(含计提利息) + Σ融券现价市值 + Σ融券利息
+    maintain_ratio: float = 0.0   # 维持担保比例 = (nav + liability) / liability（无负债时 0）
+    interest_accrued: float = 0.0 # 累计计提利息（融资+融券，懒计提）
+
+
+# [新增] 2026-09-18 两融信用层 —— 账户级默认参数（register_credit 未显式给定时回落至此）
+#   数值取国内两融业务常见中枢：融资 ~5.6%、融券 ~8.6%、担保品折算 70%、融券保证金 80%
+DEFAULT_CREDIT_CONFIG = {
+    'fin_rate': 0.056,            # 融资年利率
+    'sec_rate': 0.086,            # 融券年利率
+    'pledge_rate': 0.70,          # 担保品折算率（注册标的默认值）
+    'fin_margin_ratio': 1.0,      # 融资保证金比例（1.0 = 1:1 无杠杆上限）
+    'sec_margin_ratio': 0.80,     # 融券保证金比例
+    'default_pledge_rate': 0.65,  # 未注册两融的股票持仓折算率（仍是资产，仅折算进可用保证金）
+    'warn_line': 1.50,            # 维持担保比例警戒线（低于打印警告）
+    'close_line': 1.30,           # 平仓线（低于拒绝新开信用仓；不模拟强平，见 §十一 拍板 4）
+}
+
+
+@dataclass
+class CreditSpec:
+    """两融标的规格数据类 — 字段语义对齐 gm credit_get_borrowable_instruments。
+
+    [新增] 2026-09-18 两融信用层。由策略 on_init 通过 register_credit() 注册，
+    未显式给定的费率/比例参数回落 DEFAULT_CREDIT_CONFIG（账户级 credit_config）。
+
+    Args:
+        symbol: 标的代码（股票/ETF）
+        marginable: 可融资（可用 credit_buying_on_margin 杠杆买入）
+        shortable: 可融券（可用 credit_short_selling 做空）
+        fin_rate: 融资年利率（按自然日计息，懒计提）
+        sec_rate: 融券年利率
+        pledge_rate: 担保品折算率（该标的作为担保品时计入可用保证金的折扣）
+        fin_margin_ratio: 融资保证金比例（1.0 = 融资买入 1 元占用 1 元保证金额度）
+        sec_margin_ratio: 融券保证金比例（融券卖出 1 元市值占用 0.8 元保证金额度）
+    """
+    symbol: str
+    marginable: bool = True
+    shortable: bool = False
+    fin_rate: float = 0.056
+    sec_rate: float = 0.086
+    pledge_rate: float = 0.70
+    fin_margin_ratio: float = 1.0
+    sec_margin_ratio: float = 0.80
+
+
+@dataclass
+class CreditLedger:
+    """两融负债台账 — 按 (symbol, side) 键，与持仓表同构。
+
+    [新增] 2026-09-18 两融信用层。
+      - side=Long  → 融资负债：principal = 借入现金（含费用），liability 贡献 = principal + interest
+      - side=Short → 融券：principal = 卖出所得（**冻结**，只能用于买券还券，占用不进负债）；
+                     融券证券负债 = 持仓现价市值（在 _position_nav_parts 的 liability 维度）；
+                     interest = 融券费用（按 principal × sec_rate 计提，计入负债）
+
+    interest 懒计提：在开仓/还款/还券/快照/查询等"负债可能被读取"的时机调用
+    _accrue_interest()，principal 变更点即计提断点，保证利息精确。
+    """
+    symbol: str
+    side: int
+    principal: float              # 融资本金 / 融券卖出所得（冻结）
+    open_date: object = None      # 建仓日期（datetime.date；离线场景 None → 利息恒 0）
+    rate: float = 0.056           # 该笔负债年利率（融资=fin_rate / 融券=sec_rate）
+    interest: float = 0.0         # 累计计提利息
+    last_accrual: object = None   # 上次计提日（懒计提游标）
 
 
 @dataclass
@@ -307,13 +374,21 @@ class _OrderMixin:
 
     账务模型（对齐真实期货账户 + 掘金 Cash 字段命名，做法B）：
       balance      = 账面资金（对齐 Cash.balance；初始 + 已实现盈亏 - 手续费），保证金不从此扣减
+                     [信用模式] 融券卖出所得也进 balance 但**冻结**（只能买券还券，拍板 6A）
       used_bail    = 已用保证金（对齐 Cash.used_bail；遍历持仓动态计算）
       fpnl         = 浮动盈亏 = **全部持仓**之和（对齐 Cash.fpnl = sum(each position fpnl)；**含股票**）
       order_frozen = 冻结资金（对齐 Cash.order_frozen；当前恒为 0）
       market_value = 股票持仓现价市值（对齐 Cash.market_value；期货不贡献市值、只贡献 fpnl）
-      available    = balance - used_bail - order_frozen
-      nav          = balance + 股票现价市值 + 期货浮盈
-                     ≡ balance + Σ股票成本 + fpnl   ← ⚠ 因 fpnl 含股票，代入 market_value 会双算
+      liability    = 总负债 = Σ融资本金(含利息) + Σ融券现价市值 + Σ融券利息 [新增 2026-09-18 信用层]
+      available    = balance - used_bail - order_frozen                       （普通模式）
+                     信用开仓额度 = _calc_credit_margin()（保证金可用余额，必扣期货 used_bail）
+      nav          = balance + Σ nav_add − liability
+                     = balance + 股票现价市值 + 期货浮盈 − 负债
+                     ≡ balance + Σ股票成本 + fpnl − liability   ← ⚠ fpnl 含股票，代入 market_value 会双算
+                     （无信用负债时 liability=0，与原式逐位一致）
+
+    持仓权益贡献唯一来源 = _position_nav_parts(symbol, pos, price) -> (nav_add, liability, occ)：
+      股票 Long（含融资买入）→ +现价市值 / 期货 → +fpnl / 融券 Short → 0（负债承担）
 
     开仓：校验 available ≥ 保证金+手续费 → balance -= 手续费 → 持仓增加（used_bail 自动上升）
     平仓：balance += 平仓盈亏 - 手续费 → 持仓减少（used_bail 自动下降）
@@ -519,6 +594,9 @@ class _OrderMixin:
         """
         注册期货合约规格。期货下单前必须注册，否则拒绝成交。
 
+        ⚠ [新增] 2026-09-18 双注册互斥：已注册两融（register_credit）的标的拒绝再注册
+        合约账务——融券（负债式）与保证金式做空不可混于同一标的。
+
         参数命名对齐掘金官网：multiplier/margin_ratio(get_symbols)、
         price_tick/delisted_date(get_symbol_infos)。策略 on_init 中调用：
 
@@ -533,6 +611,11 @@ class _OrderMixin:
             exchange: 交易所：SHFE/DCE/CZCE/CFFEX/INE
             delisted_date: 最后交易日
         """
+        # [新增] 2026-09-18 双注册互斥（与 register_shortable 同一约束）
+        if self._has_credit(symbol):
+            raise ValueError(
+                f"标的 {symbol} 已注册两融账务（register_credit），"
+                f"禁止再注册合约账务——保证金式做空与融券（负债式）不可混于同一标的")
         self._contracts[symbol] = ContractSpec(
             symbol=symbol,
             multiplier=multiplier,
@@ -587,6 +670,11 @@ class _OrderMixin:
             multiplier: 合约乘数（每点对应金额；1 = 1 点 1 元）
             margin_ratio: 开仓保证金比例（1.0 = 1:1 全额无杠杆；0.10 = 10 倍杠杆）
         """
+        # [新增] 2026-09-18 双注册互斥：融券（负债式）与保证金式做空不可混于同一标的
+        if self._has_credit(symbol):
+            raise ValueError(
+                f"标的 {symbol} 已注册两融账务（register_credit），"
+                f"禁止再注册合约账务——保证金式做空与融券（负债式）不可混于同一标的")
         self._contracts[symbol] = shortable_spec(symbol, multiplier, margin_ratio)
 
     def _get_contract(self, symbol: str) -> ContractSpec:
@@ -672,8 +760,666 @@ class _OrderMixin:
           - 对比 get_account()['available']：此处**实时**（同一 bar 内连续成交即刻反映），
             后者来自**快照**（滞后 ≥1 bar，用于"当时可见信息"视图）—— 算可下单量必须用此处
           - getattr 兼容无 order_frozen 属性的 FastAccount
+          - [新增] 2026-09-18 信用模式（有 _credit_specs）时额外扣减**融券卖出所得冻结**
+            （那是融券负债对应的现金，只能用于买券还券，不能买股票）；信用**开仓**的可用额度
+            另见 `_calc_credit_margin()`（保证金可用余额口径，含折算率），两条口径不要混用
         """
-        return round(self.balance - self._get_used_bail() - getattr(self, 'order_frozen', 0.0), 2)
+        frozen_proceeds = self._credit_frozen_proceeds() if self._credit_specs else 0.0
+        return round(self.balance - self._get_used_bail() - frozen_proceeds
+                     - getattr(self, 'order_frozen', 0.0), 2)
+
+    # ========================================================================
+    # 两融信用层 [新增] 2026-09-18 —— 负债式账务（担保品 + 融资 + 融券）
+    #   与期货层（保证金式）并存的第三条账务模型，按 register_credit 注册分流。
+    #
+    #   权益恒等式（全账户唯一）：nav = balance + Σ nav_add − liability
+    #     - 股票 Long（含融资买入的）: nav_add = +现价市值 —— 融资持仓与普通持仓同分支，
+    #       差异全在负债台账（CreditLedger）；杠杆只体现为 liability
+    #     - 期货:                     nav_add = +fpnl
+    #     - 融券 Short:               nav_add = 0，liability = +现价市值
+    #       （balance 已含冻结卖出所得，权益变动由负债端承担）
+    #
+    #   available 双模式口径（⚠ 同名不同义，必须区分）：
+    #     - 普通模式：balance − used_bail − order_frozen（_get_available_cash）
+    #     - 信用开仓额度：_calc_credit_margin()（保证金可用余额，必扣期货 used_bail）
+    #
+    #   强平：只记录 maintain_ratio 不触发（§十一 拍板 4）；低于 close_line 拒绝**新开**信用仓
+    #
+    #   下单路由：普通 order_* 在信用标的上 = **担保品买卖**（Long 侧，自有资金）；
+    #   融资买入/融券卖出/还款还券必须用显式 credit_* 动作（对齐 gm"两融是独立函数集"的设计，
+    #   见 §8.6）——融券持仓不接受普通 Sell（会报"持仓不足"，平仓走 credit_repay_* 系列）
+    # ========================================================================
+
+    def _now_date(self):
+        """当前引擎日期（context 缺失时返回 None —— 离线/探针场景利息不计提，恒 0）"""
+        d = getattr(context, 'now', None)
+        return d.date() if d is not None else None
+
+    def _credit_trade_fee(self, symbol: str, price: float, volume: int, is_sell: bool) -> float:
+        """两融交易费用 = 佣金（max(成交额×费率, 最低佣金)）+ 印花税（仅卖出，保守口径）。
+
+        与股票路径同一 fee_config 费源；融券卖出按卖出收印花税（与普通卖出一致）。
+        """
+        commission = max(
+            round(price * volume * self.fee_config['commission_rate'], 2),
+            self.fee_config['min_commission']
+        )
+        stamp_tax = round(price * volume * self.fee_config['stamp_tax_rate'], 2) if is_sell else 0.0
+        return round(commission + stamp_tax, 2)
+
+    # ── 注册与解析 ──
+
+    def register_credit(self, symbol: str, *, marginable: bool = True, shortable: bool = False,
+                        fin_rate: float = None, sec_rate: float = None, pledge_rate: float = None,
+                        fin_margin_ratio: float = None,
+                        sec_margin_ratio: float = None) -> CreditSpec:
+        """注册两融标的规格（marginable=可融资 / shortable=可融券）。
+
+        [新增] 2026-09-18 两融信用层。费率/比例参数缺省时回落 credit_config 账户级默认。
+
+        ⚠ 同一 symbol 禁止同时注册合约账务（register_shortable/register_contract）——
+          融券（负债式）与保证金式做空是两套账务，混于同一标的会让 available 公式分裂。
+
+        Returns:
+            CreditSpec: 生效规格（含回落后的完整参数）
+        """
+        if self._has_contract(symbol):
+            raise ValueError(
+                f"标的 {symbol} 已注册合约账务（register_shortable/register_contract），"
+                f"禁止再注册两融——融券（负债式）与保证金式做空不可混于同一标的")
+        cfg = self.credit_config
+        spec = CreditSpec(
+            symbol=symbol, marginable=marginable, shortable=shortable,
+            fin_rate=cfg['fin_rate'] if fin_rate is None else fin_rate,
+            sec_rate=cfg['sec_rate'] if sec_rate is None else sec_rate,
+            pledge_rate=cfg['pledge_rate'] if pledge_rate is None else pledge_rate,
+            fin_margin_ratio=(cfg['fin_margin_ratio'] if fin_margin_ratio is None
+                              else fin_margin_ratio),
+            sec_margin_ratio=(cfg['sec_margin_ratio'] if sec_margin_ratio is None
+                              else sec_margin_ratio),
+        )
+        self._credit_specs[symbol] = spec
+        return spec
+
+    def _has_credit(self, symbol: str) -> bool:
+        return symbol in self._credit_specs
+
+    def _get_credit_spec(self, symbol: str) -> CreditSpec:
+        try:
+            return self._credit_specs[symbol]
+        except KeyError:
+            raise ValueError(f"两融标的 {symbol} 未注册，请先 register_credit()")
+
+    # ── 账务内核 ──
+
+    def _position_nav_parts(self, symbol: str, pos: Position, price: float) -> Tuple[float, float, float]:
+        """[账务内核] 单持仓对 (nav_add, liability, occupation) 的贡献 —— 四类资产口径**唯一来源**。
+
+        [新增] 2026-09-18 两融信用层。take_snapshot / mark / get_account 全部改由本方法取数，
+        消除四处重复的分支逻辑；nav_add **不取整**（调用方在累加后统一 round，保持历史逐位一致）。
+
+        分支：
+          期货（_has_contract）:      nav_add = +fpnl,           liability = 0,  occ = 保证金
+          融券 Short（_has_credit）:  nav_add = 0,               liability = +现价市值,
+                                      occ = 冻结卖出所得（balance 已含，扣减后不可动用）
+          股票 Long（默认/信用）:      nav_add = +现价市值,        liability = 0,  occ = 0
+                                      （融资买入的持仓同分支 —— 杠杆只体现在负债台账）
+        """
+        if self._has_contract(symbol):
+            spec = self._get_contract(symbol)
+            nav_add = pos.fpnl(price, spec.multiplier)
+            occ = pos.used_bail(price, spec.multiplier,
+                                spec.effective_margin_ratio(self._remaining_days(symbol)))
+            return (nav_add, 0.0, occ)
+        if self._has_credit(symbol) and pos.side == PositionSide.Short:
+            ledger = self._credit_ledger.get((symbol, PositionSide.Short))
+            frozen = ledger.principal if ledger is not None else 0.0
+            return (0.0, pos.volume * price, frozen)
+        return (pos.volume * price, 0.0, 0.0)
+
+    def _credit_frozen_proceeds(self) -> float:
+        """融券卖出所得冻结总额（占用：只能用于买券还券，不可用于新开仓/担保品买入）"""
+        return round(sum(l.principal for (sym, side), l in self._credit_ledger.items()
+                         if side == PositionSide.Short), 2)
+
+    def _credit_interest_total(self) -> float:
+        return round(sum(l.interest for l in self._credit_ledger.values()), 2)
+
+    def _accrue_interest(self, now_date=None) -> float:
+        """懒计提两融利息（融资+融券）：principal × rate × 自然日 / 360。
+
+        在开仓/还款/还券/快照/查询等"负债可能被读取"的时机调用 —— principal 变更点即
+        计提断点，保证利息精确。无引擎日期（context.now 缺失）时跳过（利息恒 0）。
+
+        Returns:
+            float: 计提后的累计利息总额
+        """
+        if now_date is None:
+            now_date = self._now_date()
+        if now_date is None:
+            return self._credit_interest_total()
+        if isinstance(now_date, datetime):
+            now_date = now_date.date()      # [防御] 调用方可能传 datetime（快照 created_at）
+        for ledger in self._credit_ledger.values():
+            if ledger.last_accrual is None:
+                base = ledger.open_date or now_date
+                ledger.last_accrual = base.date() if isinstance(base, datetime) else base
+            days = (now_date - ledger.last_accrual).days
+            if days <= 0:
+                continue
+            ledger.interest = round(
+                ledger.interest + ledger.principal * ledger.rate * days / 360, 2)
+            ledger.last_accrual = now_date
+        return self._credit_interest_total()
+
+    def _credit_debt(self, now_date=None) -> Tuple[float, float]:
+        """融资负债（本金+利息）与融券利息。融券证券负债 = 现价市值（在持仓分支）。
+
+        Returns:
+            Tuple[float, float]: (融资负债, 融券利息)
+        """
+        self._accrue_interest(now_date)
+        fin_debt = 0.0
+        sec_interest = 0.0
+        for (sym, side), l in self._credit_ledger.items():
+            if side == PositionSide.Long:
+                fin_debt += l.principal + l.interest
+            else:
+                sec_interest += l.interest
+        return round(fin_debt, 2), round(sec_interest, 2)
+
+    def _credit_liability(self, now_date=None) -> float:
+        """总负债 = Σ融资本金(含利息) + Σ融券现价市值 + Σ融券利息（对齐 gm credit_get_cash.liability）"""
+        self._accrue_interest(now_date)
+        fin_debt, sec_interest = self._credit_debt(now_date)
+        sec_mv = 0.0
+        for (sym, side), pos in self.positions.items():
+            if side != PositionSide.Short or not self._has_credit(sym):
+                continue
+            try:
+                price = self._get_price(sym)
+            except (ValueError, KeyError):
+                continue
+            if price > 0:
+                sec_mv += pos.volume * price
+        return round(fin_debt + sec_mv + sec_interest, 2)
+
+    def _calc_credit_margin(self, now_date=None) -> float:
+        """保证金可用余额（信用模式的开仓额度口径，对齐 gm credit_get_cash.marginavl）。
+
+        marginavl = (balance − 融券冻结所得)                    ← 冻结资金不可用
+                    + Σ(股票现价市值 × 折算率)                  ← 担保品（未注册股票用 default_pledge_rate）
+                    − Σ(融资本金 × 融资保证金比例)
+                    − Σ(融券现价市值 × 融券保证金比例)
+                    − 期货 used_bail                            ← ⚠ 单账户资金池只有一笔（拍板 5B）
+                    − 累计利息
+        """
+        self._accrue_interest(now_date)
+        marginavl = self.balance - self._credit_frozen_proceeds()
+        fin_occ = 0.0
+        interest_total = 0.0
+        for (sym, side), pos in self.positions.items():
+            if self._has_contract(sym):
+                continue                       # 期货占用在末尾用 _get_used_bail 统一扣
+            try:
+                price = self._get_price(sym)
+            except (ValueError, KeyError):
+                continue
+            if price <= 0:
+                continue
+            spec = self._credit_specs.get(sym)
+            if side == PositionSide.Long:
+                pledge = spec.pledge_rate if spec else self.credit_config['default_pledge_rate']
+                marginavl += pos.volume * price * pledge
+            else:
+                r = spec.sec_margin_ratio if spec else self.credit_config['sec_margin_ratio']
+                marginavl -= pos.volume * price * r
+        for (sym, side), l in self._credit_ledger.items():
+            interest_total += l.interest
+            if side == PositionSide.Long:
+                spec = self._credit_specs.get(sym)
+                r = spec.fin_margin_ratio if spec else self.credit_config['fin_margin_ratio']
+                fin_occ += l.principal * r
+        marginavl = marginavl - fin_occ - interest_total - self._get_used_bail()
+        return round(marginavl, 2)
+
+    def _maintain_ratio(self, now_date=None) -> float:
+        """维持担保比例 = 资产 / 负债 = (nav + liability) / liability（无负债时返回 0）。
+
+        资产 = balance + Σnav_add（融券 nav_add=0，其负债已计入 liability）；
+        含期货浮盈（单账户资金池，期货权益也是资产）。
+        """
+        self._accrue_interest(now_date)
+        assets = self.balance
+        liability = 0.0
+        for (sym, side), pos in self.positions.items():
+            try:
+                price = self._get_price(sym)
+            except (ValueError, KeyError):
+                continue
+            if price <= 0:
+                continue
+            nav_add, pos_liab, _occ = self._position_nav_parts(sym, pos, price)
+            assets += nav_add
+            liability += pos_liab
+        fin_debt, sec_interest = self._credit_debt(now_date)
+        liability += fin_debt + sec_interest
+        if liability <= 0:
+            return 0.0
+        return round(assets / liability, 4)
+
+    def _settle_credit_interest(self, symbol: str, ledger: CreditLedger) -> float:
+        """结清某笔融券利息（从 balance 扣；不足自动融资垫付 —— 拍板 7A）。返回结清金额。"""
+        fee = ledger.interest
+        if fee <= 0:
+            return 0.0
+        if fee > self.balance:
+            fin_key = (symbol, PositionSide.Long)
+            fin_ledger = self._credit_ledger.get(fin_key)
+            if fin_ledger is None:
+                spec = self._get_credit_spec(symbol)
+                fin_ledger = CreditLedger(symbol=symbol, side=PositionSide.Long,
+                                          principal=0.0, open_date=self._now_date(),
+                                          rate=spec.fin_rate)
+                self._credit_ledger[fin_key] = fin_ledger
+            fin_ledger.principal = round(fin_ledger.principal + (fee - self.balance), 2)
+            self.balance = 0.0
+        else:
+            self.balance = round(self.balance - fee, 2)
+        ledger.interest = 0.0
+        return fee
+
+    def _validate_credit_open(self, symbol: str, need: float, now_date=None) -> bool:
+        """信用开仓公共校验：注册 / 维持担保比例 / 保证金可用余额。失败打印原因返回 False。
+
+        - 未注册 → 拒绝
+        - liability > 0 且 maintain_ratio < close_line → 拒绝新开仓（不模拟强平，拍板 4）
+        - maintain_ratio < warn_line → 打印警告（继续）
+        - marginavl < need → 拒绝
+        """
+        spec = self._credit_specs.get(symbol)
+        if spec is None:
+            print(f"两融委托拒绝：{symbol} 未注册两融（请先 register_credit）")
+            return False
+        cfg = self.credit_config
+        self._accrue_interest(now_date)
+        liability = self._credit_liability(now_date)
+        if liability > 0:
+            ratio = self._maintain_ratio(now_date)
+            if ratio < cfg['close_line']:
+                print(f"两融委托拒绝：{symbol} 维持担保比例 {ratio:.2%} 低于平仓线 "
+                      f"{cfg['close_line']:.2%}，禁止新开信用仓")
+                return False
+            if ratio < cfg['warn_line']:
+                print(f"⚠ 两融风险提示：{symbol} 维持担保比例 {ratio:.2%} 低于警戒线 "
+                      f"{cfg['warn_line']:.2%}")
+        marginavl = self._calc_credit_margin(now_date)
+        if marginavl < need:
+            print(f"两融委托拒绝：{symbol} 保证金可用余额 {marginavl:,.2f} 不足，"
+                  f"需要 {need:,.2f}")
+            return False
+        return True
+
+    def _resolve_credit_price(self, symbol: str, price: float = None) -> float:
+        price = price or self._get_price(symbol)
+        if not price or price <= 0:
+            raise ValueError(f"无法获取 {symbol} 有效价格（price={price}），"
+                             f"请显式传价或确认品种已订阅")
+        return float(price)
+
+    def _credit_lot_volume(self, symbol: str, volume: int) -> int:
+        """按交易单位向下取整（两融标的均为股票/ETF，股票路径同一套 lot_size）"""
+        lot = self._get_lot_size(symbol)
+        v = int(volume / lot) * lot
+        return int(v)
+
+    def _record_credit_trade(self, symbol: str, volume: int, side: int, position_side: int,
+                             position_effect: int, order_type: int, price: float,
+                             commission: float, note: str = ''):
+        """信用成交记录 hook —— AccountManager 覆写写 TradeRecord；FastAccount 无流水（默认空实现）"""
+        pass
+
+    @staticmethod
+    def _credit_receipt(symbol: str, action: str, volume: int, price: float,
+                        commission: float, note: str = '') -> List[Dict]:
+        """两融成交回执（对齐 order_* 返回形状：filled_volume/filled_vwap/filled_commission）"""
+        return [{'symbol': symbol, 'action': action,
+                 'filled_volume': volume, 'filled_vwap': price,
+                 'filled_commission': commission, 'note': note}]
+
+    # ── 两融交易动作（8 个，函数名对齐 gm credit_*）──
+
+    def credit_buying_on_collateral(self, symbol: str, volume: int, price: float = None,
+                                    note: str = '') -> List[Dict]:
+        """担保品买入 = 普通现金买入（自有资金，无负债）—— 转发 order_volume 股票路径。
+
+        资金校验走 _get_available_cash()（信用模式下已扣融券冻结所得）。
+        """
+        return self.order_volume(symbol, volume, OrderSide.Buy,
+                                 price=price, note=note or '担保品买入')
+
+    def credit_selling_on_collateral(self, symbol: str, volume: int, price: float = None,
+                                     note: str = '') -> List[Dict]:
+        """担保品卖出 = 普通卖出（收全款，含印花税）—— 转发 order_volume 股票路径。"""
+        return self.order_volume(symbol, volume, OrderSide.Sell,
+                                 price=price, note=note or '担保品卖出')
+
+    def credit_buying_on_margin(self, symbol: str, volume: int, price: float = None,
+                                note: str = '') -> List[Dict]:
+        """融资买入：借入现金买入证券，balance **不动**，负债 += 成交额+费用。
+
+        校验：标的 marginable · 维持担保比例 · 保证金可用余额 ≥ (成交额+费用)×融资保证金比例。
+        """
+        volume = self._credit_lot_volume(symbol, volume)
+        if volume <= 0:
+            print("两融委托拒绝：融资买入数量按交易单位取整后为 0")
+            return []
+        if not self._has_credit(symbol):
+            print(f"两融委托拒绝：{symbol} 未注册两融（请先 register_credit）")
+            return []
+        spec = self._get_credit_spec(symbol)
+        if not spec.marginable:
+            print(f"两融委托拒绝：{symbol} 不可融资（marginable=False）")
+            return []
+        price = self._resolve_credit_price(symbol, price)
+        now = self._now_date()
+        fee = self._credit_trade_fee(symbol, price, volume, is_sell=False)
+        principal_inc = round(volume * price + fee, 2)
+        need = round(principal_inc * spec.fin_margin_ratio, 2)
+        if not self._validate_credit_open(symbol, need, now):
+            return []
+        key = (symbol, PositionSide.Long)
+        pos = self.positions.get(key)
+        if pos is None:
+            pos = Position(symbol=symbol, side=PositionSide.Long)
+        pos.open(volume, price)
+        self.positions[key] = pos
+        ledger = self._credit_ledger.get(key)
+        if ledger is None:
+            ledger = CreditLedger(symbol=symbol, side=PositionSide.Long,
+                                  principal=0.0, open_date=now, rate=spec.fin_rate)
+            self._credit_ledger[key] = ledger
+        ledger.principal = round(ledger.principal + principal_inc, 2)
+        self._record_credit_trade(symbol, volume, OrderSide.Buy, PositionSide.Long,
+                                  PositionEffect.Open, OrderType.Limit, price, fee, note)
+        return self._credit_receipt(symbol, 'credit_buying_on_margin',
+                                    volume, price, fee, note)
+
+    def credit_short_selling(self, symbol: str, volume: int, price: float = None,
+                             note: str = '') -> List[Dict]:
+        """融券卖出：借券卖出做空。卖出所得**进 balance 并冻结**（只能用于买券还券），
+        融券证券负债 = 现价市值（随行情浮动，权益变动由负债端承担）。
+
+        校验：标的 shortable · 维持担保比例 · 保证金可用余额 ≥ 卖出金额×融券保证金比例。
+        印花税按卖出收取（保守口径，与普通卖出一致）。
+        """
+        volume = self._credit_lot_volume(symbol, volume)
+        if volume <= 0:
+            print("两融委托拒绝：融券卖出数量按交易单位取整后为 0")
+            return []
+        if not self._has_credit(symbol):
+            print(f"两融委托拒绝：{symbol} 未注册两融（请先 register_credit）")
+            return []
+        spec = self._get_credit_spec(symbol)
+        if not spec.shortable:
+            print(f"两融委托拒绝：{symbol} 不可融券（shortable=False）")
+            return []
+        price = self._resolve_credit_price(symbol, price)
+        now = self._now_date()
+        fee = self._credit_trade_fee(symbol, price, volume, is_sell=True)
+        proceeds = round(volume * price, 2)
+        net_proceeds = round(proceeds - fee, 2)
+        need = round(proceeds * spec.sec_margin_ratio, 2)
+        if not self._validate_credit_open(symbol, need, now):
+            return []
+        key = (symbol, PositionSide.Short)
+        pos = self.positions.get(key)
+        if pos is None:
+            pos = Position(symbol=symbol, side=PositionSide.Short)
+        pos.open(volume, price)
+        self.positions[key] = pos
+        ledger = self._credit_ledger.get(key)
+        if ledger is None:
+            ledger = CreditLedger(symbol=symbol, side=PositionSide.Short,
+                                  principal=0.0, open_date=now, rate=spec.sec_rate)
+            self._credit_ledger[key] = ledger
+        ledger.principal = round(ledger.principal + net_proceeds, 2)
+        self.balance = round(self.balance + net_proceeds, 2)   # 卖出所得进 balance 并冻结（拍板 6A）
+        self._record_credit_trade(symbol, volume, OrderSide.Sell, PositionSide.Short,
+                                  PositionEffect.Open, OrderType.Limit, price, fee, note)
+        return self._credit_receipt(symbol, 'credit_short_selling',
+                                    volume, price, fee, note)
+
+    def credit_repay_cash_directly(self, symbol: str, amount: float,
+                                   note: str = '') -> Dict:
+        """直接还款（现金）：先还利息、后还本金。资金来自自有现金（balance）。
+
+        Returns:
+            Dict: {'symbol','repaid','interest_paid','principal_paid'}；无融资负债或资金不足返回空还款
+        """
+        key = (symbol, PositionSide.Long)
+        ledger = self._credit_ledger.get(key)
+        if ledger is None or (ledger.principal <= 0 and ledger.interest <= 0):
+            print(f"还款失败：{symbol} 无融资负债")
+            return {'symbol': symbol, 'repaid': 0.0, 'interest_paid': 0.0, 'principal_paid': 0.0}
+        now = self._now_date()
+        self._accrue_interest(now)
+        amount = round(min(amount, ledger.interest + ledger.principal), 2)
+        if amount <= 0:
+            return {'symbol': symbol, 'repaid': 0.0, 'interest_paid': 0.0, 'principal_paid': 0.0}
+        if self.balance < amount:
+            print(f"还款失败：{symbol} 自有资金不足。需 {amount:,.2f}，"
+                  f"可用 {self.balance:,.2f}（可改用 credit_repay_cash_by_selling_share 卖券还款）")
+            return {'symbol': symbol, 'repaid': 0.0, 'interest_paid': 0.0, 'principal_paid': 0.0}
+        interest_paid = round(min(amount, ledger.interest), 2)
+        principal_paid = round(amount - interest_paid, 2)
+        ledger.interest = round(ledger.interest - interest_paid, 2)
+        ledger.principal = round(ledger.principal - principal_paid, 2)
+        self.balance = round(self.balance - amount, 2)
+        if ledger.principal <= 0 and ledger.interest <= 0:
+            self._credit_ledger.pop(key, None)
+        return {'symbol': symbol, 'repaid': amount,
+                'interest_paid': interest_paid, 'principal_paid': principal_paid}
+
+    def credit_repay_share_directly(self, symbol: str, volume: int, note: str = '') -> List[Dict]:
+        """直接还券：用账户内持有的同一标的证券（担保品）归还融券负债，**不动现金**。
+
+        冻结的卖出所得按归还比例解除冻结（解冻后成为可用资金）。
+        """
+        short_key = (symbol, PositionSide.Short)
+        short_pos = self.positions.get(short_key)
+        if short_pos is None or short_pos.volume < volume:
+            cur = short_pos.volume if short_pos else 0
+            print(f"还券失败：{symbol} 融券持仓不足。需还 {volume}，当前融券 {cur}")
+            return []
+        long_key = (symbol, PositionSide.Long)
+        long_pos = self.positions.get(long_key)
+        if long_pos is None or long_pos.volume < volume:
+            cur = long_pos.volume if long_pos else 0
+            print(f"还券失败：{symbol} 担保品持仓不足。需划转 {volume}，当前持有 {cur}")
+            return []
+        now = self._now_date()
+        self._accrue_interest(now)
+        release_ratio = volume / short_pos.volume
+        ledger = self._credit_ledger.get(short_key)
+        if ledger is not None:
+            ledger.principal = round(ledger.principal * (1 - release_ratio), 2)
+        long_pos.close(volume)
+        if long_pos.is_empty():
+            self.positions.pop(long_key, None)
+        short_pos.close(volume)
+        if short_pos.is_empty():
+            self.positions.pop(short_key, None)
+            # 全部还清 → 结清融券利息（拍板 7A：不足自动融资垫付）
+            if ledger is not None:
+                self._settle_credit_interest(symbol, ledger)
+                if ledger.principal <= 0 and ledger.interest <= 0:
+                    self._credit_ledger.pop(short_key, None)
+        self._record_credit_trade(symbol, volume, OrderSide.Buy, PositionSide.Short,
+                                  PositionEffect.Close, OrderType.Limit,
+                                  short_pos.vwap if short_pos else 0.0, 0.0, note)
+        return self._credit_receipt(symbol, 'credit_repay_share_directly',
+                                    volume, 0.0, 0.0, note)
+
+    def credit_repay_share_by_buying_share(self, symbol: str, volume: int, price: float = None,
+                                           note: str = '') -> List[Dict]:
+        """买券还券（最常见）：买入证券归还融券负债。
+
+        资金顺序：优先用**冻结的卖出所得**，不足部分用自有现金，再不足**自动融资垫付**
+        （透支转融资负债，拍板 7A —— 还券是义务，不能拒绝）。
+        """
+        short_key = (symbol, PositionSide.Short)
+        short_pos = self.positions.get(short_key)
+        if short_pos is None or short_pos.volume < volume:
+            cur = short_pos.volume if short_pos else 0
+            print(f"还券失败：{symbol} 融券持仓不足。需还 {volume}，当前融券 {cur}")
+            return []
+        price = self._resolve_credit_price(symbol, price)
+        now = self._now_date()
+        self._accrue_interest(now)
+        fee = self._credit_trade_fee(symbol, price, volume, is_sell=False)
+        cost = round(volume * price + fee, 2)
+        # [拍板 7A] 买券还券是义务：自有资金不足时自动融资垫付（透支转融资负债）
+        if cost > self.balance:
+            shortfall = round(cost - self.balance, 2)
+            fin_key = (symbol, PositionSide.Long)
+            fin_ledger = self._credit_ledger.get(fin_key)
+            if fin_ledger is None:
+                spec = self._get_credit_spec(symbol)
+                fin_ledger = CreditLedger(symbol=symbol, side=PositionSide.Long,
+                                          principal=0.0, open_date=now, rate=spec.fin_rate)
+                self._credit_ledger[fin_key] = fin_ledger
+            fin_ledger.principal = round(fin_ledger.principal + shortfall, 2)
+            self.balance = round(self.balance + shortfall, 2)
+            print(f"⚠ {symbol} 买券还券自有资金不足 {shortfall:,.2f}，已自动融资垫付"
+                  f"（计入该标的融资负债）")
+        # 冻结的卖出所得在 balance 内（拍板 6A）：买入消耗 balance 全额，冻结标记按消耗额等额解除
+        ledger = self._credit_ledger.get(short_key)
+        frozen = ledger.principal if ledger is not None else 0.0
+        from_frozen = round(min(cost, frozen), 2)
+        self.balance = round(self.balance - cost, 2)
+        if ledger is not None:
+            ledger.principal = round(ledger.principal - from_frozen, 2)
+        short_pos.close(volume)
+        full_closed = short_pos.is_empty()
+        if full_closed:
+            self.positions.pop(short_key, None)
+        # 全部还清 → 结清该笔融券利息（从 balance 扣，不足自动垫付转融资）
+        if full_closed and ledger is not None:
+            self._settle_credit_interest(symbol, ledger)
+            if ledger.principal <= 0 and ledger.interest <= 0:
+                self._credit_ledger.pop(short_key, None)
+        self._record_credit_trade(symbol, volume, OrderSide.Buy, PositionSide.Short,
+                                  PositionEffect.Close, OrderType.Limit, price, fee, note)
+        return self._credit_receipt(symbol, 'credit_repay_share_by_buying_share',
+                                    volume, price, fee, note)
+
+    def credit_repay_cash_by_selling_share(self, symbol: str, volume: int, price: float = None,
+                                           note: str = '') -> List[Dict]:
+        """卖券还款：卖出担保品/融资持仓，卖出净额直接归还融资负债（先息后本），
+        超出负债部分留存 balance。"""
+        long_key = (symbol, PositionSide.Long)
+        pos = self.positions.get(long_key)
+        if pos is None or pos.volume < volume:
+            cur = pos.volume if pos else 0
+            print(f"卖券还款失败：{symbol} 持仓不足。需卖 {volume}，当前持有 {cur}")
+            return []
+        price = self._resolve_credit_price(symbol, price)
+        now = self._now_date()
+        self._accrue_interest(now)
+        fee = self._credit_trade_fee(symbol, price, volume, is_sell=True)
+        net = round(volume * price - fee, 2)
+        self.balance = round(self.balance + net, 2)
+        ledger = self._credit_ledger.get(long_key)
+        repaid = {'symbol': symbol, 'repaid': 0.0, 'interest_paid': 0.0, 'principal_paid': 0.0}
+        if ledger is not None and (ledger.principal > 0 or ledger.interest > 0):
+            amount = round(min(net, ledger.interest + ledger.principal), 2)
+            # [修复] 2026-09-18 卖券净额先入 balance、还款额再划出 —— 还款部分不落账面
+            self.balance = round(self.balance - amount, 2)
+            repaid['repaid'] = amount
+            repaid['interest_paid'] = round(min(amount, ledger.interest), 2)
+            repaid['principal_paid'] = round(amount - repaid['interest_paid'], 2)
+            ledger.interest = round(ledger.interest - repaid['interest_paid'], 2)
+            ledger.principal = round(ledger.principal - repaid['principal_paid'], 2)
+            if ledger.principal <= 0 and ledger.interest <= 0:
+                self._credit_ledger.pop(long_key, None)
+        pos.close(volume)
+        if pos.is_empty():
+            self.positions.pop(long_key, None)
+        self._record_credit_trade(symbol, volume, OrderSide.Sell, PositionSide.Long,
+                                  PositionEffect.Close, OrderType.Limit, price, fee, note)
+        return self._credit_receipt(symbol, 'credit_repay_cash_by_selling_share',
+                                    volume, price, fee, note)
+
+    # ── 两融查询（3 个，函数名对齐 gm credit_*）──
+
+    def credit_get_cash(self, query_time=None) -> Dict:
+        """信用账户资金概览（字段对齐 gm credit_get_cash，按回测需要裁剪）。
+
+        Returns:
+            Dict: asset(总资产) / liability(总负债) / marginavl(保证金可用余额) /
+                  fundbal(账面资金) / ftotaldebts(融资负债含息) / dtotaldebts(融券负债含息) /
+                  marginrates(融资利率, 融券利率) / maintain_ratio / interest_accrued
+        """
+        now_date = None
+        if query_time is not None:
+            now_date = query_time.date() if isinstance(query_time, datetime) else query_time
+        self._accrue_interest(now_date)
+        fin_debt, sec_interest = self._credit_debt(now_date)
+        asset = self.balance
+        sec_mv = 0.0
+        for (sym, side), pos in self.positions.items():
+            try:
+                price = self._get_price(sym)
+            except (ValueError, KeyError):
+                continue
+            if price <= 0:
+                continue
+            # [修复] 2026-09-18 期货浮盈计入资产 —— 使本方法 nav 与 get_account()/take_snapshot()
+            #   在混用账户（信用+期货）下同值，杜绝同名 nav 两个口径
+            if self._has_contract(sym):
+                spec = self._get_contract(sym)
+                asset += pos.fpnl(price, spec.multiplier)
+                continue
+            if side == PositionSide.Long:
+                asset += pos.volume * price
+            else:
+                sec_mv += pos.volume * price
+        liability = round(fin_debt + sec_mv + sec_interest, 2)
+        nav = round(asset - liability, 2)
+        ratio = round((nav + liability) / liability, 4) if liability > 0 else 0.0
+        cfg = self.credit_config
+        return {'asset': round(asset, 2), 'liability': liability,
+                'marginavl': self._calc_credit_margin(now_date),
+                'fundbal': round(self.balance, 2),
+                'ftotaldebts': fin_debt,
+                'dtotaldebts': round(sec_mv + sec_interest, 2),
+                'marginrates': (cfg['fin_rate'], cfg['sec_rate']),
+                'maintain_ratio': ratio,
+                'interest_accrued': self._credit_interest_total(),
+                'nav': nav}
+
+    def credit_get_contracts(self) -> List[Dict]:
+        """逐笔负债合约（融资+融券台账），对齐 gm credit_get_contracts。"""
+        self._accrue_interest(self._now_date())
+        out = []
+        for (sym, side), l in self._credit_ledger.items():
+            out.append({'symbol': sym,
+                        'side': '融资' if side == PositionSide.Long else '融券',
+                        'principal': round(l.principal, 2),
+                        'interest': round(l.interest, 2),
+                        'debt': round(l.principal + l.interest, 2),
+                        'open_date': str(l.open_date) if l.open_date else '',
+                        'rate': l.rate})
+        return out
+
+    def credit_get_borrowable_instruments(self) -> List[Dict]:
+        """可融资/融券标的清单，对齐 gm credit_get_borrowable_instruments。"""
+        return [{'symbol': s.symbol, 'marginable': s.marginable, 'shortable': s.shortable,
+                 'fin_rate': s.fin_rate, 'sec_rate': s.sec_rate, 'pledge_rate': s.pledge_rate,
+                 'fin_margin_ratio': s.fin_margin_ratio,
+                 'sec_margin_ratio': s.sec_margin_ratio}
+                for s in self._credit_specs.values()]
 
     def _calc_future_commission(self, symbol: str, price: float, volume: int,
                                 position_effect: int) -> float:
@@ -1046,10 +1792,11 @@ class AccountManager(_OrderMixin):
         init_cash: float = 1e6,
         fee_config: Dict = None,
         future_config: Dict = None,
+        credit_config: Dict = None,
     ):
         """
         初始化账户管理器
-        
+
         Args:
             init_cash: 初始资金，默认100万
             fee_config: 费用配置，包含佣金率、印花税率、最低佣金
@@ -1060,6 +1807,11 @@ class AccountManager(_OrderMixin):
                 default_price_tick / default_exchange
                 contracts: {symbol: {...}} 按品种精确覆盖（优先于默认值）
                 解析优先级：register_contract > contracts[symbol] > 默认值
+            credit_config: [新增] 2026-09-18 两融信用层账户级默认参数（不传=全部默认值，
+                未 register_credit 时信用层完全不激活，现有路径零行为变化）：
+                fin_rate/sec_rate（融资/融券年利率）· pledge_rate（担保品折算率）·
+                fin_margin_ratio/sec_margin_ratio（融资/融券保证金比例）·
+                default_pledge_rate（未注册两融的股票折算率）· warn_line/close_line（风控线）
         """
         self.balance = round(init_cash, 2)
         # [重构] 2026-08-04 深度B：统一持仓表 (symbol, side) → Position（股票 side=Long，期货 Long/Short）
@@ -1081,6 +1833,13 @@ class AccountManager(_OrderMixin):
         self.order_frozen: float = 0.0                  # 冻结资金（条件单预留，当前恒为 0）
         # [新增] 2026-08-04 方案A：期货统一默认规格（与 fee_config 平级，run_fast 透传）
         self.future_config: Dict = future_config or {}
+        # [新增] 2026-09-18 两融信用层：账户级默认参数 + 标的注册表 + 负债台账
+        #   credit_config 不传 = 全默认值；未 register_credit 时信用层完全不激活（零行为变化）
+        self.credit_config: Dict = dict(DEFAULT_CREDIT_CONFIG)
+        if credit_config:
+            self.credit_config.update(credit_config)
+        self._credit_specs: Dict[str, CreditSpec] = {}                  # (symbol → CreditSpec)
+        self._credit_ledger: Dict[Tuple[str, int], CreditLedger] = {}   # ((symbol, side) → CreditLedger)
 
     # ------------------------------------------------------------------------
     # 快照操作
@@ -1122,6 +1881,7 @@ class AccountManager(_OrderMixin):
         future_fpnl = 0.0            # 仅期货浮盈 —— **NAV 计算专用**（路径不变 ⇒ NAV 值逐位一致）
         fpnl_all = 0.0               # [新增] 2026-09-17 全部持仓浮盈（含股票）—— 对外 `fpnl` 口径，对齐掘金 Cash.fpnl
         stock_mv = 0.0               # [新增] 2026-09-17 股票持仓现价市值（对外留档；NAV 计算路径不变）
+        liability_total = 0.0        # [新增] 2026-09-18 两融负债（融券现价市值；融资台账在循环后加入）
 
         # [重构] 2026-08-04 深度B：统一遍历 (symbol, side) → Position
         for (symbol, side), pos in self.positions.items():
@@ -1149,10 +1909,15 @@ class AccountManager(_OrderMixin):
                 pos_snapshots[(symbol, side)] = pos_snap
                 continue
 
-            # 股票：市值计入 NAV
-            total_assets += pos.volume * price
-            stock_mv += pos.volume * price          # [新增] 2026-09-17 同一份市值单独留档
-            # [新增] 2026-09-17 股票浮盈也进对外 fpnl（对齐掘金 Cash.fpnl = sum(each position fpnl)）
+            # [重构] 2026-09-18 股票/融券统一走账务内核 _position_nav_parts：
+            #   股票 Long（含融资买入）: nav_add=+现价市值, liability=0
+            #   融券 Short:             nav_add=0, liability=+现价市值（balance 已含冻结卖出所得）
+            nav_add, pos_liability, _occ = self._position_nav_parts(symbol, pos, price)
+            total_assets += nav_add            # 股票加市值；融券 +0.0（float 上无变化，逐位一致）
+            liability_total += pos_liability
+            if side == PositionSide.Long:
+                stock_mv += nav_add            # [新增] 2026-09-17 市值留档（含融资买入的持仓）
+            # [新增] 2026-09-17 对外 fpnl = Σ 每持仓 fpnl（对齐掘金 Cash.fpnl；融券空头 fpnl=(vwap−price)×vol）
             #   ⚠ 但**不进 NAV** —— 股票浮盈已含在现价市值里，再进 NAV 会双算
             fpnl_all += pos.fpnl(price)
             pos_snap = PositionSnapshot(
@@ -1162,7 +1927,13 @@ class AccountManager(_OrderMixin):
             )
             pos_snapshots[(symbol, side)] = pos_snap
 
-        total_assets = round(total_assets + future_fpnl, 2)
+        # [新增] 2026-09-18 两融负债：融资台账（本金+懒计提利息）+ 融券利息
+        #   （融券证券负债 = 现价市值，已在持仓分支计入 liability_total）
+        created_date = created_at.date() if created_at else None
+        fin_debt, sec_interest = self._credit_debt(created_date)
+        liability_total = round(liability_total + fin_debt + sec_interest, 2)
+
+        total_assets = round(total_assets + future_fpnl - liability_total, 2)
         snapshot = AccountSnapshot(
             balance=self.balance,
             nav=total_assets,
@@ -1173,6 +1944,11 @@ class AccountManager(_OrderMixin):
             #   ⚠ NAV 仍用 future_fpnl（仅期货）计算 ⇒ NAV 值逐位不变
             fpnl=round(fpnl_all, 2),
             market_value=round(stock_mv, 2),      # [新增] 2026-09-17
+            # [新增] 2026-09-18 两融信用层（未激活时恒 0）
+            liability=liability_total,
+            maintain_ratio=(round((total_assets + liability_total) / liability_total, 4)
+                            if liability_total > 0 else 0.0),
+            interest_accrued=self._credit_interest_total(),
         )
         self.snapshots.append(snapshot)
 
@@ -1329,6 +2105,30 @@ class AccountManager(_OrderMixin):
             note=note,
         ))
 
+    def _record_credit_trade(self, symbol: str, volume: int, side: int, position_side: int,
+                             position_effect: int, order_type: int, price: float,
+                             commission: float, note: str = ''):
+        """[覆写] 信用成交记录 → TradeRecord（FastAccount 走 mixin 默认空实现）。
+
+        融券卖出 side=Sell/Short/Open（对齐期货卖开）；买券还券 side=Buy/Short/Close（对齐买平）。
+        """
+        order_id = f"order_{len(self.trade_records)+1}"
+        self.trade_records.append(TradeRecord(
+            created_at=context.now,
+            symbol=symbol,
+            price=price,
+            volume=volume,
+            side=side,
+            position_effect=position_effect,
+            position_side=position_side,
+            order_type=order_type,
+            filled_commission=commission,
+            order_id=order_id,
+            filled_volume=volume,
+            filled_amount=round(price * volume, 2),
+            note=note,
+        ))
+
     # ------------------------------------------------------------------------
     # 查询操作
     # ------------------------------------------------------------------------
@@ -1361,12 +2161,19 @@ class AccountManager(_OrderMixin):
         used_bail = getattr(snapshot, 'used_bail', 0.0)
         fpnl = getattr(snapshot, 'fpnl', 0.0)
         market_value = getattr(snapshot, 'market_value', 0.0)   # [新增] getattr 兼容旧快照对象
+        # [新增] 2026-09-18 两融信用字段（getattr 兼容旧快照对象）
+        liability = getattr(snapshot, 'liability', 0.0)
+        maintain_ratio = getattr(snapshot, 'maintain_ratio', 0.0)
+        interest_accrued = getattr(snapshot, 'interest_accrued', 0.0)
         return self._account_dict(snapshot.balance, snapshot.nav, snapshot.created_at,
-                                  used_bail=used_bail, fpnl=fpnl, market_value=market_value)
+                                  used_bail=used_bail, fpnl=fpnl, market_value=market_value,
+                                  liability=liability, maintain_ratio=maintain_ratio,
+                                  interest_accrued=interest_accrued)
 
     def _account_dict(self, balance: float, nav: float, created_at: datetime,
                       used_bail: float = 0.0, fpnl: float = 0.0,
-                      market_value: float = 0.0) -> Dict:
+                      market_value: float = 0.0, liability: float = 0.0,
+                      maintain_ratio: float = 0.0, interest_accrued: float = 0.0) -> Dict:
         """构造 get_account 返回字典（三分支共用，消除重复）。
 
         字段对齐掘金 Cash（官网 12 字段中的 6 个）：balance / nav / available / fpnl / market_value / order_frozen
@@ -1391,7 +2198,9 @@ class AccountManager(_OrderMixin):
             'created_at': created_at,
             # [新增] 2026-08-04 期货字段：可用资金/已用保证金/浮动盈亏/风险度
             # [修复] 2026-09-17 股票资金校验改用实时口径 _get_available_cash()（本字段为快照视图）
-            'available': round(balance - used_bail - self.order_frozen, 2),
+            # [修复] 2026-09-18 信用模式扣减融券冻结所得（否则快照 available 虚高——那笔钱只能买券还券）
+            'available': round(balance - used_bail - self.order_frozen
+                               - (self._credit_frozen_proceeds() if self._credit_specs else 0.0), 2),
             'used_bail': used_bail,
             'fpnl': fpnl,
             'risk_ratio': round(used_bail / nav, 4) if nav > 0 else 0.0,
@@ -1402,6 +2211,11 @@ class AccountManager(_OrderMixin):
             #   ⚠ 它**不参与 nav 计算**（nav 用"股票现价市值 + 期货浮盈"，而 fpnl 已含股票 ⇒ 代入会双算）
             #   用途 = 仓位管理（占比 = market_value_i / nav）与"现价口径"查看
             'market_value': market_value,
+            # [新增] 2026-09-18 两融信用层（未激活时恒 0）：负债与维持担保比例
+            #   ⚠ nav 已扣 liability（权益 = 资产 − 负债），勿再手工相减
+            'liability': round(liability, 2),
+            'maintain_ratio': maintain_ratio,
+            'interest_accrued': round(interest_accrued, 2),
         }
 
     def get_position(self, symbol: str = None, side: int = None) -> List[Dict]:
@@ -1551,12 +2365,14 @@ class FastAccount(_OrderMixin):
     """
 
     __slots__ = ('balance', 'positions', 'fee_config', 'future_config', 'daily_assets',
-                 '_latest_prices', '_contracts')
+                 '_latest_prices', '_contracts',
+                 'credit_config', '_credit_specs', '_credit_ledger')  # [新增] 2026-09-18 两融信用层
 
     FREQ_ORDER = ['1m', '60s', '5m', '300s', '15m', '900s',
                   '30m', '1800s', '60m', '3600s', '1d']
 
-    def __init__(self, cash: float = 1e6, fee_config: Dict = None, future_config: Dict = None):
+    def __init__(self, cash: float = 1e6, fee_config: Dict = None, future_config: Dict = None,
+                 credit_config: Dict = None):
         self.balance = float(cash)
         # [重构] 2026-08-04 深度B：统一持仓表 (symbol, side) → Position（与 AccountManager 一致）
         self.positions: Dict[Tuple[str, int], Position] = {}
@@ -1569,6 +2385,12 @@ class FastAccount(_OrderMixin):
         self.daily_assets: Dict = {}  # {datetime.date: nav}
         self._latest_prices: Dict[str, float] = {}  # [优化] 2026-06-21 缓存 bar 价格，避免 _get_price
         self._contracts: Dict[str, ContractSpec] = {}  # [新增] 2026-08-04 合约注册表
+        # [新增] 2026-09-18 两融信用层（⚠ __slots__ 白名单已同步扩展；未 register_credit 时零激活）
+        self.credit_config: Dict = dict(DEFAULT_CREDIT_CONFIG)
+        if credit_config:
+            self.credit_config.update(credit_config)
+        self._credit_specs: Dict[str, CreditSpec] = {}                  # (symbol → CreditSpec)
+        self._credit_ledger: Dict[Tuple[str, int], CreditLedger] = {}   # ((symbol, side) → CreditLedger)
 
     # ── 价格查询 (读 context.data 缓存) ──
 
@@ -1648,6 +2470,7 @@ class FastAccount(_OrderMixin):
             date = context.now.date()
         nav = self.balance
         future_fpnl = 0.0       # 仅期货浮盈（内部 NAV 用）；⚠ 对外 `fpnl` 字段**含股票**，两者**不同义**
+        liability = 0.0         # [新增] 2026-09-18 两融负债（融券现价市值；融资台账在循环后加入）
         # [重构] 2026-08-04 深度B：统一遍历 (symbol, side) → Position
         for (sym, _side), pos in self.positions.items():
             # [优化] 2026-06-21 优先读引擎注入的 bar 价格缓存
@@ -1665,8 +2488,15 @@ class FastAccount(_OrderMixin):
                         continue
                     future_fpnl += pos.fpnl(price, spec.multiplier)
                 else:
-                    nav += pos.volume * price
+                    # [重构] 2026-09-18 股票/融券统一走账务内核：
+                    #   股票 Long → +现价市值；融券 Short → +0（权益变动由负债端承担）
+                    nav_add, pos_liability, _occ = self._position_nav_parts(sym, pos, price)
+                    nav += nav_add
+                    liability += pos_liability
         nav += future_fpnl
+        # [新增] 2026-09-18 两融负债：持仓侧融券现价市值 + 融资台账（本金+懒计提利息）+ 融券利息
+        fin_debt, sec_interest = self._credit_debt(date)
+        nav -= (liability + fin_debt + sec_interest)
         self.daily_assets[date] = round(nav, 2)
 
     # ── 下单 (逻辑由 _OrderMixin 统一提供，此处仅覆写股票执行层 hook) ──
@@ -1751,9 +2581,14 @@ class FastAccount(_OrderMixin):
         return result
 
     def get_account(self, query_time=None):
-        """返回账户概览。nav = balance + 股票市值 + 期货浮盈，优先读 _latest_prices 缓存。"""
+        """返回账户概览。nav = balance + 股票市值 + 期货浮盈 − 两融负债，优先读 _latest_prices 缓存。
+
+        ⚠ 返回字段暂为 {'balance','nav'}（FastAccount 对齐 get_account 9 字段是 §17.7 第 7 步待办）；
+        信用账户的负债/担保比例详情请用 credit_get_cash()。
+        """
         nav = self.balance
         future_fpnl = 0.0       # 仅期货浮盈（内部 NAV 用）；⚠ 对外 `fpnl` 字段**含股票**，两者**不同义**
+        liability = 0.0         # [新增] 2026-09-18 两融负债（融券现价市值；融资台账在循环后加入）
         for (sym, _side), pos in self.positions.items():
             price = self._latest_prices.get(sym)
             if price is None:
@@ -1769,8 +2604,18 @@ class FastAccount(_OrderMixin):
                         continue
                     future_fpnl += pos.fpnl(price, spec.multiplier)
                 else:
-                    nav += pos.volume * price
-        return {'balance': self.balance, 'nav': round(nav + future_fpnl, 2)}
+                    # [重构] 2026-09-18 股票/融券统一走账务内核
+                    nav_add, pos_liability, _occ = self._position_nav_parts(sym, pos, price)
+                    nav += nav_add
+                    liability += pos_liability
+        nav += future_fpnl
+        now_date = None
+        if query_time is not None:
+            now_date = query_time.date() if isinstance(query_time, datetime) else query_time
+        fin_debt, sec_interest = self._credit_debt(now_date)
+        # [新增] 2026-09-18 两融负债 = 持仓侧融券现价市值 + 融资台账（本金+利息）+ 融券利息
+        nav -= (liability + fin_debt + sec_interest)
+        return {'balance': self.balance, 'nav': round(nav, 2)}
 
 
 # ============================================================================

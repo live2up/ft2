@@ -2,9 +2,18 @@
 
 > 回测引擎核心 + HTML 报告（已融合 notebook 模块）
 >
-> **版本：v3.0 | 更新日期：2026-09-17**
+> **版本：v3.1 | 更新日期：2026-09-18**
 
-**本轮变更（2026-09-17）：**
+**本轮变更（2026-09-18）—— 两融信用层一次构建（普通 + 期货 + 两融三账务模型并存）：**
+
+1. **账户架构**：不新增账户类 —— `register_credit()` 注册两融标的（`_credit_specs`），与 `_contracts`（期货）分流三种账务模型（现货扣本金 / 合约保证金式 / 信用负债式）；**同 symbol 双注册显式报错**（`register_shortable` / `register_contract` / `register_credit` 三侧互斥）
+2. **账务内核唯一化**：`_position_nav_parts()` = 全账户权益贡献唯一来源，`nav = balance + Σ nav_add − liability`（融资买入的持仓与普通持仓同分支，杠杆只进负债台账）
+3. **两融 API（函数名对齐 gm credit_*；gm 两融不支持回测 → 无数值对齐对象）**：8 交易（`credit_buying_on_collateral / selling_on_collateral / buying_on_margin / short_selling / repay_cash_directly / repay_share_directly / repay_share_by_buying_share / repay_cash_by_selling_share`）+ 3 查询（`credit_get_cash / credit_get_contracts / credit_get_borrowable_instruments`）
+4. **`get_account()` +3 字段**：`liability`（总负债）· `maintain_ratio`（维持担保比例）· `interest_accrued`（累计利息）—— 未启用信用层时恒 0，**现有路径逐位不变**（smoke + 3 探针验证）
+5. **available 双模式口径**：普通 = `balance − used_bail − order_frozen`（信用模式另扣融券冻结所得）；信用**开仓额度** = `_calc_credit_margin()`（保证金可用余额：担保品×折算率 − 融资/融券占用 − **期货 used_bail** − 利息）；`balance` 含**融券卖出所得（冻结）**
+6. Engine / 信号层零改动；利息懒计提（无逐日钩子）
+
+**上轮变更（2026-09-17）：**
 
 1. **资金校验口径统一**：股票买入校验 / `order_percent` 股票买入截断由 `balance` 改为实时 `_get_available_cash()`（`AccountManager` + `FastAccount` + `order_percent` 共 3 处，**无条件核算**）→ 修掉"混用账户中股票买入吃掉期货保证金 → 合约端穿仓 + NAV 虚高"。纯股票账户 `available == balance` ⇒ 结果逐位不变。详见 §2.1「资金校验口径」
 2. **新增输出字段（纯记录性改动，算法零改动）**：`get_account()` 新增 `market_value`（股票持仓现价市值，对齐 gm `Cash.market_value`）· `frozen` 改名 `order_frozen`（对齐 gm `Cash.order_frozen`）。`market_value` 是**仓位管理的基座**（占比 = `market_value_i / nav`）
@@ -302,6 +311,31 @@ account.order_volume('000300.SH', 100, OrderSide.Buy,  position_effect=PositionE
 - ⚠ **同账户混用"股票多头 + 合约空头"**（如个股多头 + 指数空头对冲）：两侧共用同一实时可用资金 —— 合约空头占用的保证金会**真实约束**股票买入（2026-09-17 修复；此前股票买入只看 `balance`，会把已冻结的保证金花掉 → 合约端穿仓 + NAV 虚高）。若策略期望"两笔钱互不干扰"，请拆成两个 Engine / 两个账户
 - ⚠ **`position_effect` 一律用关键字**：签名第 4 位是 `order_type`，位置传 `PositionEffect.Close` 会落到 `order_type` 位（`Close`=2 恰好 = `OrderType.Market`）→ **静默开多**而非平空
 - `price_tick` / `exchange` / `margin_ratio_near` 未暴露：前两者是纯交易规则元数据（回测按市价成交、时段由数据 `eob` 驱动），后者只对**有交割日**的期货合约生效（指数无交割日 → 恒用基准费率）；真做期货合约请用 `register_contract()`
+
+### 2.3 两融信用层 — `register_credit` / `credit_*`（2026-09-18 新增）
+
+```python
+account.register_credit('600000.SH', marginable=True, shortable=True)   # 费率缺省回落 credit_config
+account.credit_buying_on_collateral('600000.SH', 10_000, price=10.0)    # 担保品买入（自有资金）
+account.credit_buying_on_margin('600000.SH', 10_000, price=10.0)        # 融资买入（杠杆，balance 不动）
+account.credit_short_selling('600000.SH', 10_000, price=10.0)           # 融券卖出（做空，卖出所得冻结）
+account.credit_repay_share_by_buying_share('600000.SH', 10_000, price=9.5)  # 买券还券
+account.credit_get_cash()   # asset/liability/marginavl/ftotaldebts/dtotaldebts/maintain_ratio/...
+```
+
+- **三种账务模型一个恒等式**：`nav = balance + Σ nav_add − liability`；
+  `liability = Σ融资本金(含利息) + Σ融券现价市值 + Σ融券利息`。
+  融资买入的持仓与普通持仓**同分支**（杠杆只在负债台账）；融券空头的权益变动由负债端承担（balance 已含冻结卖出所得）
+- **利息懒计提**：`principal × rate × 自然日 / 360`，在开仓/还款/还券/快照/查询时机断点计提
+  （principal 变更点即断点，数值精确）；无引擎日期（`context.now` 缺失）时恒 0
+- **风控**：`maintain_ratio = (nav + liability) / liability`；低于 `warn_line`(1.5) 打印警告、
+  低于 `close_line`(1.3) **拒绝新开信用仓**（不模拟强平）
+- **available 双模式口径**（⚠ 同名不同义）：担保品买入走 `_get_available_cash()`（信用模式下扣融券冻结所得）；
+  融资/融券**开仓**额度走 `_calc_credit_margin()`（必扣期货 `used_bail` —— 单账户资金池只有一笔）
+- **普通 `order_*` 在信用标的上 = 担保品买卖**（Long 侧）；融券开平必须走 `credit_*`
+  （对齐 gm"两融是独立函数集"的设计；融券持仓不接受普通 Sell）
+- **双注册互斥**：同一 symbol 禁止 `_contracts` + `_credit_specs` 并存（三侧 register 显式报错）
+- 未启用（不调 `register_credit`）时信用层完全不激活 ⇒ 现有股票/期货路径**逐位不变**（已回归验证）
 
 ---
 

@@ -220,6 +220,14 @@ NAV = balance + Σ nav_add_i − Σ liability_i
 
 ## 五、目标架构
 
+> ✅ **已实施（2026-09-18 一次构建，用户拍板「一次构建完善的 account」+ 3 项新拍板按倾向 A）**。
+> 与本节设计的差异：融券卖出所得**进 balance 并冻结**（拍板 6A，§17.10·六 balance 口径）·
+> 买券还券自有不足**自动融资垫付**（拍板 7A）· 新增辅助 `_credit_trade_fee` / `_settle_credit_interest` / `_credit_receipt` ·
+> 快照 +3 字段（liability / maintain_ratio / interest_accrued）· `get_account()` 同步输出。
+> 实现位置：`_OrderMixin` 两融信用层（注册/内核 `_position_nav_parts`/校验/8 交易/3 查询）+ 双注册互斥三侧。
+> 验证：`tmp/_credit_probe.py` 32 项（A 全生命周期权益守恒 · B 风控闸 · C 直接还券，full+fast 双模式）
+> + 现有 4 条回归逐位不变。设计细则见 §17.10（口径证据）与下方各节。
+
 ### 5.1 四路径下单分叉
 
 ```
@@ -600,12 +608,27 @@ class _OrderMixin:
 
 ## 十一、待拍板选项
 
+> ✅ **2026-09-18 全部拍板并实施**：1 = 代码一次构建、验证分层（五道闸）· 2 = 全做 · 3 = 懒计息 ·
+> 4 = 只记录不强平（< close_line 拒新开仓）· 5 = B（信用 available 必扣期货 used_bail）。
+> 新增拍板 6/7/8 均按 A：⑥ 融券卖出所得进 balance（冻结）· ⑦ 还券不足自动融资垫付 · ⑧ 暂不拆文件。
+
 | # | 选项 | 选项 A | 选项 B | 倾向 |
 |---|------|--------|--------|------|
 | 1 | 交付节奏 | 两步：先口径收敛，再加两融 | 一步到位 | **两步**（先收敛能让两融接入点从 3 处变 1 处） |
 | 2 | 范围 | 只做融券做空 | 融资 + 融券全做 | **全做**（对称，多做融资只 +30 行） |
 | 3 | 利息 | 懒计算（零 Engine 改动） | 逐日计提 | **懒计算** |
 | 4 | 强平 | 只记录不触发 | 模拟强平 | **只记录**（探索阶段不引入新变量） |
+| 5 | 混用资金池 [2026-09-18 新增] | 信用模式 available 只算信用占用 | `_calc_credit_margin` **必须扣减期货 `used_bail`** | **B（必选非可选）**——单账户资金池只有一笔，否则重蹈"股票吃保证金"bug（见 §17.10·六/七） |
+
+> **2026-09-18 复核（结合 §17.10·七 多账户发现）**：本方案"单账户 + credit 层"**维持不变，且获关键新论据**——
+> ① 真实**信用账户本身就是"单账户混合账本"**（担保品股票 + 融资持仓 + 融券空头 + 负债同账本，维持担保比例统一风控）
+> ⇒ ft2 的单账户混合架构与信用账户**天然同构**；改成 gm 式多账户反而是把信用账户拆开，违背业务本质；
+> ② gm 两融不支持回测（§8.4）⇒ 多账户架构的"对齐收益"= 0，对齐对象只有 `credit_*` 的函数名/参数面（§七 已对齐）；
+> ③ **新增硬约束：同一 symbol 禁止 `_contracts` 与 `_credit_specs` 双注册**（register 时显式报错）——融券（负债式：卖出所得冻结 +
+> 利息 + 维持担保比例）与 register_shortable（保证金式：不进 balance、无利息）是两套做空账务，同一 symbol 双注册 = available 公式分裂；
+> ④ **available 信用分支口径须提前定死**：信用模式下 `available` = 保证金可用余额（`_calc_credit_margin`），与普通模式
+> `balance − used_bail − order_frozen` **不同式** —— 必须在类头 docstring + `core/AI.md` 写死"available 双模式口径"
+> （教训同 `fpnl`：同名不同义必须显式声明，不能靠猜）。
 
 ---
 
@@ -1212,6 +1235,151 @@ ft2:      available = balance(50万) - used_bail(35万) = 15 万
 #### 建议的分步
 - **第一步（可独立做）**：`get_position()` 只加 `price`（无口径歧义）
 - **第二步（本课题）**：`fpnl` 在账户层与持仓层**同时定义**，一次到位 —— 不留过渡期的同名歧义
+
+### 17.10 官网 doc 原文锚点表（2026-09-17 定稿 —— 口径争议的唯一证据源）
+
+**背景**：用户确认**无法用掘金仿真对照**（「目前是没法和仿真对照的。只能通过推断。从官网的 doc 手册，理解变量的关系」）
+⇒ 本节所录官网**逐字原文**（myquant.cn 帮助中心 · Python SDK 数据结构页，页面标注 2026-04-24 更新）是口径推断的**唯一依据**。
+此后凡涉字段口径争议：**先查本节原文，不重开讨论**；原文不覆盖的按「留白清单」维持现行裁定。
+
+#### 一、官网原文（逐字）
+
+**Cash（资金）** —— 12 字段中的 7 个口径字段：
+
+| 字段 | 官网释义原文 |
+|------|------|
+| `nav` | **总资产** |
+| `balance` | **资金余额** |
+| `available` | **可用资金** |
+| `fpnl` | **浮动盈亏** |
+| `frozen` | **持仓占用资金（仅期货实盘支持，股票实盘不支持）** |
+| `order_frozen` | **冻结资金** |
+| `market_value` | **市值** |
+
+**Position（持仓）** —— 带公式或限定语的关键字段：
+
+| 字段 | 官网释义原文（含公式） |
+|------|------|
+| `fpnl` | **持仓浮动盈亏 ((price - vwap) * volume * multiplier)（根据持仓均价计算）** |
+| `fpnl_open` | 浮动盈亏（**期货适用**，根据开仓均价计算） |
+| `fpnl_diluted` | 摊薄浮动盈亏（**股票适用**，实盘适用） |
+| `amount` | **持仓额 (volume*vwap*multiplier)** |
+| `cost` | **持仓成本 (vwap * volume * multiplier * margin_ratio)** |
+| `market_value` | **持仓市值** |
+| `price` | 当前行情价格（**回测时值为 0**；回测 fpnl 仅换仓或每日更新，回测 price 为当天收盘价） |
+| `available` | 非挂单冻结仓位（**仅适用于期货**） |
+| `vwap` | 持仓均价（…实盘时期货跨天持仓自动变昨结价，**仿真是开仓均价**） |
+
+#### 二、推断链（原文 → ft2 口径，标注强度）
+
+| # | 推断 | 原文锚点 | 强度 |
+|---|------|------|------|
+| 1 | **gm `frozen` ≈ ft2 `used_bail`**（§17.5 改名 `order_frozen` 正确） | `frozen`="持仓占用资金（仅期货实盘）" + `cost` 公式含 **margin_ratio** ⇒ "持仓占用资金"即保证金口径；`cost`（单持仓）/`frozen`（账户合计）是同一概念的两级表达 | 🟢 原文+公式互证 |
+| 2 | **gm `order_frozen` = 挂单冻结资金**（与 ft2 同义） | 原文"冻结资金"；Position 侧 `order_frozen`="挂单冻结**仓位**"（资金↔仓位对应） | 🟢 |
+| 3 | **Cash.`fpnl` = Σ全部持仓 fpnl（含股票）** | **官方 SDK stub 明文：`fpnl`="浮动盈亏(sum(each position fpnl))"**（见下·五）；网页佐证：同表 `frozen` 标"仅期货实盘" ⇒ 限定语逐字段标注，`fpnl` 无限定即不限 | 🟢 **stub 明文** |
+| 4 | **Cash.`market_value` ≈ Σ持仓 market_value** | Position.`market_value`="持仓市值"（股票/期货同字段） | 🟡 **是否含期货名义未定**（留白③） |
+| 5 | **`nav` = 权益口径（含浮盈）** | 原文"总资产"；`frozen`/`order_frozen` 是"占用/冻结"语义，占用不减"总资产" | 🟡 **公式未给**（留白①） |
+| 6 | **`available` = balance − frozen − order_frozen** | 三字段同表语义互补；`cost` 公式确认"占用"=保证金口径 | 🟡 **公式未给**（留白②） |
+| 7 | ft2 不输出 `frozen`、以 `used_bail` 承担其角色 | 推断 1 + "仅期货实盘支持" ⇒ 回测/股票场景该字段官网即声明不适用 | 🟢 |
+
+#### 三、⭐ 官网原文修正/强化的既有认知
+
+1. **`cost`/`amount` 语义确认（D4 悬案解决）**：公式官方给定（见上表）——`amount`=**成本口径**持仓额、`cost`=**保证金口径**持仓成本。§17.4"可自算"的裁剪理由不变，语义猜测转正。
+   ⭐⭐ **连带发现：§17.9 路线 B（nav 自证）有官网字段背书的可行版** —— 恒等式 `nav = balance + Σ股票成本 + fpnl` 中的
+   "Σ股票成本"，官方字段名就是 **`amount`**（成本口径、公式给定；股票 multiplier=1 ⇒ amount = vwap×volume）。
+   若 `get_position()` 输出 `amount`，恒等式可写成 `nav = balance + Σ股票 amount + fpnl` —— **每个量都有官方字段名与公式**，
+   B 路线从"违背名实相符"变为"完全合规"。（是否实施另议：需裁定账户级是否同时输出合计、期货 amount（名义额）如何隔离）
+2. **`price` 回测=0 + `fpnl` 回测低频更新**（§17.6 D5 已录"给真值"，此处补原文强度）：官网明示回测模式价格派生字段**不可用/每日更新**
+   ⇒ ft2 `get_position()` 注入当 bar 价格是**有意超越**，且正是"gm 回测下策略本要自己做的事"（取价算浮盈）——超集方向正确，
+   但字段**更新时机**与 gm 不同，策略迁移须知。
+3. **Position.`available`**：网页标"仅适用于期货"，但官方 stub 给出通用公式 **available = volume − order_frozen**（见下·五）
+   ⇒ ft2 股票输出 `available`（恒=volume）恰是**官方公式的零冻结特例**（ft2 无挂单冻结 ⇒ order_frozen=0），
+   **非自造扩展**（"仅适用于期货"理解为：实盘数据源只对期货填充该字段）。
+4. **`vwap` 跨天口径**：gm 实盘期货跨天变昨结价，仿真/回测为开仓均价 ⇒ ft2（恒开仓均价）与 gm **仿真/回测一致**、与 gm **实盘**不一致（回测无影响）。
+
+#### 四、留白清单（官网推不出 ⇒ 维持 ft2 现行裁定）
+
+| # | 未知项 | 官网状态 | ft2 现行裁定（维持） |
+|---|------|------|------|
+| ① | ~~`nav` 公式~~ → **官方公式已获得（stub，见下·五）**：`cum_inout + cum_pnl + fpnl − cum_commission`（损益法）= balance + fpnl | stub 明文 | ft2 维持余额法 `balance + 股票现价市值 + 期货浮盈`（与官方式**数值恒等**，见下·六），不引入 `cum_*` |
+| ② | `available` 是否含浮盈（杠杆分支） | 无公式 | CTP 保守口径（不含浮盈，禁止浮盈加仓）—— §17.9 已裁定"核清前不动" |
+| ③ | Cash.`market_value` 是否含期货名义市值 | stub 公式未给；⭐ `market_value_long/short` 官方注释是**期权字段**（权利仓/义务仓市值）——"暗示含期货名义"的旧猜测**解除** | **仅股票现价市值**（唯一计入 nav 的市值项；`market_value` 本就不参与官方 nav/available 公式） |
+| ④ | ~~Cash.`fpnl` 含股票~~ → **已解**：stub 明文 `sum(each position fpnl)` | 官方明文 | Σ全部持仓（含股票）—— 甲式 = 官方口径；内部以 `future_fpnl` 区分 NAV 专用口径 |
+
+#### 五、⭐ 证据升级：官方 SDK `.pyi` 存根自带公式（2026-09-18 发现）
+
+网页 doc 只有字段名+四字释义；**随 gm 包分发的 `gm/pb/account_pb2.pyi`（官方类型存根，注释源自 proto 源）给出了完整公式**
+—— 口径证据从"推断"整体升级为"官方明文"：
+
+| 字段 | 官方 stub 注释原文 |
+|------|------|
+| `Cash.fpnl` | **浮动盈亏(sum(each position fpnl))** |
+| `Cash.nav` | **净值(cum_inout + cum_pnl + fpnl - cum_commission)** |
+| `Cash.balance` | no leverage: `available=(cum_inout + cum_pnl - cum_commission - frozen - order_frozen)`<br>has leverage: `fpnl=(fpnl>0 ? fpnl : (frozen < \|fpnl\|) ? (frozen-\|fpnl\|) : 0)`、`available=(cum_inout + cum_pnl - cum_commission - frozen - order_frozen + fpnl)`<br>资金余额 |
+| `Cash.cum_pnl` | 累计平仓收益(没扣除手续费) |
+| `Cash.used_bail` / `enable_bail` | 已用保证金 / 可用保证金（ft2 的 `used_bail` 命名有官方出处；网页未列此二字段） |
+| `Cash.market_value_long/short` | **期权字段**：权利仓市值 / 义务仓市值 |
+| `Position.available` | **可平总仓位(volume-order_frozen)** |
+| `Position.vwap` | 持仓均价(**股票为基于开仓价的持仓均价，期货为基于结算价的持仓均价**) |
+
+**由官方公式系唯一自洽推出的 gm 账务模型**（`nav` 式 + `balance` 隐含式 + `cum_pnl`="累计平仓收益"三式联立）：
+
+```
+balance = cum_inout + cum_pnl − cum_commission   ← 无浮盈权益（股票买入不动 balance）
+frozen  = 全部持仓占用资金                        ← 股票=成本额、期货=保证金
+nav     = balance + fpnl
+available = balance − frozen − order_frozen      （无杠杆分支）
+```
+
+> 网页"frozen 仅期货实盘支持"只描述**实盘数据源**（券商不回传）——回测引擎里 nav/available 公式要求股票持仓也必须被
+> frozen 吸收占用，否则全仓买入后 available 仍为初始资金（可无限买入），公式系自相矛盾。
+
+#### 六、⚠ 对照结论：一个此前未识别的真实偏差（`balance` 字段值）
+
+ft2 与 gm 是**同构模型**（偏移量成对出现）⇒ `nav` / `available` / `fpnl` **数值恒等**，但 `balance` 与"占用"字段
+在**持仓期间不等**：
+
+| 量 | gm（官方模型） | ft2（现行） | 数值 |
+|---|---|---|---|
+| `nav` | balance_gm + fpnl | balance_ft2 + 股票市值 + 期货浮盈 | **恒等** ✓ |
+| `available` | balance_gm − frozen | balance_ft2 − used_bail − order_frozen | **恒等** ✓ |
+| `fpnl` | sum(each position fpnl) | 甲式同 | **恒等** ✓ |
+| **`balance`** | **无浮盈权益**（股票买入不动） | **现金**（买入扣成本） | **差 = 股票持仓 amount** ✗ |
+| 占用字段 | `frozen`（含股票成本） | `used_bail`（仅期货） | 差 = 股票持仓 amount ✗（与 balance 成对，相减后消掉） |
+
+- **含义**：依赖 `balance` **绝对值**的策略（如按 balance 比例算仓位）在两平台行为不同；依赖 `nav`/`available`/`fpnl`
+  或组合 `balance − used_bail` 的策略**不受影响**。ft2 内部校验与下单全部走 `available`/`nav` ⇒ **回测数字不受影响**（已回归验证）
+- **处置**：ft2 维持现金模型不动（改成 gm 模型 = 改所有策略手数，违背兼容性闸门②），仅文档化此差异；
+  策略迁移指南应提示"balance 两平台口径不同"
+
+#### 七、⭐ 根因：gm 是**多账户架构**，股票 / 期货 / 期权天然分账（2026-09-18 SDK 证实）
+
+SDK 源码证据（`gm/model/account.py` · `gm/model/storage.py`）：
+
+```python
+class Account(object):
+    """账户"""
+    def __init__(self, id, name, cash, positions, conn_status):
+        self.cash = cash          # 每个账户**自己的** Cash
+        # inside_positions: (symbol.side) → Position，也是账户私有
+
+# context.accounts → Dict[account_id, Account]（多账户）；注释原文：
+# "只有一个账户 且未有account_id 的情况下返回唯一用户"
+```
+
+⇒ **gm 的公式（nav/available/frozen）都是"单账户内"的公式**，且每个账户只服务**一个市场类型**：
+
+| 账户类型 | frozen 的内容 | 网页"frozen 仅期货实盘支持"的真实含义 |
+|---|---|---|
+| 期货账户 | 保证金（= `cost`） | 有值 ✅ |
+| 股票账户（回测/仿真） | 股票持仓成本 | 有值（否则全仓买入后 available 不减，公式自相矛盾） |
+| 股票账户（**实盘**） | 不回传（券商接口无此字段） | "不支持"只描述**实盘数据源**；股票实盘的 balance/available 由券商直接给 |
+| 期权账户 | — | `market_value_long/short`（权利仓/义务仓）是期权账户的字段 |
+
+**⇒ 三个连锁结论**：
+1. **gm 世界里不存在 ft2 的"混用账户"** —— 股票与期货分属两个账户、**两笔独立资金**，期货占用保证金不影响股票账户的 available。ft2 单账户里"股票买入吃掉期货保证金"的 bug（§17.9 修复），在 gm 架构下**结构上不可能发生**
+2. ft2 的单账户混合账务（用户 2026-09-17 拍板"我们的账户是单账户"）= 把 gm 的两个账户合成一笔钱 ⇒ **混用策略的资金数字与 gm 天然不可比**（不是口径没对齐，是账户架构不同）：gm 跑对冲 = 两个账户各配资；ft2 = 一个账户、股票与保证金互相约束
+3. **对齐边界就此清晰**：纯股票策略 / 纯期货策略（单一市场账户）⇒ ft2 与 gm 逐字段可比（nav/available/fpnl 恒等已证）✅；**混用对冲策略** ⇒ 资金约束天然不同，**不应以 gm 数字为基准校验 ft2**
 
 ---
 
