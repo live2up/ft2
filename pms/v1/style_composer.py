@@ -30,7 +30,7 @@ from typing import Dict, List, Optional, Set, Tuple
 from dataclasses import dataclass, field
 
 from core.engine import Engine
-from core.account import OrderSide
+from core.account import OrderSide, PositionEffect
 from core.storage import context
 from core.analyzer import AccountAnalyzer
 
@@ -315,19 +315,23 @@ class StyleBacktest:
                 self._targets = pos
                 
                 # 平仓不在目标内的
+                # [调整] 2026-09-17 显式传 position_effect：默认 Open 在"已注册可做空品种"
+                #   上会把"卖出"变成"开空"；组合合成只做多，卖出恒为平多（Close）
                 for hold in ctx.account.get_position():  # [重构] 2026-08-04 深度B: List[Dict]
                     if hold.get('volume', 0) <= 0:
                         continue
                     if hold['symbol'] not in pos:
                         try:
-                            ctx.account.order_percent(hold['symbol'], 1.0, OrderSide.Sell)
+                            ctx.account.order_percent(hold['symbol'], 1.0, OrderSide.Sell,
+                                                      position_effect=PositionEffect.Close)
                         except (ValueError, RuntimeError):
                             pass
                 
                 # 开仓/调整
                 for code, (weight, _sources) in pos.items():
                     try:
-                        ctx.account.order_percent(code, weight, OrderSide.Buy)
+                        ctx.account.order_percent(code, weight, OrderSide.Buy,
+                                                  position_effect=PositionEffect.Open)
                     except (ValueError, RuntimeError):
                         pass
         

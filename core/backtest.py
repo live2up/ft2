@@ -43,8 +43,10 @@ import numpy as np
 import pandas as pd
 from typing import Dict, Optional, Any
 
+from dataclasses import asdict
+
 from .engine import Engine
-from .account import BenchHolder
+from .account import BenchHolder, shortable_spec
 from .storage import context
 from .analyzer import AccountAnalyzer
 
@@ -58,32 +60,51 @@ from .analyzer import AccountAnalyzer
 class Backtester:
     """简化回测入口 — 封装 Engine 使用模板, 不封装 Strategy 决策
 
+    [重构] 2026-09-16 方案A「配置即真相，执行即派生」：
+      - add_data 不再创建 Engine（纯数据注入，无副作用）
+      - 配置层任意时刻可改（消除"配置必须早于 add_data"的隐性契约）
+      - run 每次从配置重建 Engine → 幂等（同一实例可反复 run / 参数扫描）
+      - 新增 register_contract / register_shortable 透传（写入 _contracts 缓存，
+        _build_engine 合并进 future_config['contracts']；因 _get_contract 二级
+        解析不检查 _is_future，指数亦可命中 → full/fast 双模式均生效）
+      - fast 模式支持基准对比（此前直接 return，跳过基准注入）
+
+    三层结构:
+      配置层（缓存，任意时刻可改）: init_cash / fee_config / future_config /
+                                   contracts / benchmark / freq
+      数据层（缓存，标准化一次）  : assets（策略品种 + 基准）
+      执行层（每次重建 Engine）  : run(strategy, start, end, mode)
+
     封装:
-      - Engine 创建 (init_cash / fee_config)
+      - Engine 创建 (init_cash / fee_config / future_config / contracts)
       - context.mode = 'backtest'
       - 数据注入 (add_data 逐个传入 + eob 列 + DatetimeIndex + subscribe)
-      - 基准注入 (BenchHolder + set_benchmark, full 模式自动)
+      - 基准注入 (BenchHolder + set_benchmark, full/fast 均支持)
 
     不封装:
       - Strategy 的 on_bar (用户自定义, 保留完整事件驱动能力)
       - start_time/end_time (用户传入, 因场景而异)
 
     Attributes:
-        engine: 原始 Engine 实例 (add_data 后可用, run 前可配置, run 后可查询)
+        engine: 最近一次 run() 创建的 Engine 实例（逃生舱）。
+                run 之前访问抛 RuntimeError；需注册合约请用 bt.register_contract()。
     """
 
     def __init__(self):
         """构造空 Backtester, 数据在 add_data() 时传入"""
-        self._symbol_data: Dict[str, pd.DataFrame] = {}
-        self._symbol_names: Dict[str, str] = {}  # 品种名称（可选，仅用于显示）
+        # ── 配置层（缓存，任意时刻可改；run() 时消费）──
         self._init_cash: float = 1e6
         self._fee_config: Optional[dict] = None
-        self._future_config: Optional[dict] = None  # [新增] 2026-08-04 期货统一默认规格（方案A）
+        self._future_config: Optional[dict] = None  # 2026-08-04 期货统一默认规格（方案A）
+        self._contracts: Dict[str, dict] = {}       # [新增] 2026-09-16 合约/可做空品种登记
         self._bench_label: Optional[str] = None
         self._freq: str = '1d'
-
-        # engine 在 add_data 时创建
-        self.engine: Optional[Engine] = None
+        # ── 数据层（缓存，add_data / set_benchmark 写入）──
+        self._symbol_data: Dict[str, pd.DataFrame] = {}
+        self._symbol_names: Dict[str, str] = {}      # 品种名称（可选，仅用于显示）
+        self._strategy_symbols: list = []            # [新增] 策略品种（区别于基准）
+        # ── 执行层（run() 后指向活跃实例）──
+        self._engine: Optional[Engine] = None
 
     # ── 配置 (链式) ──
 
@@ -108,6 +129,75 @@ class Backtester:
         """
         self._future_config = future_config
         return self
+
+    # ── 合约 / 可做空品种注册（[新增] 2026-09-16 透传，替代 bt.engine 逃生舱）──
+    #   写入 _contracts 缓存 → _build_engine() 合并进 future_config['contracts']
+    #   → full 走一级解析（Engine 自建规格），fast 走二级解析（FastAccount 重建后仍命中）
+
+    def register_contract(self, symbol: str, multiplier: int, margin_ratio: float,
+                          price_tick: float = 1.0, exchange: str = '',
+                          delisted_date: str = '') -> 'Backtester':
+        """注册期货合约规格（对齐 Engine.account.register_contract）。
+
+        必须在 run() 之前调用；注册对 full / fast 双模式均生效。
+
+        Example:
+            >>> bt.register_contract('RB2510.SHF', multiplier=10, margin_ratio=0.08)
+        """
+        self._contracts[symbol] = {
+            'multiplier': multiplier,
+            'margin_ratio': margin_ratio,
+            'price_tick': price_tick,
+            'exchange': exchange,
+            'delisted_date': delisted_date,
+        }
+        return self
+
+    # [重命名] 2026-09-17 register_index → register_shortable（同 account 侧，旧名已删除）
+    def register_shortable(self, symbol: str, multiplier: int = 1,
+                           margin_ratio: float = 1.0) -> 'Backtester':
+        """为任意品种开通合约账务（= 可用 Sell+Open 开空）。
+        对齐 Engine.account.register_shortable。
+
+        必须由 Backtester 注册（而非 engine.account）才能保证 fast 模式生效：
+        写入 _contracts 缓存 → _build_engine() 合并进 future_config['contracts']
+        → full 走一级解析（Engine 自建规格），fast 走二级解析（FastAccount 重建后仍命中）。
+
+        [调整] 2026-09-17 与 account 侧同步收窄为 3 参（只暴露影响回测结果的字段），
+        规格由 shortable_spec() 单一来源产出，杜绝两处默认值再次漂移。
+
+        Args:
+            symbol: 品种代码，如 '000300.SH', '399317.SZ'
+            multiplier: 合约乘数（每点对应金额；1 = 1 点 1 元）
+            margin_ratio: 开仓保证金比例（1.0 = 1:1 全额无杠杆）
+
+        Example:
+            >>> bt.register_shortable('399317.SZ', multiplier=1, margin_ratio=1.0)
+        """
+        cfg = asdict(shortable_spec(symbol, multiplier, margin_ratio))
+        # symbol 由 _get_contract 二级解析显式传入（ContractSpec(symbol=symbol, **cfg)），
+        # cfg 里若再带 symbol 会重复传参 → TypeError，故剔除
+        cfg.pop('symbol')
+        self._contracts[symbol] = cfg
+        return self
+
+    # ── 逃生舱：Engine 实例 ──
+
+    @property
+    def engine(self) -> Engine:
+        """最近一次 run() 创建的 Engine 实例（逃生舱）。
+
+        [重构] 2026-09-16 由"add_data 时创建"改为"每次 run 重建"，以换取幂等性。
+        run 之前访问抛 RuntimeError（而非 NoneType 隐晦报错）；
+        需注册合约/可做空品种请用 bt.register_contract() / bt.register_shortable()。
+        """
+        if self._engine is None:
+            raise RuntimeError(
+                "engine 尚未创建（run() 之后才可用）。"
+                "若需注册合约/可做空品种，请用 bt.register_contract() / "
+                "bt.register_shortable()（配置在 run() 时消费）。"
+            )
+        return self._engine
 
     def set_benchmark(self, bench_label: str, bench_data: pd.DataFrame,
                       symbol_name: str = None) -> 'Backtester':
@@ -146,15 +236,17 @@ class Backtester:
     # ── 数据注入 ──
 
     def add_data(self, symbol: str, data: pd.DataFrame, symbol_name: str = None) -> 'Backtester':
-        """添加策略品种数据，对齐 Engine.add_data 风格
+        """添加策略品种数据（纯数据注入，无副作用）
 
         注意: 基准数据请通过 set_benchmark(label, data) 传入，不走 add_data。
 
+        [重构] 2026-09-16 方案A：不再创建 Engine（Engine 在 run() 时统一重建），
+        因此配置层（set_init_cash / set_fee_config / set_future_config /
+        register_contract / register_shortable / set_freq）**可在 run() 之前任意时刻修改**。
+
         封装:
-          - Engine 创建 (首次 add_data 时)
-          - context.mode = 'backtest'
-          - DatetimeIndex + eob 列 + subscribe + add_data
-          - symbol_name 透传给 Engine (Engine 自动提取 df 列作为后备)
+          - DatetimeIndex + eob 列标准化（Engine 注入推迟到 run()）
+          - symbol_name 记录（run() 时透传给 Engine，Engine 亦可从 df 列自动提取）
 
         Args:
             symbol: 品种代码（如 '600000.SH', '399317.SZ'）
@@ -174,12 +266,6 @@ class Backtester:
             >>> bt.add_data('600000.SH', df_600000, symbol_name='浦发银行')
             >>> analyzer = bt.run(MyStrategy(), start, end)
         """
-        # 首次 add_data 时创建 Engine
-        if self.engine is None:
-            self.engine = Engine(init_cash=self._init_cash, fee_config=self._fee_config,
-                                 future_config=self._future_config)
-            context.mode = 'backtest'
-
         # 标准化数据
         df = data.copy()
         if not isinstance(df.index, pd.DatetimeIndex):
@@ -187,12 +273,31 @@ class Backtester:
         if 'eob' not in df.columns:
             df['eob'] = df.index
 
-        # subscribe + add_data
-        context.unsubscribe(symbol, self._freq)
-        context.subscribe(symbol, self._freq, count=300)
-        self.engine.add_data(symbol, self._freq, df, symbol_name=symbol_name)
+        # 只存不注入（Engine 在 run() 时重建并消费）
+        self._symbol_data[symbol] = df
+        if symbol not in self._strategy_symbols:
+            self._strategy_symbols.append(symbol)
+        if symbol_name:
+            self._symbol_names[symbol] = symbol_name
 
         return self
+
+    # ── 构建 Engine（配置层 → Engine，含 contracts 合并）──
+
+    def _build_engine(self) -> Engine:
+        """从配置层构造 Engine。
+
+        [新增] 2026-09-16 方案A：contracts 缓存合并进 future_config['contracts']，
+        使 full（一级解析：Engine 自建规格）与 fast（二级解析：FastAccount 重建后
+        从 future_config 读）双模式都能命中同一份规格。
+        """
+        fc = dict(self._future_config or {})
+        if self._contracts:
+            merged = dict(fc.get('contracts', {}))
+            merged.update(self._contracts)      # register_* 优先于 set_future_config
+            fc['contracts'] = merged
+        return Engine(init_cash=self._init_cash, fee_config=self._fee_config,
+                      future_config=fc)
 
     # ── 执行 (接受任意 Strategy) ──
 
@@ -213,28 +318,53 @@ class Backtester:
             >>> bt = Backtester().set_init_cash(1e6).set_benchmark('399317.SZ', df_399317)
             >>> bt.add_data('600000.SH', df_600000)
             >>> analyzer = bt.run(MyStrategy(), start, end, mode='full')
+
+        [重构] 2026-09-16 方案A：每次 run() 从配置层重建 Engine，
+        因此同一实例可反复 run（参数扫描 / WF 分段）而不会累积账户状态。
         """
-        if self.engine is None:
+        if not self._strategy_symbols:
             raise RuntimeError("未注入数据, 请先调 add_data()")
 
+        context.mode = 'backtest'
+
+        # ── 每次重建 Engine → 幂等（旧实现复用持久 account，第二次 run 会累积
+        #    balance/positions/snapshots/trade_records）──
+        self._engine = self._build_engine()
+
+        # 重新注入策略品种（Engine 重建后 timeline 为空，需重新 subscribe + add_data）
+        for symbol in self._strategy_symbols:
+            df = self._symbol_data[symbol]
+            context.unsubscribe(symbol, self._freq)
+            context.subscribe(symbol, self._freq, count=300)
+            self._engine.add_data(symbol, self._freq, df,
+                                  symbol_name=self._symbol_names.get(symbol))
+
+        # ── fast：仅净值 + 基准（[新增] 此前直接 return，跳过基准注入）──
         if mode == 'fast':
-            return self.engine.run_fast(strategy, start_time, end_time)
+            analyzer = self._engine.run_fast(strategy, start_time, end_time)
+            if self._bench_label:
+                analyzer = self._inject_benchmark(analyzer, start_time, end_time, mode='fast')
+            return analyzer
 
-        # full
-        self.engine.run(strategy, start_time, end_time)
-        analyzer = AccountAnalyzer(self.engine.account)
+        # ── full：快照 + 交易记录 + 基准 ──
+        self._engine.run(strategy, start_time, end_time)
+        analyzer = AccountAnalyzer(self._engine.account)
 
-        # 基准注入
-        if self._bench_label and self._bench_label in self._symbol_data:
-            analyzer = self._inject_benchmark(analyzer, start_time, end_time)
+        if self._bench_label:
+            analyzer = self._inject_benchmark(analyzer, start_time, end_time, mode='full')
 
         return analyzer
 
     # ── 内部: 基准注入 (封装 BenchHolder 模板) ──
 
     def _inject_benchmark(self, analyzer: AccountAnalyzer,
-                          start_time, end_time) -> AccountAnalyzer:
-        """跑基准 Engine + BenchHolder, 注入对比"""
+                          start_time, end_time, mode: str = 'full') -> AccountAnalyzer:
+        """跑基准 Engine + BenchHolder, 注入对比。
+
+        [重构] 2026-09-16 方案A：
+          - 基准 Engine 改用 _build_engine()（配置一致，含 future_config）
+          - 支持 mode='fast'（基准不需要 TradeRecord，与主引擎同步提速）
+        """
         bench_label = self._bench_label
 
         # 直接使用已标准化的数据
@@ -243,8 +373,8 @@ class Backtester:
 
         bench_df = self._symbol_data[bench_label].copy()
 
-        # 创建基准 Engine
-        bench_eng = Engine(init_cash=self._init_cash, fee_config=self._fee_config)
+        # 创建基准 Engine（复用同一份配置：init_cash / fee_config / future_config / contracts）
+        bench_eng = self._build_engine()
 
         # 基准数据需要单独 subscribe + add_data（因为没加入主引擎）
         context.unsubscribe(bench_label, self._freq)
@@ -256,8 +386,11 @@ class Backtester:
         # 传入 symbol_name（如果有的话）
         bench_eng.add_data(bench_label, self._freq, bench_df, symbol_name=bench_name)
 
-        bench_eng.run(BenchHolder, start_time, end_time)
-        bench_an = AccountAnalyzer(bench_eng.account)
+        if mode == 'fast':
+            bench_an = bench_eng.run_fast(BenchHolder, start_time, end_time)
+        else:
+            bench_eng.run(BenchHolder, start_time, end_time)
+            bench_an = AccountAnalyzer(bench_eng.account)
 
         analyzer.set_benchmark(bench_an.daily_assets, bench_name or bench_label)
         return analyzer

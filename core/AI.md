@@ -210,6 +210,33 @@ def on_bar(self, context, bars):
 - 失败（校验/资金/持仓不足）：`[]`
 - FastAccount 轻量构造同构 dict（无 TradeRecord）
 
+### 2.2 做空 — `register_shortable`（2026-09-17 由 `register_index` 改名）
+
+```python
+from core import Backtester, OrderSide, PositionEffect
+
+# ① Backtester 入口（推荐：写入配置层，full / fast 双模式均生效）
+analyzer = (Backtester().set_init_cash(1e6)
+            .add_data('399317.SZ', df)
+            .register_shortable('399317.SZ', multiplier=1, margin_ratio=1.0)  # 1:1 全额
+            .run(ShortStrat, start, end, mode='fast'))
+
+# ② 策略内注册（等价，作用于当前活跃账户）
+def on_init(self, context):
+    context.account.register_shortable('000300.SH', multiplier=1, margin_ratio=1.0)
+
+# 开空 / 平空（position_effect 必须关键字传参）
+account.order_volume('000300.SH', 100, OrderSide.Sell, position_effect=PositionEffect.Open)
+account.order_volume('000300.SH', 100, OrderSide.Buy,  position_effect=PositionEffect.Close)
+```
+
+- **语义**：为**任意品种**（指数/个股/ETF）开通合约账务 —— `_has_contract` 只看 symbol 是否已注册，与品种类型无关；原名 `register_index` 已删除（不留别名），调用侧按上例改名
+- **参数（只保留影响回测结果的）**：`multiplier` 合约乘数（1 = 1 点 1 元）、`margin_ratio` 保证金比例（1.0 = 1:1 全额无杠杆，0.10 = 10 倍杠杆）
+- 规格由模块级 `shortable_spec()` **单一来源**产出（此前 account 默认 0.10 / backtest 默认 1.0 两处漂移，导致同一动作走不同入口得到不同杠杆）
+- ⚠ **注册后该品种做多也走合约账务**（`_has_contract` 按 symbol 路由、不看方向）→ 注册品种建议只用于做空，避免同账户内费率口径不一致
+- ⚠ **`position_effect` 一律用关键字**：签名第 4 位是 `order_type`，位置传 `PositionEffect.Close` 会落到 `order_type` 位（`Close`=2 恰好 = `OrderType.Market`）→ **静默开多**而非平空
+- `price_tick` / `exchange` / `margin_ratio_near` 未暴露：前两者是纯交易规则元数据（回测按市价成交、时段由数据 `eob` 驱动），后者只对**有交割日**的期货合约生效（指数无交割日 → 恒用基准费率）；真做期货合约请用 `register_contract()`
+
 ---
 
 ## 3. AccountAnalyzer — 分析器

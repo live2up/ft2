@@ -24,7 +24,7 @@ import pandas as pd
 
 sys.path.insert(0, r'D:\01-Doc\Quant\ft2')
 
-from core import Backtester, AccountAnalyzer, OrderSide, BenchHolder  # noqa: E402
+from core import Backtester, AccountAnalyzer, OrderSide, PositionEffect, BenchHolder  # noqa: E402
 from core.backtest import VectorBacktester  # noqa: E402  ★ 未导出到 core 顶层，必须深层导入
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -99,14 +99,19 @@ class TimingStrategy:
 
         # ★ 下单失败有两种形态（实测）：
         #   期货校验/未成交 → 返回 []（判空）；股票资金不足 → 抛 ValueError（必须 try）
+        # ★ position_effect 必须显式传（2026-09-17）：签名默认值是 Open，在"已注册可做空
+        #   品种"（register_shortable）上 Sell 不传 effect 会命中 (Sell, Open)=开空，
+        #   而不是平多 —— 这是静默语义走偏，务必用关键字传参
         try:
             if v > 0 and not holding:
                 receipts = acc.order_percent(self.symbol, 1.0, OrderSide.Buy,
+                                             position_effect=PositionEffect.Open,
                                              note=self.note or '开仓')
                 if not receipts:      # 返回 [] = 未成交（不是抛异常）
                     print(f'[WARN] 开仓未成交 {context.now.date()}')
             elif v <= 0 and holding:
-                acc.order_percent(self.symbol, 1.0, OrderSide.Sell, note='平仓')
+                acc.order_percent(self.symbol, 1.0, OrderSide.Sell,
+                                  position_effect=PositionEffect.Close, note='平仓')
         except ValueError as e:
             print(f'[WARN] {context.now.date()} 下单失败: {e}')
 

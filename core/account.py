@@ -118,6 +118,32 @@ class ContractSpec:
         return self.margin_ratio
 
 
+def shortable_spec(symbol: str, multiplier: int = 1,
+                   margin_ratio: float = 1.0) -> ContractSpec:
+    """可做空品种的规格工厂 —— 默认值**唯一来源**。
+
+    [新增] 2026-09-17 收敛默认值漂移：
+      此前 account.register_index(margin_ratio=0.10) 与 backtest.register_index(
+      margin_ratio=1.0) 两处默认值不一致 —— 同一个动作走不同入口得到不同杠杆，
+      且 0.10 是 10 倍杠杆、静默生效。此处收敛为单一来源，杜绝再次漂移。
+      由 _OrderMixin.register_shortable / Backtester.register_shortable 共用。
+
+    回测口径的参数语义：
+        multiplier=1     → 1 点 = 1 元（不涉及真实合约乘数）
+        margin_ratio=1.0 → 1:1 全额无杠杆（做空探索的 SR/MDD 应与做多策略可比）
+        margin_ratio=0.8 → 贴真实融券保证金比例
+
+    不设置 delisted_date（指数无交割日）→ _remaining_days() 恒返回 None
+    → effective_margin_ratio() 恒用基准费率，分级保证金不参与。
+    """
+    return ContractSpec(
+        symbol=symbol,
+        multiplier=multiplier,
+        margin_ratio=margin_ratio,
+        delisted_date='',
+    )
+
+
 @dataclass
 class Position:
     """统一持仓对象 — 对齐掘金 gm Position（股票/期货通用）
@@ -337,10 +363,10 @@ class _OrderMixin:
         if price <= 0:
             raise ValueError(f"Invalid price {price} for {symbol}")
 
-        # 期货分叉：校验 side+position_effect 组合合法性 → 保证金路径
-        #   对齐掘金 GM：期货用 (side, position_effect) 表达开平方向，支持做空。
+        # 合约分叉：校验 side+position_effect 组合合法性 → 保证金路径
+        #   对齐掘金 GM：期货/注册品种用 (side, position_effect) 表达开平方向，支持做空。
         #   Buy+Open=开多 / Sell+Close=平多 / Sell+Open=开空 / Buy+Close=平空
-        if self._is_future(symbol):
+        if self._has_contract(symbol):
             error = self._validate_future_order(symbol, volume, side, position_effect)
             if error:
                 print(f"订单失败: {error}")
@@ -388,8 +414,8 @@ class _OrderMixin:
         if not 0 < abs(percent) <= 1:
             raise ValueError("Percent must be between -1 and 1 (non-zero)")
 
-        # 期货分叉：基于可用资金(而非总权益)×percent 计算手数
-        if self._is_future(symbol):
+        # 合约分叉：基于可用资金(而非总权益)×percent 计算手数（期货/注册品种）
+        if self._has_contract(symbol):
             return self._order_percent_future(symbol, percent, side, position_effect,
                                               order_type, price, note)
 
@@ -511,6 +537,49 @@ class _OrderMixin:
         """判断是否期货合约（通过品种分类器后缀识别）"""
         return classify_symbol(symbol) == 'future'
 
+    def _has_contract(self, symbol: str) -> bool:
+        """判断是否有合约规格（期货 / 已注册品种 / future_config['contracts'] 配置）
+
+        [修复] 2026-09-16 补认 future_config['contracts']：
+          此前该门控只看 _contracts，导致 future_config['contracts'] 里配置的非期货
+          品种（如指数）永远走不到 _get_contract 的二级解析 —— 路由先被判为"无合约"
+          而落到股票路径，二级解析成为死代码。
+          修复后：future_config['contracts'] 的品种自动走合约路径，且因 run_fast 会把
+          future_config 透传给新建的 FastAccount，full / fast 双模式行为一致。
+        """
+        return (self._is_future(symbol)
+                or symbol in self._contracts
+                or symbol in (self.future_config or {}).get('contracts', {}))
+
+    # [重命名] 2026-09-17 register_index → register_shortable
+    #   原因：该函数实际可为**任意品种**（指数/个股/ETF）注册合约规格 —— _has_contract
+    #   只看 symbol 是否在 _contracts、与品种类型无关；原名暗示只支持指数，
+    #   已在讨论中造成"该不该用它注册个股"的困惑。
+    #   迁移表（旧名已删除，不留别名）：
+    #     account.register_index(...) → account.register_shortable(...)
+    #     bt.register_index(...)      → bt.register_shortable(...)
+    #   同时 margin_ratio 默认 0.10 → 1.0（与 backtest 侧统一，防静默 10 倍杠杆），
+    #   并收窄签名（去掉不参与计算的价格/交易所参数）。
+    def register_shortable(self, symbol: str, multiplier: int = 1,
+                           margin_ratio: float = 1.0) -> None:
+        """为任意品种开通合约账务（= 可用 Sell+Open 开空）。
+
+        适用于：不想获取期货数据、直接用指数/个股 OHLCV 做多空回测的场景。
+        注册后可用 order_volume/Sell+Open 开空，order_target_volume 也自动支持。
+
+        [调整] 2026-09-17 签名收窄为 3 参 —— 只保留**影响回测结果**的字段：
+        multiplier 决定金额、margin_ratio 决定开仓上限；price_tick / exchange 是纯
+        交易规则元数据（回测按市价成交、交易时段由数据 eob 驱动、涨跌停未建模），
+        不暴露。margin_ratio_near 仅对**有交割日**的期货合约生效，指数无交割日
+        → 恒用基准费率，同样不暴露（真做期货合约时用 register_contract）。
+
+        Args:
+            symbol: 品种代码，如 '000300.SH', '399317.SZ'
+            multiplier: 合约乘数（每点对应金额；1 = 1 点 1 元）
+            margin_ratio: 开仓保证金比例（1.0 = 1:1 全额无杠杆；0.10 = 10 倍杠杆）
+        """
+        self._contracts[symbol] = shortable_spec(symbol, multiplier, margin_ratio)
+
     def _get_contract(self, symbol: str) -> ContractSpec:
         """获取合约规格（[重构] 2026-08-04 方案A 三级解析：注册 > 品种配置 > 统一默认）。
 
@@ -563,10 +632,10 @@ class _OrderMixin:
         return round(price * spec.multiplier * ratio * volume, 2)
 
     def _get_used_bail(self) -> float:
-        """计算当前所有期货持仓的已用保证金（对齐 Cash.used_bail，动态遍历）"""
+        """计算当前所有合约持仓的已用保证金（对齐 Cash.used_bail，动态遍历）"""
         total = 0.0
         for (symbol, _side), pos in self.positions.items():
-            if not self._is_future(symbol):
+            if not self._has_contract(symbol):
                 continue
             # [重构] 2026-08-04 方案A：走三级解析，不依赖缓存顺序
             try:
@@ -784,7 +853,7 @@ class _OrderMixin:
         multiplier = 1
         commission = 0.0
         margin_ratio = 1.0
-        if self._is_future(symbol):
+        if self._has_contract(symbol):
             spec = self._get_contract(symbol)
             pos_side = self.FUTURE_ORDER_MATRIX[(side, position_effect)][3]
             multiplier = spec.multiplier
@@ -846,8 +915,8 @@ class _OrderMixin:
             position_side: 持仓方向，PositionSide.Long=多仓 / PositionSide.Short=空仓
             order_type: 委托类型，默认市价
         """
-        if not self._is_future(symbol):
-            raise ValueError("order_target_volume 仅支持期货合约")
+        if not self._has_contract(symbol):
+            raise ValueError(f"order_target_volume 仅支持期货合约或已注册品种（{symbol} 未注册）")
         if volume < 0:
             raise ValueError("目标持仓量不能为负")
         if position_side not in (PositionSide.Long, PositionSide.Short):
@@ -1040,8 +1109,8 @@ class AccountManager(_OrderMixin):
             if price <= 0:
                 continue
 
-            if self._is_future(symbol):
-                # 期货：NAV 只记浮动盈亏（保证金仍占用 balance 内）
+            if self._has_contract(symbol):
+                # 期货/注册品种：NAV 只记浮动盈亏（保证金仍占用 balance 内）
                 try:
                     spec = self._get_contract(symbol)
                 except ValueError:
@@ -1528,7 +1597,7 @@ class FastAccount(_OrderMixin):
                 except (ValueError, KeyError):
                     pass
             if price:
-                if self._is_future(sym):
+                if self._has_contract(sym):
                     try:
                         spec = self._get_contract(sym)
                     except ValueError:
@@ -1628,7 +1697,7 @@ class FastAccount(_OrderMixin):
                 except (ValueError, KeyError):
                     pass
             if price:
-                if self._is_future(sym):
+                if self._has_contract(sym):
                     try:
                         spec = self._get_contract(sym)
                     except ValueError:
@@ -1668,7 +1737,10 @@ class BenchHolder:
     def on_bar(self, context, bars):
         if context.account.get_position():
             return
-        context.account.order_percent(bars[0]['symbol'], 1.0, OrderSide.Buy, note='基准买入持有')
+        # [调整] 2026-09-17 显式传 position_effect：默认值 Open 在"已注册可做空品种"上
+        #   与 Sell 组合会命中 (Sell, Open)=开空；基准恒为开多，显式声明消除歧义
+        context.account.order_percent(bars[0]['symbol'], 1.0, OrderSide.Buy,
+                                      position_effect=PositionEffect.Open, note='基准买入持有')
 
 
 # [重构] 2026-06-09 移除全局 account 实例
