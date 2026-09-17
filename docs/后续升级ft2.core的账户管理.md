@@ -6,6 +6,8 @@
 > - ✅ **指数做空（方案 C）已可用** —— 已实测盈亏精确，见 §十一-B
 > - ✅ **Backtester 方案A 已实施** —— 幂等/配置后置/注册透传/fast 基准，9/9 验证 + 回归全绿，见 §十五
 > - ✅ **[2026-09-17] `register_index` → `register_shortable`** —— 见下方「2026-09-17 变更」
+> - ✅ **[2026-09-17] 资金校验口径统一** —— 股票买入不再绕过期货保证金，见下方「2026-09-17 变更（资金校验）」
+> - 📐 **[2026-09-17] 标准 Account 契约已定（升级方向）** —— `get_position()` **6 字段** / `get_account()` **9 字段**（基准＝官网手册，按消费端精简），见 §十七；**已实施**：`frozen` → `order_frozen`（§17.5）· 账户层 `market_value`（§17.8）· **`fpnl` 口径对齐掘金**（§17.9，NAV 值逐位不变）
 > - ⏸ **自动做空识别待拍板** —— `position_effect=Unknown` 默认 + 懒注册，gm 兼容已审计，见 §十六
 > - ⏸ **两融部分待拍板 4 项**（见 §十一），方案已完整设计，未动代码
 > - 📖 **gm 下单函数体系参考**见 §8.6（2026-09-16 研究补充）
@@ -18,6 +20,14 @@
 > - **默认值统一**：`margin_ratio` 默认 `0.10 → 1.0` —— 此前 `account.register_index(0.10)` 与 `backtest.register_index(1.0)` 不一致，同一动作走不同入口得到不同杠杆且静默生效；规格默认值现收敛到模块级 `shortable_spec()` **单一来源**
 > - **迁移**（**旧名已删除、不留别名**）：`account.register_index(...)` → `account.register_shortable(...)`；`bt.register_index(...)` → `bt.register_shortable(...)`
 > - ⚠ 本文档为 2026-09-16 的历史记录，**下文出现的 `register_index` 均为改名前的历史称谓**，按上表对应阅读；§15.4 的"默认值统一"待办已随之完成
+
+> **2026-09-17 变更（资金校验）：股票买入不再绕过期货保证金**
+> - **问题**：股票买入校验用 `self.balance`，但 `balance` 含期货已占用的保证金（ft2 账务模型中保证金**不进出 balance**、只记 `used_bail`）⇒ 混用账户里股票买入会**吃掉保证金** → 合约端穿仓 + NAV 虚高，且**不报错**
+> - **修复**（3 处，`core/account.py`）：`AccountManager._process_order` · `FastAccount._process_order` · `order_percent` 股票 Buy 截断 → 统一改走实时 `_get_available_cash() = balance - used_bail - frozen`
+> - ⚠ **必须无条件核算**：`available ≤ balance` ⇒ "余额充足"**不能**推出"可用充足"；只在 `balance < cost` 时才查会漏掉 `available < cost ≤ balance` 的**中间地带**（混用账户买满仓的情形，探针用例④已固化）
+> - **兼容性**：纯股票账户 `used_bail == 0, frozen == 0` ⇒ `available == balance` ⇒ 结果**逐位不变**；纯期货 / 指数做空不受影响；**只有混用场景结果会变**（NAV 从虚高 → 正确）
+> - **验证**：`tmp/_mixed_account_cash_probe.py`（新增，full + fast 双模式全绿）· `tmp/test_futures_smoke.py` 全 PASS · `tmp/_index_short_probe.py` `nav=1,003,157.89` 逐位一致
+> - **口径裁定**：「可用资金」与「可用保证金」在 ft2 合并为**同一字段** `available`（资金口径同义 —— 股票占用走 `balance` 扣减、期货占用走 `used_bail`，一条公式覆盖三种账户）；掘金公开 API 同样只暴露 `available`，其 proto 内的 `enable_bail` 未公开、口径未确认。理由与三种分裂维度见 `core/AI.md` §2.1
 
 > **速查（最小可用路径）**
 > ```python
@@ -895,6 +905,316 @@ grep 全库框架代码：**零处**（`order_target_*` 内部显式 effect 均�
 
 ---
 
+## 十七、⭐ 标准 Account 契约（升级方向，2026-09-17 定）
+
+> **用户拍板**：「先设计好我的标准 account，后面再对齐 fastaccount」·「不能完全看 gm 包的底层，应该看官网手册的输出规范。我们要看齐的是这个对外规范。内部适度简化」·「我还真的不需要这么多参数，你看看我的上下应用消费端，保留简化就可以了」
+>
+> **本节把"标准"记录下来作为升级方向 —— 尚未实施。**
+
+### 17.1 两条设计原则（用户定）
+
+1. **对齐基准 = 掘金官网手册的输出规范**（myquant.cn/docs2「数据结构」页），**不是 proto 底层**
+   proto 反射/源码只用于交叉验证；官网标注"实盘适用"/"仅某交易所支持"的字段，回测**适度简化不做**
+2. **以消费端为准，不做"全字段对齐"** —— 只保留真正被消费的字段
+
+### 17.2 消费端实测（精简依据）
+
+**`get_position()` 全库 6 个消费点：**
+
+| 消费端 | 实际用法 |
+|---|---|
+| `skills/ft2-backtest/references/backtest_templates.py:97` | `pos[0]['volume']` |
+| `signals/v5/engine.py:115` | `p['volume']` + 用 `get_position(symbol, PositionSide.X)` 的 **side 过滤** |
+| `signals/v4/engine.py:176,243` | `bool(get_position())` 只判空 |
+| `pms/v1/style_composer.py:321` | `hold['symbol']`、`hold.get('volume',0)` |
+| `factor/v6/engine.py:158,282` | `p['symbol']`、`p.get('volume',0)` |
+| `factor/v5/engine.py:166,288` | 同上 |
+
+⇒ **实际只消费 `symbol` / `volume` / `side`（当过滤参数）**
+
+**`get_account()`**：主线唯一消费 = `core/account.py` 内部 3 处 `['nav']`（`order_percent:422` / `_order_percent_future:779` / `order_target_percent:992`）；`signals/` · `factor/` · `pms/` **零消费**
+
+**analyzer 不走这两个查询接口**：直接读 `account.snapshots`（`snapshot.balance` / `nav` / `created_at` / `positions[].volume`）与 `account.trade_records` ⇒ `PositionSnapshot` 只被消费 `volume`
+
+### 17.3 目标契约
+
+**`get_position()` = 6 字段**
+
+| 字段 | 状态 | 说明 |
+|---|---|---|
+| `symbol` `side` `volume` `volume_today` `vwap` | 保留 | 现有 5 字段一字不动（`volume_today`/`vwap` 当前无人消费，但 `core/AI.md` 已承诺 + 探针在用 ⇒ 宁留不删） |
+| `price` | **★新增** | 现价 —— **唯一无法由现有字段推出**的量（其余均可自算：`vol×price` / `vol×vwap` / 查合约） |
+
+> ⚠ **`fpnl` 已从本清单移出**（2026-09-17 用户裁定"看齐掘金"）—— 见 **§17.9**：`fpnl` 在**账户层与持仓层必须同时定义**，否则会出现"同名不同口径 + 不可加总"的歧义（掘金 `Cash.fpnl = sum(Position.fpnl)`，含股票；ft2 账户层现状是**仅期货**）。
+
+**`get_account()` = 8 字段（7 现有 + 补 `order_frozen`）**
+`balance, nav, available, used_bail, fpnl, risk_ratio, created_at, order_frozen`
+> 唯一的"新增"是 `order_frozen`（恒 0）—— 纳入它是为了**让恒等式 `available = balance - used_bail - order_frozen` 可自证**，顺带完成 §17.5 的改名（2026-09-17 已实施）。
+> 原计划的 `market_value` 仍**不加**（消费端零使用）。
+
+**快照类：不变**（`AccountSnapshot` / `PositionSnapshot` 无消费端需求）
+
+### 17.4 砍掉的字段（备查，避免重复讨论）
+
+按官网 `Position` 24 字段裁剪，**以下全部不做**：
+
+| 字段 | 不做理由 |
+|---|---|
+| `market_value`（**持仓层**） | `volume × price × multiplier` 可自算（`price` 已在 §17.3 给出）⇒ 不重复给。⚠ **账户层同名 `Cash.market_value` 是例外 —— 要做**（见 §17.8） |
+| `amount` | 同上；`volume × vwap` 可自算 |
+| `cost` | 同上；需 `margin_ratio`，可查合约 |
+| `available` / `available_today` / `available_now` | ⭐ **回测无挂单状态机**（全部即时成交）⇒ `available` 恒等于 `volume`、`available_today` 恒等于 `volume_today` ⇒ 纯冗余 |
+| `order_frozen` / `order_frozen_today` | 同上 —— 冻结恒 0，零信息量（用户 2026-09-17：「我的是回测，不需要这种持仓冻结这类参数」） |
+| `multiplier` | `TradeRecord` 里已有 |
+| `account_id` / `account_name` | 单账户 |
+| `vwap_open` / `vwap_diluted` / `fpnl_open` / `fpnl_diluted` | 官网自己标注"**实盘适用**" |
+| `credit_position_sellable_volume` | 两融担保品 |
+| `created_at` / `updated_at` | 需额外维护建仓时间；查建仓走 `get_orders` |
+
+> 官网 Cash 12 字段同理：`market_value` **不加**；`order_frozen` 保留并纳入输出（因它参与 `available` 公式，见 §17.3 / §17.5）。
+
+### 17.5 ✅ 已实施：`frozen` 命名修正（2026-09-17）
+
+`self.frozen`（条件单预留，恒 0）语义 ≈ 掘金 `order_frozen`，而掘金 `frozen` 的角色在 ft2 由 `used_bail` 承担 ⇒ **名实错位**。
+
+> **官网原文口径（2026-09-17 核对）**：`Cash.frozen` = "持仓占用资金（仅期货实盘支持，股票实盘不支持）"；`Cash.order_frozen` = "**冻结资金**"（原文仅此四字）。
+> ⚠ 注意 `Position.order_frozen` 的原文才是"**挂单冻结仓位**"（仓位维度）—— Cash 与 Position 同名字段口径不同，**ft2 的资金字段对齐 Cash 口径，故措辞用"冻结资金"而非"挂单冻结资金"**（此前草稿措辞已修正）。
+
+**已改**（全库无外部引用，仅 `core/account.py` 内部）：
+- `self.frozen` → `self.order_frozen`（`__init__:1070` · `_get_available_cash:668` · `_account_dict:1365` + 类头账务模型注释）
+- **`get_account()` 新增输出键 `order_frozen`** —— 使恒等式 `available = balance - used_bail - order_frozen` **可自证**（恒为 0）
+- 输出键数 7 → 8：`balance, nav, created_at, available, used_bail, fpnl, risk_ratio, order_frozen`
+- 文档同步：`core/AI.md`（§2.1 表格加 `order_frozen` 行 · 两处公式 · 接口示例 · 字段命名规范补 `fpnl`/`order_frozen` 中文对照）
+- **验证全绿**：lint 0 · `order_frozen` 键 + 恒等式断言过 · smoke `ALL PASSED` · 混用探针 full+fast 双绿 · 指数做空 `nav=1,003,157.89` 逐位一致
+
+### 17.6 未决项
+
+| # | 事项 | 说明 |
+|---|---|---|
+| D1 | **下单路径读快照 `nav`** | `order_percent:422` / `_order_percent_future:779` / `order_target_percent:992` 都读 `get_account()['nav']`（**滞后 ≥1 bar**）⇒ 手数按上一 bar 净值算。改它会**改所有 order_percent 策略的成交手数**（历史结论作废）⇒ 暂保持，仅文档化 |
+| D5 | `price` 回测取值 | 官网注明掘金回测 `price` = 0（效率妥协）。ft2 有价格缓存 ⇒ **给真值**（有意超越；字段名/类型不变，不破坏契约） |
+
+### 17.7 实施清单（方向启动时）
+
+1. ⬜ `Position.to_dict(price=None, multiplier=1)` 加**可选参数** —— 不传输出原 5 字段（**FastAccount 零改动**，天然支持"后对齐"）
+2. ⬜ `AccountManager.get_position()` 注入价格 → 输出 **6 字段**（⚠ `fpnl` 已移入 §17.9，**不在此列**）
+3. ✅ **`self.frozen` → `self.order_frozen`（已实施 2026-09-17，见 §17.5）**
+4. ✅ **账户层 `market_value`（已实施 2026-09-17，见 §17.8）**
+5. 🟡 契约文档化：`core/AI.md` 的 `available` 公式 / 字段表 / 命名规范 / 结构图已同步 ✅；`get_position()` 字段表待补 ⬜
+6. ⬜ 新探针 `tmp/_account_contract_probe.py` 固化字段 + 恒等式；重跑 3 条既有回归
+7. ⬜ **（后续）FastAccount 对齐**：`get_position()` 补同样 1 字段（`price`）；`get_account()` 补 `available`/`used_bail`/`fpnl`/`risk_ratio`/`order_frozen`/`market_value`（当前只返 `{balance, nav}`，与 `core/AI.md` 宣称的字段不符）
+
+### 17.8 ✅ 已实施：`market_value`（账户层）—— 仓位管理基座
+
+**提议**：`get_account()` 输出 `market_value`（股票持仓现价市值），使 `nav = balance + market_value + fpnl` **可自证**（与 `available` 的自证同理）。
+
+> ⚠ **后续修正（2026-09-17，见 §17.9）**：`fpnl` 之后改为**含股票** ⇒ 上述恒等式**已作废**（会双算），现行式为 `nav = balance + Σ股票成本 + fpnl`。本节保留提案时的原貌。
+
+**✅ 已实施（2026-09-17）** —— 用户：「这个能先实施吗。我慢慢打磨，逐个完善。」
+- `AccountSnapshot` 加字段 `market_value: float = 0.0`（**末位 + 默认值** ⇒ 不破坏位置参数）
+- `take_snapshot` 加 `stock_mv` 累加 —— **`total_assets` 累加路径保持原样**，仅把同一份市值单独留档 ⇒ **NAV 数字逐位不变**
+- `_account_dict` 加参数 + 输出键；`get_account()` 第三分支用 `getattr(snapshot, 'market_value', 0.0)`（兼容旧快照对象）
+- 口径写死：**仅股票持仓现价市值** = `Σ股票(volume × price)`（期货不贡献市值、只贡献 `fpnl`）
+- ⚠ 无快照分支：`nav` 退化为 `balance`（既有简化）⇒ `market_value` / `fpnl` 取默认 0，保持恒等式自洽
+- **验证全绿**：lint 0 · 恒等式断言（混用账户 `nav 1,000,000 = bal 500,000 + mv 500,000 + fpnl 0`）✅ · smoke `ALL PASSED` · 混用探针 full+fast · 指数做空 `nav=1,003,157.89` **逐位一致**
+- 输出键数 8 → **9**；文档同步 `core/AI.md`（§2.1 表格 + 恒等式块 + 接口示例 + 版本头）
+
+**掘金依据（2026-09-17 核官网原文）**：**两处都有** —— `Cash.market_value` 原文「市值」（账户层）· `Position.market_value` 原文「持仓市值」（持仓层）；**两者官网均未给公式**；proto 账户层另有 `market_value_long`(24) / `market_value_short`(25)（官网文档未列）。
+⚠ **口径须 ft2 自己定死**：掘金 proto 有 long/short 拆分，暗示账户层 `market_value` 可能是"多空合计"或含期货名义 —— 若含期货名义，`nav = balance + market_value + fpnl` 就不成立。ft2 应定为**"仅股票持仓现价市值"**（唯一计入 nav 的市值项）。
+
+**成本极低、算法零改动**：`take_snapshot` 里 `Σ股票(volume × price)` **已经算出**（`:1141`），只是被直接加进 `total_assets` 没单独存 ⇒ 拆一个变量 + `AccountSnapshot` 加字段 + `_account_dict` 输出，约 +5 行。
+
+**此前暂缓的理由**：按「消费端精简」原则（§17.2），当前全库无消费点 —— 轮动策略用 `order_percent` 按比例下单，不读市值。（**用户已确认必要性，故改列为"要做"，只待启用时机**）
+
+**⭐ 用户定位（2026-09-17）**：「你这个提议可以考虑，以后作为**仓位管理**的思路来分析有需要的。」
+**✅ 必要性确认（2026-09-17 续）**：「这样看来针对仓位管理的市值**有必要看齐**。持仓品种的不需要计算，我的是回测，不需要这种持仓冻结这类参数。」
+⇒ 它的价值不止"账目对账"，更是**仓位管理的基座** —— 已从"可选"升级为**应看齐项**。
+
+**范围裁定（2026-09-17 用户）**：
+
+| 层 | 字段 | 做不做 | 理由 |
+|---|---|---|---|
+| 账户层 | `Cash.market_value` | ✅ **做** | 仓位管理基座；**不可由返回值推出**（须自己遍历持仓取价） |
+| 持仓层 | `Position.market_value` | ❌ 不做 | `volume × price × multiplier` 可算（`price` 已在 §17.3 给出） |
+| 持仓层 | `order_frozen` / `order_frozen_today` / `available` / `available_today` / `available_now` | ❌ **一律不做** | ⭐ **回测无挂单状态机**（全部即时成交）⇒ 冻结恒 0、`available` 恒等于 `volume` ⇒ **零信息量** |
+
+**仓位管理场景下它为何是刚需**：要回答"每个标的当前占比多少 / 总敞口多大 / 该调多少"，必须有 `market_value_i`
+⇒ 仓位占比 = `market_value_i / nav`。没有它，调用方只能自己遍历 `get_position()` 再逐个取价 —— 而账户内部本来就有价。
+
+**与 §17.3 的联动**：`get_position()` 的 `price` / `fpnl` 与账户层的 `market_value` 构成**仓位管理的最小数据集**（单标的现价、单标的浮盈、账户层市值合计）
+⇒ **建议三者在「仓位管理」课题中一并设计实施，不要分散做。**
+
+**后续（仓位管理课题）**：账户层 `market_value` ✅ **已就位**；待做 = `get_position()` 的 `price`（§17.3）。
+
+---
+
+### 17.9 🟡 账务口径对齐掘金（`fpnl` 可加总 ✅ 已实施 · `cum_*` 已否决）
+
+**缘起（2026-09-17）**：设计 `get_position()` 是否该给 `fpnl` 时，发现 ft2 与掘金存在**口径分歧**：
+
+| | 账户层 `fpnl` | 持仓层 `fpnl` | 可加总？ |
+|---|---|---|---|
+| **掘金** | `sum(each position fpnl)`（**含股票**） | `(price-vwap)*volume*multiplier`（含股票） | ✅ |
+| **ft2 现状** | **仅期货** | （未实现） | ❌ 照搬会变"同名不同口径 + 不可加总" |
+
+**用户裁定**：「我觉得看齐掘金的好。它**适合放在完善的账户回测**。」⇒ 选定**对齐掘金**，但登记为**独立课题**（不是加个字段的事）
+
+#### 掘金账务口径全文（`gm/pb/account_pb2.pyi` 字段注释 = 权威）
+
+**Cash（账户层）**
+```
+nav   = cum_inout + cum_pnl + fpnl - cum_commission       ← 损益法（不用 market_value）
+pnl   = nav - cum_inout
+fpnl  = sum(each position fpnl)                            ← 含股票
+available（无杠杆）= cum_inout + cum_pnl - cum_commission - frozen - order_frozen
+available（有杠杆）= 上式 + fpnl（fpnl 先做"正负 vs frozen"截断）
+market_value_long / market_value_short = 期权字段（权利仓 / 义务仓市值）
+```
+
+**Position（持仓层）**
+```
+price        = 当前行情价格
+fpnl         = (price - vwap) * volume * multiplier        ← 股票/期货统一
+fpnl_diluted = (price - vwap_diluted) * volume * multiplier
+fpnl_open    = (price - vwap_open) * volume * multiplier   （适用于期货）
+available    = 当前可平仓位（按标的 T+N 属性计算）
+market_value = 持仓市值
+```
+
+#### ⭐ 差异的根源：`balance` 语义不同
+
+| | ft2 `balance` | 掘金 `cum_inout` |
+|---|---|---|
+| 定义 | **现金余额**（买入扣、卖出加） | **累计出入金**（只记外部转账） |
+| 买股票后 | **减少** | **不变** |
+
+⇒ 掘金用"入金 + 已实现 + 浮盈 − 费用"算 nav，天然不需要 `market_value`；
+ft2 的 `balance` 已被股票成本占用，故必须用"余额 + 市值 + 浮盈"。
+
+**两者数学等价（已验证）**：
+```
+ft2:  balance = cum_inout + cum_pnl - cum_commission - 股票成本
+      nav = balance + market_value(现价) + fpnl_期货
+          = cum_inout + cum_pnl + fpnl_全部 - cum_commission        ≡ 掘金
+```
+
+#### 若要对齐，需动的整条链（不是单点改动）
+1. `take_snapshot` 的 `total_fpnl` 改为**对全部持仓**累加（含股票）
+2. **`nav` 表达必须连带改**：`nav = balance + market_value + fpnl` 会**双算股票浮盈**
+   ⇒ 需改为 `nav = balance + 股票成本市值 + fpnl(全部)`，或引入 `cum_*` 系列走损益法
+3. ~~需新增累计量追踪~~ → **降级为内部实现细节**（2026-09-17 按「内部结构适度看齐」原则调整）：
+   `cum_inout`（回测里恒等于 `init_cash`）· `cum_pnl` · `cum_commission` **均不新增为对外字段**
+   —— 它们是非重点的累计统计量；若走损益法表达，用**私有累加器**即可（判据：计算逻辑合理，不追求与 gm 逐行同构）
+4. ⚠ `available` 的"有杠杆"分支（掘金**把浮盈计入可用**）—— ft2 是 CTP 保守口径（**不含浮盈**）、禁止浮盈加仓 ⇒ **建议不跟**
+
+#### ⚠️ 必须拍板的 trade-off：`fpnl` 含股票 ⟷ `nav` 恒等式自证
+
+`fpnl` 改为"Σ全部持仓"后，与 `market_value` 在**股票部分重叠**（`market_value` 已含股票浮盈）
+⇒ 现行的自证恒等式 **`nav = balance + market_value + fpnl` 不再成立**（会双算股票浮盈）。
+
+三条出路：
+
+| 路 | 做法 | 代价 |
+|---|---|---|
+| **A 放弃 `nav` 自证**（倾向） | `nav` 保持 ft2 现行算法（**值不变**），`fpnl` 独立输出"全部浮盈"，文档写明两者关系 | 失去 `nav` 的可对账性（`available` 那条自证仍保留） |
+| **B `market_value` 改成本口径** | `nav = balance + market_value(股票成本) + fpnl(全部)` ✅ 自证 + `fpnl` 含股票 | ⚠ `market_value` **名实不符**（叫"市值"却给成本，官网原文就是"市值"）⇒ 违背"重点参数看齐" |
+| **C 引入 `cum_*` 走损益法** | `nav = init_cash + cum_pnl + fpnl − cum_commission` ✅ 自证（与掘金同构） | ⚠ 需把 `cum_*` 变成对外字段 ⇒ 违背"内部结构适度看齐" |
+
+**倾向 A**：① `nav` 算法不变 ⇒ 零风险（最大价值）② `fpnl` 含股票满足"重点参数看齐" ③ `cum_*` 是非重点累计量，不该为它破坏"内部适度"原则
+**但留话**：若将来要做完整掘金账务体系（`Cash.pnl` / 出入金 / 绩效归因），**C 才是终局** ⇒ 届时再定。
+
+#### ⚠ 未核清的点（实施前必须确认）
+掘金**股票账务**里 `balance` / `available` 的精确行为：官网 Cash 表 `frozen` 注为"仅期货实盘支持，股票实盘不支持"，
+那**股票买入的资金占用体现在哪个字段**（`cum_trade`？`balance` 直接减？）**尚未核实** ⇒ **不要在确认前动手**。
+
+#### 📊 对齐前后差异对照（2026-09-17，已核全库消费点）
+
+**字段级对照**
+
+| 字段 | 对齐前（ft2 现状） | 对齐后（掘金口径） | 值是否变 | 外部消费点 |
+|---|---|---|---|---|
+| `nav` | `balance + market_value + fpnl(期货)` | `cum_inout + cum_pnl + fpnl(全部) - cum_commission` | **不变** ✅（数学等价） | `account.py` ×3（算手数）· `analyzer.py` ×2（报告头 + `_aggregate_daily_assets` = **全部指标**） |
+| `fpnl` | **仅期货** | **Σ全部持仓**（含股票） | **变** ⚠ | **零**（全库仅 `core/account.py` 内部） |
+| `market_value` | 股票现价市值（`nav` 的加数） | 持仓市值（**不参与** nav 计算） | 不变 | 零 |
+| `balance` | 现金余额 | **待核** | 待核 | 零直接消费 |
+| `available` | `balance - used_bail - order_frozen` | `cum_inout + cum_pnl - cum_commission - frozen - order_frozen` | ⚠ **可能错**（见下） | `account.py` 内部（下单校验 / 截断） |
+| `cum_inout` · `cum_pnl` · `cum_commission` · `pnl` | 无 | 新增 | — | 零 |
+
+**数值对比**（init 100 万；股票 5 万股 @10 → 现价 12；期货空 100 手 @3500 → 现价 3400）
+
+| 字段 | 对齐前（余额法） | 对齐后（损益法） |
+|---|---|---|
+| `balance` | 50 万 | 50 万 |
+| `market_value` | 60 万 | 60 万（不再参与 nav） |
+| `fpnl` | **1 万**（仅期货） | **11 万**（股票 10 万 + 期货 1 万） |
+| **`nav`** | 50 + 60 + 1 = **111 万** | 100 + 0 + 11 − 0 = **111 万** ✅ |
+| `used_bail` | 35 万 | 35 万 |
+
+⇒ **两种算法 `nav` 结果相同**（等价性得到数值验证 ✅）
+
+⚠️ **但数值对比同时暴露了"未核清点"** —— `available` 对不上：
+```
+ft2:      available = balance(50万) - used_bail(35万) = 15 万
+掘金公式:  available = cum_inout(100万) + cum_pnl(0) - cum_commission(0) - frozen(35万) - order_frozen(0) = 65 万
+```
+⇒ **股票占用的 50 万在掘金公式里没有体现**！要么 `frozen` 实际含股票占用，要么还有未列出的项
+⇒ **`available` 的表达式在核清前绝不能照搬** ❌
+
+#### ⚠️ 对外兼容性影响（按 AGENTS.md 4 项闸门）
+
+| 闸门 | 结论 |
+|---|---|
+| ① **调用点** | `fpnl` **零外部消费** ✅ · `nav` 消费点 = `core/account.py` ×3（`order_percent` / `_order_percent_future` / `order_target_percent` 算手数）+ `core/analyzer.py` ×2（报告头 + `_aggregate_daily_assets` → **全部收益/风险指标**）· `market_value` 零 |
+| ② **历史结论** | `nav` 值不变 ⇒ analyzer 全部指标不变 ⇒ **不作废** ✅；`fpnl` 值变但零消费 ⇒ 无影响 |
+| ③ **失败形态** | 🔴 **唯一真风险 = 静默双算** —— 若只改 `fpnl` 口径而**忘改 `nav` 表达**，`nav` 会双算股票浮盈（虚高），**analyzer 全部指标静默错误**。对策：**成对修改 + 等价性断言**（`nav_损益法 == nav_余额法`） |
+| ④ **回退成本** | `take_snapshot` + `_account_dict` + `AccountSnapshot` 三处本体 + 新增 `cum_*` 追踪（涉及 `_process_order` / `_process_future_order` 的累加点） |
+
+**风险矩阵**
+
+| 改动 | 值变化 | 消费点 | 风险 |
+|---|---|---|---|
+| `fpnl` 口径 → 含股票 | 变 | **零** | 🟢 低 |
+| `nav` 表达 → 损益法 | **不变** | 5 处 | 🟢 低（等价性保持） |
+| ⚠ `fpnl` 改了但 `nav` 忘改 | 变（虚高） | 5 处 | 🔴 **高（静默）** |
+| `available` 表达 → 掘金式 | **可能错**（股票占用丢失） | 内部 | 🔴 **不做**（未核清） |
+| 新增 `cum_*` | 无 | 零 | 🟢 低 |
+
+#### ✅ 落地建议（2026-09-17 定稿并实施）
+1. ~~只对齐 `nav` + `fpnl`~~ → **实际只改 `fpnl` 口径，`nav` 的计算路径不动** —— 比"改 nav 表达式"更稳（值逐位不变）
+2. **`available` 保持 ft2 余额法** —— 掘金公式未体现股票占用，**核清前不动** ✅ 维持
+3. **`cum_*` 不引入**（用户：「我这里不会有中途出入金。是回测的」⇒ 那是实盘资金流水模型，回测里 `cum_inout` 恒为常数）✅ 已否决
+4. **`nav` 自证取舍** → 选 **A（放弃"返回值内自证"）**：恒等式改为 `nav = balance + Σ股票成本 + fpnl`，"股票成本"原料取自 `get_position()`
+
+#### ✅ 实施记录（甲式 · 2026-09-17 完成）
+
+**用户拍板**：「我这里不会有中途出入金。是回测的」⇒ 走甲式
+
+| 项 | 定稿 |
+|---|---|
+| `fpnl`（对外） | **Σ全部持仓浮盈**（含股票）—— 对齐掘金 `Cash.fpnl = sum(each position fpnl)` ✅ |
+| `nav` | **计算路径完全不变**（`balance + 股票现价市值 + 期货浮盈`）⇒ 值**逐位一致** ✅ |
+| 恒等式 | `nav = balance + Σ股票成本 + fpnl`（`Σ股票成本` 取自 `get_position()` 的 `vwap × volume`）<br>⚠ `nav = balance + market_value + fpnl` **作废**（会双算股票浮盈） |
+| `market_value` / `available` | 不变 |
+
+**代码改动（`core/account.py` 3 处）**：`take_snapshot` 拆出 `fpnl_all`（对外口径）与 `total_fpnl`（NAV 专用，路径不变）· `AccountSnapshot.fpnl` 注释更新 · `_account_dict` docstring 恒等式更新
+
+**✅ 验证全绿**：
+| 项 | 结果 |
+|---|---|
+| lint | 0 errors |
+| 新探针 `tmp/_fpnl_all_probe.py` | `fpnl = +200,000`（股票 10 万 + 期货 10 万）✅ · `nav = 1,200,000` = 余额法独立算 ✅ · 恒等式 `balance + Σ股票成本 + fpnl` ✅ · 反例 `balance + market_value + fpnl = 1,300,000`（虚高 10 万，证明**不可同式**） |
+| `test_futures_smoke.py` | `ALL DEEP-B SMOKE TESTS PASSED` |
+| `_mixed_account_cash_probe.py` | full + fast 双模式全过 |
+| `_index_short_probe.py` | `nav=1,003,157.89` **逐位一致** ✅ |
+
+**⇒ §17.9 剩余**：`get_position()` 补 `price`（§17.3）· FastAccount 对齐（§17.7 第 7 步）
+
+#### 建议的分步
+- **第一步（可独立做）**：`get_position()` 只加 `price`（无口径歧义）
+- **第二步（本课题）**：`fpnl` 在账户层与持仓层**同时定义**，一次到位 —— 不留过渡期的同名歧义
+
+---
+
 ## 附：本次会话未实施事项汇总
 
 | 事项 | 状态 | 备注 |
@@ -905,3 +1225,7 @@ grep 全库框架代码：**零处**（`order_target_*` 内部显式 effect 均�
 | `register_index` 默认值统一 `1.0`（§15.4） | ⏸ 一行改动 | 建议做 |
 | `run_fast` 补带 `_contracts`（§15.4） | ⏸ 一行改动 | 根治 Engine 层 |
 | `VectorBacktester` 负权重手续费 | ⏸ 已记录 | 纯多头不受影响 |
+| **标准 Account 契约实施（§十七）** | 🟡 **部分实施** | ✅ `frozen`→`order_frozen` 改名 + 纳入 `get_account()` 输出（§17.5）；⬜ 待做：`get_position()` 补 `price` + 契约探针 + 之后对齐 FastAccount |
+| **`market_value`（账户层）** | ✅ **已实施**（§17.8） | 输出键 8 → 9，`nav` 恒等式可自证；回归逐位一致 |
+| **账务口径对齐掘金（§17.9）** | 🟡 **`fpnl` 已实施 · `cum_*` 否决** | ✅ `fpnl` 改为 Σ全部持仓（含股票），NAV 路径不动 ⇒ 值**逐位不变**；❌ `cum_*` 否决（回测无出入金）；⬜ 剩余：`get_position()` 补 `price` · FastAccount 对齐 |
+| 下单路径读快照 `nav`（§17.6 D1） | ⏸ 仅文档化 | 改它会改所有 order_percent 策略手数 |

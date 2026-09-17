@@ -1,0 +1,416 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>账务口径对齐掘金 · 差异与兼容性分析</title>
+<style>
+  :root{
+    --bg:#0a0f1a; --bg2:#111a2b; --card:#141d2f; --card2:#1b2740;
+    --border:#26334d; --border2:#334155;
+    --text:#e8eefb; --text2:#93a3bd; --text3:#64748b;
+    --blue:#3b82f6; --blue2:#60a5fa; --cyan:#38bdf8;
+    --amber:#f59e0b; --orange:#fb923c; --orange2:#fdba74;
+    --rose:#e11d48; --rose2:#fb7185;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{
+    background:radial-gradient(1100px 520px at 18% -8%,#16233d 0%,var(--bg) 58%);
+    color:var(--text);
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+    line-height:1.65; padding:44px 22px 72px; -webkit-font-smoothing:antialiased;
+  }
+  .wrap{max-width:1200px;margin:0 auto}
+
+  /* ── Header ── */
+  header{border-bottom:1px solid var(--border);padding-bottom:26px;margin-bottom:34px}
+  .tag{display:inline-block;font-size:12px;letter-spacing:.14em;text-transform:uppercase;
+    color:var(--orange);border:1px solid #7c2d12;background:#1c1005;
+    padding:3px 11px;border-radius:999px;margin-bottom:14px;font-weight:600}
+  h1{font-size:31px;font-weight:700;letter-spacing:-.02em;margin-bottom:10px}
+  h1 .em{background:linear-gradient(92deg,var(--orange),var(--rose2));-webkit-background-clip:text;
+    background-clip:text;-webkit-text-fill-color:transparent}
+  .sub{color:var(--text2);font-size:14.5px;max-width:880px}
+  .meta{margin-top:14px;font-size:12.5px;color:var(--text3);font-family:ui-monospace,Menlo,Consolas,monospace}
+
+  /* ── Section ── */
+  section{margin-bottom:44px}
+  h2{font-size:19px;font-weight:650;margin-bottom:6px;display:flex;align-items:center;gap:10px}
+  h2::before{content:"";width:3px;height:17px;border-radius:2px;
+    background:linear-gradient(180deg,var(--orange),var(--rose));flex:none}
+  .h2sub{color:var(--text3);font-size:13px;margin-bottom:18px;padding-left:13px}
+
+  /* ── KPI ── */
+  .kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(258px,1fr));gap:14px;margin-bottom:44px}
+  .kpi{background:linear-gradient(160deg,var(--card2),var(--card));border:1px solid var(--border);
+    border-radius:13px;padding:19px 20px;position:relative;overflow:hidden}
+  .kpi::before{content:"";position:absolute;inset:0 0 auto 0;height:2px;
+    background:linear-gradient(90deg,var(--orange),var(--rose))}
+  .kpi.blue::before{background:linear-gradient(90deg,var(--blue),var(--cyan))}
+  .kpi.rose::before{background:linear-gradient(90deg,var(--rose),#a21caf)}
+  .kpi .lbl{font-size:12px;color:var(--text3);letter-spacing:.05em;margin-bottom:7px}
+  .kpi .val{font-size:26px;font-weight:700;letter-spacing:-.02em}
+  .kpi .val.warm{color:var(--orange2)}
+  .kpi .val.cool{color:var(--cyan)}
+  .kpi .val.danger{color:var(--rose2)}
+  .kpi .desc{font-size:12.5px;color:var(--text2);margin-top:7px}
+
+  /* ── 堆叠条 ── */
+  .flowbox{background:var(--card);border:1px solid var(--border);border-radius:14px;padding:22px 24px}
+  .flowrow{margin-bottom:26px}
+  .flowrow:last-child{margin-bottom:0}
+  .flowhead{display:flex;justify-content:space-between;align-items:baseline;margin-bottom:9px}
+  .flowhead .t{font-size:14px;font-weight:640}
+  .flowhead .t small{color:var(--text3);font-weight:400;font-size:12.5px;margin-left:8px}
+  .flowhead .sum{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:16px;font-weight:700;color:var(--orange2)}
+  .bar{display:flex;height:42px;border-radius:8px;overflow:hidden;border:1px solid var(--border)}
+  .seg{display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:600;
+    color:#0a0f1a;position:relative;transition:filter .16s;min-width:0}
+  .seg:hover{filter:brightness(1.13)}
+  .seg span{padding:0 5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .seg.zero{width:0!important;border:0}
+  .legend{display:flex;flex-wrap:wrap;gap:16px;margin-top:11px;font-size:12.5px;color:var(--text2)}
+  .legend i{display:inline-block;width:11px;height:11px;border-radius:3px;margin-right:6px;vertical-align:-1px}
+  .eq{text-align:center;margin-top:20px;padding:13px;border-radius:10px;
+    background:#1a1206;border:1px solid #78350f;color:var(--orange2);font-size:13.5px;font-weight:600}
+  .eq code{font-family:ui-monospace,Menlo,Consolas,monospace;color:#fdba74}
+
+  /* ── 表格 ── */
+  .tblwrap{overflow-x:auto;border:1px solid var(--border);border-radius:12px}
+  table{width:100%;border-collapse:collapse;font-size:13px;min-width:900px}
+  th{background:var(--card2);color:var(--text2);font-weight:640;text-align:left;
+    padding:12px 14px;border-bottom:1px solid var(--border);font-size:12.5px;white-space:nowrap}
+  td{padding:12px 14px;border-bottom:1px solid #1c2537;vertical-align:top;color:var(--text)}
+  tr:last-child td{border-bottom:0}
+  tbody tr:hover{background:#182238}
+  code{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12.2px;
+    background:#1d2942;padding:1.5px 6px;border-radius:5px;color:#c7d7f0}
+  .pill{display:inline-block;font-size:11.5px;font-weight:650;padding:2.5px 9px;border-radius:999px;white-space:nowrap}
+  .p-warm{background:#2a1a05;color:var(--orange2);border:1px solid #78350f}
+  .p-cool{background:#0b2135;color:var(--cyan);border:1px solid #155e75}
+  .p-danger{background:#2b0713;color:var(--rose2);border:1px solid #881337}
+  .p-mute{background:#1a2233;color:var(--text3);border:1px solid var(--border2)}
+
+  /* ── 警示 ── */
+  .alert{background:linear-gradient(150deg,#2a0714,#1a0710);border:1px solid #881337;
+    border-radius:13px;padding:20px 22px;margin-top:18px}
+  .alert .at{color:var(--rose2);font-weight:680;font-size:14.5px;margin-bottom:12px;display:flex;gap:9px;align-items:center}
+  .alert .at .ico{width:20px;height:20px;border-radius:50%;background:var(--rose);
+    color:#fff;display:grid;place-items:center;font-size:13px;font-weight:700;flex:none}
+  .cmp{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin:14px 0}
+  .cmpcard{background:#120a12;border:1px solid #4c1d24;border-radius:9px;padding:13px 15px}
+  .cmpcard .h{font-size:11.5px;color:var(--text3);margin-bottom:7px;letter-spacing:.04em}
+  .cmpcard .f{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12.3px;color:#cbd5e1;line-height:1.85}
+  .cmpcard .r{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:19px;font-weight:700;margin-top:8px}
+  .cmpcard.ok .r{color:var(--orange2)}
+  .cmpcard.bad .r{color:var(--rose2)}
+  .alert p{font-size:13.5px;color:#fecdd3}
+  .alert p+p{margin-top:8px}
+
+  /* ── 闸门卡片 ── */
+  .gates{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:14px}
+  .gate{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:17px 19px;position:relative}
+  .gate .n{position:absolute;top:15px;right:17px;font-family:ui-monospace,monospace;
+    font-size:11.5px;color:var(--text3);border:1px solid var(--border2);border-radius:6px;padding:1px 7px}
+  .gate .gt{font-size:13.5px;font-weight:650;margin-bottom:9px;padding-right:44px}
+  .gate .gc{font-size:13px;color:var(--text2)}
+  .gate .gc code{font-size:11.8px}
+  .gate.warn{border-color:#7c2d12;background:linear-gradient(160deg,#1e1408,var(--card))}
+  .gate.danger{border-color:#881337;background:linear-gradient(160deg,#22060f,var(--card))}
+
+  /* ── 风险矩阵 ── */
+  .rk{display:inline-block;width:100%;height:5px;border-radius:3px;background:#1c2537;overflow:hidden;min-width:66px}
+  .rk i{display:block;height:100%;border-radius:3px}
+
+  /* ── 结论 ── */
+  .conc{background:linear-gradient(150deg,#1c1408,#12100a);border:1px solid #78350f;
+    border-radius:14px;padding:24px 26px}
+  .conc ol{margin-left:19px;font-size:13.8px}
+  .conc li{margin-bottom:11px}
+  .conc li:last-child{margin-bottom:0}
+  .conc b{color:var(--orange2)}
+
+  footer{margin-top:52px;padding-top:22px;border-top:1px solid var(--border);
+    color:var(--text3);font-size:12px;font-family:ui-monospace,Menlo,Consolas,monospace}
+  @media(max-width:760px){.cmp{grid-template-columns:1fr}h1{font-size:24px}body{padding:26px 14px 50px}}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header>
+    <div class="tag">§17.9 · 账务口径课题</div>
+    <h1>账务口径对齐掘金 —— <span class="em">差异与兼容性分析</span></h1>
+    <p class="sub">
+      目标：把 <code>fpnl</code> 从「仅期货」改为掘金口径「Σ全部持仓（含股票）」，并相应调整 <code>nav</code> 表达。
+      本页给出字段级差异、数值验证、以及对外兼容性影响（按 AGENTS.md 四项闸门）。
+    </p>
+    <div class="meta">ft2.core · account.py · 2026-09-17 · 依据 gm/pb/account_pb2.pyi 字段注释 + 全库 grep 消费点</div>
+  </header>
+
+  <!-- KPI -->
+  <div class="kpis">
+    <div class="kpi blue">
+      <div class="lbl">NAV 数值</div>
+      <div class="val cool">不变</div>
+      <div class="desc"><code>nav</code> 两种算法结果相同（111 万），历史回测结论不被作废</div>
+    </div>
+    <div class="kpi">
+      <div class="lbl">FPNL 改动成本</div>
+      <div class="val warm">零消费点</div>
+      <div class="desc">全库仅 <code>core/account.py</code> 内部引用，外部零依赖</div>
+    </div>
+    <div class="kpi rose">
+      <div class="lbl">唯一真风险</div>
+      <div class="val danger">静默双算</div>
+      <div class="desc">改了 <code>fpnl</code> 却忘改 <code>nav</code> ⇒ 全部指标静默错误</div>
+    </div>
+  </div>
+
+  <!-- 1. 数值流向 -->
+  <section>
+    <h2>数值流向对比</h2>
+    <div class="h2sub">同一场景 · 两种拆法 · 同一个 NAV</div>
+    <div class="flowbox">
+
+      <div class="flowrow">
+        <div class="flowhead">
+          <div class="t">对齐前（余额法）<small>ft2 现状 · <code>nav = balance + market_value + fpnl</code></small></div>
+          <div class="sum">= 111 万</div>
+        </div>
+        <div class="bar">
+          <div class="seg" style="width:45.05%;background:var(--blue2)" title="balance 50万"><span>balance 50万</span></div>
+          <div class="seg" style="width:54.05%;background:var(--cyan)" title="market_value 60万"><span>market_value 60万</span></div>
+          <div class="seg" style="width:0.90%;background:var(--orange)" title="fpnl 1万"><span></span></div>
+        </div>
+        <div class="legend">
+          <span><i style="background:var(--blue2)"></i>balance 现金余额 <b>50 万</b></span>
+          <span><i style="background:var(--cyan)"></i>market_value 股票现价市值 <b>60 万</b></span>
+          <span><i style="background:var(--orange)"></i>fpnl <b>仅期货 1 万</b></span>
+        </div>
+      </div>
+
+      <div class="flowrow">
+        <div class="flowhead">
+          <div class="t">对齐后（损益法）<small>掘金口径 · <code>nav = cum_inout + cum_pnl + fpnl − cum_commission</code></small></div>
+          <div class="sum">= 111 万</div>
+        </div>
+        <div class="bar">
+          <div class="seg" style="width:90.09%;background:var(--amber)" title="cum_inout 100万"><span>cum_inout 累计入金 100万</span></div>
+          <div class="seg zero" style="background:var(--text3)" title="cum_pnl 0"></div>
+          <div class="seg" style="width:9.91%;background:var(--rose2)" title="fpnl 11万"><span>fpnl 11万</span></div>
+          <div class="seg zero" style="background:var(--text3)" title="cum_commission 0"></div>
+        </div>
+        <div class="legend">
+          <span><i style="background:var(--amber)"></i>cum_inout 累计入金 <b>100 万</b></span>
+          <span><i style="background:var(--text3)"></i>cum_pnl 累计已实现 <b>0</b></span>
+          <span><i style="background:var(--rose2)"></i>fpnl <b>全部 11 万</b>（股票 10 万 + 期货 1 万）</span>
+          <span><i style="background:var(--text3)"></i>cum_commission <b>0</b></span>
+        </div>
+      </div>
+
+      <div class="eq">
+        两种拆法总量相同：<code>50 + 60 + 1</code> ≡ <code>100 + 0 + 11 − 0</code> = <b>111 万</b> &nbsp;<b style="font-size:15px">✓</b>&nbsp; 等价性数值验证通过
+      </div>
+    </div>
+  </section>
+
+  <!-- 2. 字段对照 -->
+  <section>
+    <h2>字段级对照</h2>
+    <div class="h2sub">含「值是否变」与「外部消费点」—— 后者为全库 grep 实测结果</div>
+    <div class="tblwrap">
+      <table>
+        <thead>
+          <tr>
+            <th style="width:13%">字段</th>
+            <th style="width:24%">对齐前（ft2）</th>
+            <th style="width:29%">对齐后（掘金）</th>
+            <th style="width:12%">值变？</th>
+            <th style="width:22%">外部消费点</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><b>nav</b></td>
+            <td><code>balance + market_value + fpnl(期货)</code></td>
+            <td><code>cum_inout + cum_pnl + fpnl(全部) − cum_commission</code></td>
+            <td><span class="pill p-cool">不变</span></td>
+            <td><code>account.py</code>×3 算手数<br><code>analyzer.py</code>×2 <b>全部指标</b></td>
+          </tr>
+          <tr>
+            <td><b>fpnl</b></td>
+            <td><b>仅期货</b></td>
+            <td><b>Σ全部持仓</b>（含股票）</td>
+            <td><span class="pill p-warm">变</span></td>
+            <td><span class="pill p-warm">零</span> 仅 <code>account.py</code> 内部</td>
+          </tr>
+          <tr>
+            <td>market_value</td>
+            <td>股票现价市值（<b>nav 的加数</b>）</td>
+            <td>持仓市值（<b>不参与</b> nav 计算）</td>
+            <td><span class="pill p-cool">不变</span></td>
+            <td><span class="pill p-warm">零</span></td>
+          </tr>
+          <tr>
+            <td>available</td>
+            <td><code>balance − used_bail − order_frozen</code></td>
+            <td><code>cum_inout + cum_pnl − cum_commission − frozen − order_frozen</code></td>
+            <td><span class="pill p-danger">可能错</span></td>
+            <td>内部（下单校验 / 截断）</td>
+          </tr>
+          <tr>
+            <td>balance</td>
+            <td>现金余额</td>
+            <td><b>待核</b></td>
+            <td><span class="pill p-mute">待核</span></td>
+            <td>零直接消费</td>
+          </tr>
+          <tr>
+            <td>cum_inout<br>cum_pnl<br>cum_commission<br>pnl</td>
+            <td>无</td>
+            <td>新增 4 个</td>
+            <td><span class="pill p-mute">—</span></td>
+            <td><span class="pill p-warm">零</span></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <!-- available 问题 -->
+    <div class="alert">
+      <div class="at"><span class="ico">!</span>数值对比当场暴露：「未核清点」被实锤</div>
+      <p>同一场景下，<code>available</code> 两种算法对不上 —— 差距恰好是<b>股票占用的 50 万</b>：</p>
+      <div class="cmp">
+        <div class="cmpcard ok">
+          <div class="h">FT2（余额法）</div>
+          <div class="f">= balance 50万<br>&nbsp;&nbsp;− used_bail 35万</div>
+          <div class="r">15 万</div>
+        </div>
+        <div class="cmpcard bad">
+          <div class="h">掘金公式（照搬）</div>
+          <div class="f">= cum_inout 100万 + cum_pnl 0<br>&nbsp;&nbsp;− cum_commission 0 − frozen 35万</div>
+          <div class="r">65 万</div>
+        </div>
+      </div>
+      <p>⇒ 股票占用的 50 万在掘金公式里<b>没有体现</b>。要么 <code>frozen</code> 实际含股票占用，要么还有未列出的项。</p>
+      <p><b>结论：<code>available</code> 的表达式在核清前绝不能照搬 —— 保持 ft2 余额法。</b></p>
+    </div>
+  </section>
+
+  <!-- 3. 兼容性 -->
+  <section>
+    <h2>对外兼容性影响</h2>
+    <div class="h2sub">按 AGENTS.md 四项闸门逐条核对</div>
+    <div class="gates">
+      <div class="gate">
+        <div class="n">①</div>
+        <div class="gt">调用点</div>
+        <div class="gc">
+          <code>fpnl</code> <b>零外部消费</b>；<code>nav</code> 消费点 = <code>account.py</code>×3（算法手数）+
+          <code>analyzer.py</code>×2（报告头 + <code>_aggregate_daily_assets</code> → 全部收益/风险指标）；
+          <code>market_value</code> 零。
+        </div>
+      </div>
+      <div class="gate warn">
+        <div class="n">②</div>
+        <div class="gt">历史结论</div>
+        <div class="gc">
+          <code>nav</code> 值不变 ⇒ analyzer 全部指标不变 ⇒ <b>不作废</b>；
+          <code>fpnl</code> 值变但零消费 ⇒ 无影响。
+        </div>
+      </div>
+      <div class="gate danger">
+        <div class="n">③</div>
+        <div class="gt">失败形态</div>
+        <div class="gc">
+          <b>唯一真风险 = 静默双算</b>：只改 <code>fpnl</code> 而忘改 <code>nav</code> ⇒ nav 双算股票浮盈（虚高）
+          ⇒ <b>全部指标静默错误</b>。对策：成对修改 + 等价性断言。
+        </div>
+      </div>
+      <div class="gate">
+        <div class="n">④</div>
+        <div class="gt">回退成本</div>
+        <div class="gc">
+          <code>take_snapshot</code> + <code>_account_dict</code> + <code>AccountSnapshot</code> 三处本体，
+          外加新增 <code>cum_*</code> 追踪（涉及 <code>_process_order</code> / <code>_process_future_order</code> 累加点）。
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. 风险矩阵 -->
+  <section>
+    <h2>风险矩阵</h2>
+    <div class="h2sub">值变化 × 消费点 × 综合风险</div>
+    <div class="tblwrap">
+      <table>
+        <thead>
+          <tr>
+            <th style="width:34%">改动</th>
+            <th style="width:16%">值变化</th>
+            <th style="width:18%">消费点</th>
+            <th style="width:32%">风险</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>fpnl</code> 口径 → 含股票</td>
+            <td><span class="pill p-warm">变</span></td>
+            <td><b>零</b></td>
+            <td><span class="rk"><i style="width:22%;background:var(--orange2)"></i></span> <b style="color:var(--orange2)">低</b></td>
+          </tr>
+          <tr>
+            <td><code>nav</code> 表达 → 损益法</td>
+            <td><span class="pill p-cool">不变</span></td>
+            <td>5 处</td>
+            <td><span class="rk"><i style="width:26%;background:var(--orange2)"></i></span> <b style="color:var(--orange2)">低</b>（等价性保持）</td>
+          </tr>
+          <tr style="background:#1f0812">
+            <td><code>fpnl</code> 改了但 <code>nav</code> <b>忘改</b></td>
+            <td><span class="pill p-danger">变（虚高）</span></td>
+            <td>5 处</td>
+            <td><span class="rk"><i style="width:94%;background:var(--rose)"></i></span> <b style="color:var(--rose2)">高 · 静默</b></td>
+          </tr>
+          <tr style="background:#1f0812">
+            <td><code>available</code> 表达 → 掘金式</td>
+            <td><span class="pill p-danger">可能错</span></td>
+            <td>内部</td>
+            <td><span class="rk"><i style="width:70%;background:var(--rose2)"></i></span> <b style="color:var(--rose2)">不做</b>（未核清）</td>
+          </tr>
+          <tr>
+            <td>新增 <code>cum_*</code></td>
+            <td><span class="pill p-mute">无</span></td>
+            <td><b>零</b></td>
+            <td><span class="rk"><i style="width:22%;background:var(--orange2)"></i></span> <b style="color:var(--orange2)">低</b></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 5. 结论 -->
+  <section>
+    <h2>落地建议</h2>
+    <div class="h2sub">由此分析得出的可执行结论</div>
+    <div class="conc">
+      <ol>
+        <li><b>只对齐 <code>nav</code> + <code>fpnl</code></b> —— 必须<b>成对修改</b>，并加等价性断言
+            （<code>nav_损益法 == nav_余额法</code>）。这是消除"静默双算"的唯一手段。</li>
+        <li><b><code>available</code> 保持 ft2 余额法</b> —— 掘金公式未体现股票占用，<b>核清前不动</b>。</li>
+        <li><b><code>market_value</code> 语义调整</b> —— 从「<code>nav</code> 的加数」变为「展示量」，
+            值不变，但恒等式需改写。</li>
+        <li><b>分步推进</b> —— 第一步 <code>get_position()</code> 加 <code>price</code>（无口径歧义）；
+            第二步本课题，<code>fpnl</code> 在账户层与持仓层同时定义，不留过渡期同名歧义。</li>
+      </ol>
+    </div>
+  </section>
+
+  <footer>
+    ft2.core · §17.9 账务口径对齐掘金 · 生成于 2026-09-17<br>
+    依据：gm/pb/account_pb2.pyi 字段注释（权威口径）· 全库 grep 消费点实测 · 数值等价性验证
+  </footer>
+
+</div>
+</body>
+</html>

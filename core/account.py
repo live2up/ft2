@@ -216,14 +216,19 @@ class PositionSnapshot:
 
 @dataclass
 class AccountSnapshot:
-    """账户快照数据类（字段对齐掘金 Cash：balance/nav/available/used_bail/fpnl）"""
+    """账户快照数据类（字段对齐掘金 Cash：balance/nav/available/used_bail/fpnl/market_value）"""
     balance: float       # 账面资金（对齐 Cash.balance）
     nav: float
     created_at: datetime
     positions: Dict[str, PositionSnapshot] = field(default_factory=dict)
-    # [新增] 2026-08-04 期货专用字段（仅期货持仓时非零）
+    # [新增] 2026-08-04 期货字段（`used_bail` 仅期货持仓非零；`fpnl` 自 2026-09-17 起**含股票**）
     used_bail: float = 0.0   # 已用保证金（对齐 Cash.used_bail，当前所有期货持仓占用）
-    fpnl: float = 0.0        # 浮动盈亏（对齐 Cash.fpnl，未平仓期货按现价重估）
+    fpnl: float = 0.0        # 浮动盈亏 = **全部持仓**之和（含股票，对齐 Cash.fpnl = sum(each position fpnl)）
+                             #   ⚠ 与 NAV **解耦**：NAV 只用期货部分浮盈（股票浮盈已含在 market_value 内，再进会双算）
+    # [新增] 2026-09-17 仓位管理基座（对齐 Cash.market_value）：
+    #   **仅股票持仓现价市值** = Σ股票(volume × price)；期货不贡献市值（只贡献 fpnl）
+    #   ⚠ 恒等式为 `nav = balance + Σ股票成本 + fpnl` —— `fpnl` 已含股票，代入 `market_value` 会双算
+    market_value: float = 0.0
 
 
 @dataclass
@@ -301,16 +306,19 @@ class _OrderMixin:
       - 目标持仓：order_target_volume/value/percent + long/short/target
 
     账务模型（对齐真实期货账户 + 掘金 Cash 字段命名，做法B）：
-      balance   = 账面资金（对齐 Cash.balance；初始 + 已实现盈亏 - 手续费），保证金不从此扣减
-      used_bail = 已用保证金（对齐 Cash.used_bail；遍历持仓动态计算）
-      fpnl      = 未平仓浮动盈亏（对齐 Cash.fpnl；按现价重估）
-      available = balance - used_bail - frozen
-      nav       = balance + fpnl   ← 真实权益（保证金只是占用，仍在 balance 内）
+      balance      = 账面资金（对齐 Cash.balance；初始 + 已实现盈亏 - 手续费），保证金不从此扣减
+      used_bail    = 已用保证金（对齐 Cash.used_bail；遍历持仓动态计算）
+      fpnl         = 浮动盈亏 = **全部持仓**之和（对齐 Cash.fpnl = sum(each position fpnl)；**含股票**）
+      order_frozen = 冻结资金（对齐 Cash.order_frozen；当前恒为 0）
+      market_value = 股票持仓现价市值（对齐 Cash.market_value；期货不贡献市值、只贡献 fpnl）
+      available    = balance - used_bail - order_frozen
+      nav          = balance + 股票现价市值 + 期货浮盈
+                     ≡ balance + Σ股票成本 + fpnl   ← ⚠ 因 fpnl 含股票，代入 market_value 会双算
 
     开仓：校验 available ≥ 保证金+手续费 → balance -= 手续费 → 持仓增加（used_bail 自动上升）
     平仓：balance += 平仓盈亏 - 手续费 → 持仓减少（used_bail 自动下降）
     与方案文档差异：文档"开仓扣保证金/平仓释放"会把持仓期 NAV 低估保证金，
-    此处保证金不进出 balance，NAV 始终 = balance + 浮盈，持仓期权益正确。
+    此处保证金不进出 balance，持仓期权益正确。
     """
 
     # ─────────────────────────────────────────────
@@ -424,9 +432,10 @@ class _OrderMixin:
         order_amount = nav * abs(percent)
 
         if side == OrderSide.Buy:
-            available_amount = self.balance
-            if order_amount > available_amount:
-                order_amount = available_amount
+            # [修复] 2026-09-17 混用场景：balance 可能含期货已占用保证金，按真实可用资金截断
+            #   ⚠ 必须**无条件**核算：available ≤ balance，只在"余额不足"时才查会漏掉
+            #   available < amount ≤ balance 的中间地带（纯股票账户 available == balance → 零行为变化）
+            order_amount = min(order_amount, max(self._get_available_cash(), 0.0))
 
         price = price or self._get_price(symbol)
         if price <= 0:
@@ -653,8 +662,18 @@ class _OrderMixin:
         return round(total, 2)
 
     def _get_available_cash(self) -> float:
-        """可用资金 = 现金 - 已用保证金 - 冻结资金（getattr 兼容无 frozen 属性的 FastAccount）"""
-        return round(self.balance - self._get_used_bail() - getattr(self, 'frozen', 0.0), 2)
+        """可用资金（**实时口径**）= 现金 - 已用保证金 - 冻结资金。
+
+        [口径] 2026-09-17 全账户**唯一**的资金校验口径：股票买入 / 期货开仓验资 / order_percent 截断。
+          - 股票占用已体现为 balance 减少（买入扣本金），期货占用体现为 used_bail 上升
+            ⇒ 本公式对"纯股票 / 纯期货 / 混用"三种账户**同时成立**，无需按品种拆分口径
+          - **不含浮盈**（CTP 口径：浮盈结算前不可用于开仓）；含浮盈的权益口径见 `nav`
+            （= balance + 股票现价市值 + 期货浮盈）
+          - 对比 get_account()['available']：此处**实时**（同一 bar 内连续成交即刻反映），
+            后者来自**快照**（滞后 ≥1 bar，用于"当时可见信息"视图）—— 算可下单量必须用此处
+          - getattr 兼容无 order_frozen 属性的 FastAccount
+        """
+        return round(self.balance - self._get_used_bail() - getattr(self, 'order_frozen', 0.0), 2)
 
     def _calc_future_commission(self, symbol: str, price: float, volume: int,
                                 position_effect: int) -> float:
@@ -1057,7 +1076,9 @@ class AccountManager(_OrderMixin):
         self._symbol_names: Dict[str, str] = {}
         # [新增] 2026-08-04 期货支持
         self._contracts: Dict[str, ContractSpec] = {}   # 合约规格注册表 (symbol → ContractSpec)
-        self.frozen: float = 0.0                        # 冻结资金（为条件单预留，当前恒为 0）
+        # [改名] 2026-09-17 `frozen` → `order_frozen`：对齐 gm Cash.order_frozen（官网原文"冻结资金"）——
+        #   gm 的 `frozen` 是"持仓占用资金"，该角色在 ft2 由 `used_bail` 承担，故原名名实错位
+        self.order_frozen: float = 0.0                  # 冻结资金（条件单预留，当前恒为 0）
         # [新增] 2026-08-04 方案A：期货统一默认规格（与 fee_config 平级，run_fast 透传）
         self.future_config: Dict = future_config or {}
 
@@ -1097,8 +1118,10 @@ class AccountManager(_OrderMixin):
             created_at = context.now
 
         pos_snapshots = {}
-        total_assets = self.balance          # 股票部分累加市值
-        total_fpnl = 0.0             # [新增] 2026-08-04 期货浮动盈亏
+        total_assets = self.balance          # NAV 累加起点（路径不变）
+        future_fpnl = 0.0            # 仅期货浮盈 —— **NAV 计算专用**（路径不变 ⇒ NAV 值逐位一致）
+        fpnl_all = 0.0               # [新增] 2026-09-17 全部持仓浮盈（含股票）—— 对外 `fpnl` 口径，对齐掘金 Cash.fpnl
+        stock_mv = 0.0               # [新增] 2026-09-17 股票持仓现价市值（对外留档；NAV 计算路径不变）
 
         # [重构] 2026-08-04 深度B：统一遍历 (symbol, side) → Position
         for (symbol, side), pos in self.positions.items():
@@ -1115,7 +1138,9 @@ class AccountManager(_OrderMixin):
                     spec = self._get_contract(symbol)
                 except ValueError:
                     continue
-                total_fpnl += pos.fpnl(price, spec.multiplier)
+                f = pos.fpnl(price, spec.multiplier)
+                future_fpnl += f         # 进 NAV（仅期货部分）
+                fpnl_all += f            # [新增] 2026-09-17 也进对外 fpnl
                 pos_snap = PositionSnapshot(
                     symbol=symbol, side=side,
                     volume=pos.volume, volume_today=pos.volume_today,
@@ -1126,6 +1151,10 @@ class AccountManager(_OrderMixin):
 
             # 股票：市值计入 NAV
             total_assets += pos.volume * price
+            stock_mv += pos.volume * price          # [新增] 2026-09-17 同一份市值单独留档
+            # [新增] 2026-09-17 股票浮盈也进对外 fpnl（对齐掘金 Cash.fpnl = sum(each position fpnl)）
+            #   ⚠ 但**不进 NAV** —— 股票浮盈已含在现价市值里，再进 NAV 会双算
+            fpnl_all += pos.fpnl(price)
             pos_snap = PositionSnapshot(
                 symbol=symbol, side=side,
                 volume=pos.volume, volume_today=pos.volume_today,
@@ -1133,14 +1162,17 @@ class AccountManager(_OrderMixin):
             )
             pos_snapshots[(symbol, side)] = pos_snap
 
-        total_assets = round(total_assets + total_fpnl, 2)
+        total_assets = round(total_assets + future_fpnl, 2)
         snapshot = AccountSnapshot(
             balance=self.balance,
             nav=total_assets,
             created_at=created_at,
             positions=pos_snapshots,
             used_bail=self._get_used_bail(),
-            fpnl=round(total_fpnl, 2),
+            # [变更] 2026-09-17 改为"全部持仓浮盈（含股票）"，对齐掘金 Cash.fpnl = sum(each position fpnl)
+            #   ⚠ NAV 仍用 future_fpnl（仅期货）计算 ⇒ NAV 值逐位不变
+            fpnl=round(fpnl_all, 2),
+            market_value=round(stock_mv, 2),      # [新增] 2026-09-17
         )
         self.snapshots.append(snapshot)
 
@@ -1226,8 +1258,12 @@ class AccountManager(_OrderMixin):
 
         if side == OrderSide.Buy:
             total_cost = round(volume * price + total_fee, 2)
-            if self.balance < total_cost:
-                print(f"订单 {order_id} 买入 {symbol} 失败，资金不足。需要 {total_cost}，可用资金 {self.balance}")
+            # [修复] 2026-09-17 混用场景：balance 可能含期货已占用保证金，按真实可用资金校验
+            #   ⚠ 必须**无条件**核算：available ≤ balance，只在"余额不足"时才查会漏掉
+            #   available < total_cost ≤ balance 的中间地带（纯股票账户 available == balance → 零行为变化）
+            available = self._get_available_cash()
+            if available < total_cost:
+                print(f"订单 {order_id} 买入 {symbol} 失败，资金不足。需要 {total_cost}，可用资金 {available}")
                 return 0
             self.balance = round(self.balance - total_cost, 2)
             pos = self.positions.get(key)
@@ -1264,7 +1300,7 @@ class AccountManager(_OrderMixin):
         return volume
 
     # [新增] 2026-08-04 期货支持：核心逻辑见 _OrderMixin（AccountManager/FastAccount 共享）
-    #   账务模型：保证金不进出 cash，NAV = cash + 浮盈，详见 mixin 注释。
+    #   账务模型：保证金不进出 cash，NAV = cash + 股票市值 + 期货浮盈，详见 mixin 注释。
     # [重构] 2026-08-04 期货方法已移入 _OrderMixin，此处仅覆写成交记录 hook。
 
     def _record_future_trade(self, symbol: str, volume: int, side: int,
@@ -1324,24 +1360,48 @@ class AccountManager(_OrderMixin):
 
         used_bail = getattr(snapshot, 'used_bail', 0.0)
         fpnl = getattr(snapshot, 'fpnl', 0.0)
+        market_value = getattr(snapshot, 'market_value', 0.0)   # [新增] getattr 兼容旧快照对象
         return self._account_dict(snapshot.balance, snapshot.nav, snapshot.created_at,
-                                  used_bail=used_bail, fpnl=fpnl)
+                                  used_bail=used_bail, fpnl=fpnl, market_value=market_value)
 
     def _account_dict(self, balance: float, nav: float, created_at: datetime,
-                      used_bail: float = 0.0, fpnl: float = 0.0) -> Dict:
+                      used_bail: float = 0.0, fpnl: float = 0.0,
+                      market_value: float = 0.0) -> Dict:
         """构造 get_account 返回字典（三分支共用，消除重复）。
 
-        字段对齐掘金 Cash：balance/nav/available + 期货扩展(used_bail/fpnl/risk_ratio)
+        字段对齐掘金 Cash（官网 12 字段中的 6 个）：balance / nav / available / fpnl / market_value / order_frozen
+          ✅ `fpnl` 已于 2026-09-17 对齐掘金口径 = `sum(each position fpnl)`（**含股票**）
+             ⚠ 但它与 `nav` **解耦**：`nav` 只用**期货**浮盈（股票浮盈已含在 `market_value` 内，再进会双算）
+        ft2 扩展字段：`used_bail`（protobuf 有、官网 Cash 表未列）· `risk_ratio`（自创）
+
+        [口径] 2026-09-17 本字典所有字段均来自**快照**（滞后 ≥1 bar），是"策略在该时刻可见的
+        信息"视图。与实时口径 `_get_available_cash()` 同名不同值 —— 策略**不要**用本字典的
+        `available` 反推"还能买多少手"（会拿到滞后值），算手数请走 `order_target_*` 系列。
+
+        [恒等式] 2026-09-17（`fpnl` 改含股票后，`nav` 表达式随之调整）：
+          - `nav = balance + Σ股票成本 + fpnl`，其中 `Σ股票成本 = Σ(get_position() 的 vwap × volume)`
+            （⚠ `fpnl` 含股票 ⇒ **不能**与 `market_value` 同式，否则双算；股票成本的原料在 `get_position()`）
+          - `available = balance - used_bail - order_frozen`（**不含浮盈**，CTP 口径，禁止浮盈加仓）
+        ⚠ 无快照分支（`get_account` 前两个 return）时 `nav` 退化为 `balance`，故 `market_value` / `fpnl`
+          取默认 0，以保持上述恒等式成立。
         """
         return {
             'balance': balance,
             'nav': nav,
             'created_at': created_at,
             # [新增] 2026-08-04 期货字段：可用资金/已用保证金/浮动盈亏/风险度
-            'available': round(balance - used_bail - self.frozen, 2),
+            # [修复] 2026-09-17 股票资金校验改用实时口径 _get_available_cash()（本字段为快照视图）
+            'available': round(balance - used_bail - self.order_frozen, 2),
             'used_bail': used_bail,
             'fpnl': fpnl,
             'risk_ratio': round(used_bail / nav, 4) if nav > 0 else 0.0,
+            # [改名+新增] 2026-09-17 `frozen` → `order_frozen`（对齐 gm Cash.order_frozen = 冻结资金）：
+            #   纳入输出使恒等式 `available = balance - used_bail - order_frozen` 可自证（恒为 0）
+            'order_frozen': round(self.order_frozen, 2),
+            # [新增] 2026-09-17 仓位管理基座（对齐 gm Cash.market_value）：
+            #   ⚠ 它**不参与 nav 计算**（nav 用"股票现价市值 + 期货浮盈"，而 fpnl 已含股票 ⇒ 代入会双算）
+            #   用途 = 仓位管理（占比 = market_value_i / nav）与"现价口径"查看
+            'market_value': market_value,
         }
 
     def get_position(self, symbol: str = None, side: int = None) -> List[Dict]:
@@ -1487,7 +1547,7 @@ class FastAccount(_OrderMixin):
 
     fee_config 从 AccountManager 继承，与 full 模式共享同一费源。
     [新增] 2026-08-04 期货支持：核心逻辑复用 _OrderMixin，
-      持仓 Position 对象（统一 (symbol, side) 表），账务与 AccountManager 完全一致（NAV=balance+浮盈）。
+      持仓 Position 对象（统一 (symbol, side) 表），账务与 AccountManager 完全一致（NAV = balance + 股票市值 + 期货浮盈）。
     """
 
     __slots__ = ('balance', 'positions', 'fee_config', 'future_config', 'daily_assets',
@@ -1581,12 +1641,13 @@ class FastAccount(_OrderMixin):
     def mark(self, date=None):
         """记录当日净值到 daily_assets。优先读 _latest_prices 缓存，兜底 _get_price。
 
-        [新增] 2026-08-04 期货持仓按浮盈计入 NAV（对齐 AccountManager：NAV = cash + 浮盈）。
+        [新增] 2026-08-04 期货持仓按浮盈计入 NAV
+        （对齐 AccountManager：NAV = balance + 股票现价市值 + 期货浮盈）。
         """
         if date is None:
             date = context.now.date()
         nav = self.balance
-        fpnl = 0.0
+        future_fpnl = 0.0       # 仅期货浮盈（内部 NAV 用）；⚠ 对外 `fpnl` 字段**含股票**，两者**不同义**
         # [重构] 2026-08-04 深度B：统一遍历 (symbol, side) → Position
         for (sym, _side), pos in self.positions.items():
             # [优化] 2026-06-21 优先读引擎注入的 bar 价格缓存
@@ -1602,10 +1663,10 @@ class FastAccount(_OrderMixin):
                         spec = self._get_contract(sym)
                     except ValueError:
                         continue
-                    fpnl += pos.fpnl(price, spec.multiplier)
+                    future_fpnl += pos.fpnl(price, spec.multiplier)
                 else:
                     nav += pos.volume * price
-        nav += fpnl
+        nav += future_fpnl
         self.daily_assets[date] = round(nav, 2)
 
     # ── 下单 (逻辑由 _OrderMixin 统一提供，此处仅覆写股票执行层 hook) ──
@@ -1646,8 +1707,12 @@ class FastAccount(_OrderMixin):
 
         if side == OrderSide.Buy:
             total_cost = round(volume * price + total_fee, 2)
-            if self.balance < total_cost:
-                print(f"FastAccount 买入 {symbol} 失败，资金不足。需要 {total_cost}，可用资金 {self.balance}")
+            # [修复] 2026-09-17 混用场景：balance 可能含期货已占用保证金，按真实可用资金校验
+            #   ⚠ 必须**无条件**核算：available ≤ balance，只在"余额不足"时才查会漏掉
+            #   available < total_cost ≤ balance 的中间地带（纯股票账户 available == balance → 零行为变化）
+            available = self._get_available_cash()
+            if available < total_cost:
+                print(f"FastAccount 买入 {symbol} 失败，资金不足。需要 {total_cost}，可用资金 {available}")
                 return 0
             self.balance = round(self.balance - total_cost, 2)
             pos = self.positions.get(key)
@@ -1688,7 +1753,7 @@ class FastAccount(_OrderMixin):
     def get_account(self, query_time=None):
         """返回账户概览。nav = balance + 股票市值 + 期货浮盈，优先读 _latest_prices 缓存。"""
         nav = self.balance
-        fpnl = 0.0
+        future_fpnl = 0.0       # 仅期货浮盈（内部 NAV 用）；⚠ 对外 `fpnl` 字段**含股票**，两者**不同义**
         for (sym, _side), pos in self.positions.items():
             price = self._latest_prices.get(sym)
             if price is None:
@@ -1702,10 +1767,10 @@ class FastAccount(_OrderMixin):
                         spec = self._get_contract(sym)
                     except ValueError:
                         continue
-                    fpnl += pos.fpnl(price, spec.multiplier)
+                    future_fpnl += pos.fpnl(price, spec.multiplier)
                 else:
                     nav += pos.volume * price
-        return {'balance': self.balance, 'nav': round(nav + fpnl, 2)}
+        return {'balance': self.balance, 'nav': round(nav + future_fpnl, 2)}
 
 
 # ============================================================================

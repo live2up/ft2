@@ -2,7 +2,15 @@
 
 > 回测引擎核心 + HTML 报告（已融合 notebook 模块）
 >
-> **版本：v3.0 | 更新日期：2026-08-04**
+> **版本：v3.0 | 更新日期：2026-09-17**
+
+**本轮变更（2026-09-17）：**
+
+1. **资金校验口径统一**：股票买入校验 / `order_percent` 股票买入截断由 `balance` 改为实时 `_get_available_cash()`（`AccountManager` + `FastAccount` + `order_percent` 共 3 处，**无条件核算**）→ 修掉"混用账户中股票买入吃掉期货保证金 → 合约端穿仓 + NAV 虚高"。纯股票账户 `available == balance` ⇒ 结果逐位不变。详见 §2.1「资金校验口径」
+2. **新增输出字段（纯记录性改动，算法零改动）**：`get_account()` 新增 `market_value`（股票持仓现价市值，对齐 gm `Cash.market_value`）· `frozen` 改名 `order_frozen`（对齐 gm `Cash.order_frozen`）。`market_value` 是**仓位管理的基座**（占比 = `market_value_i / nav`）
+3. **`fpnl` 口径对齐掘金**：`get_account()['fpnl']` 由「仅期货」改为 **`Σ全部持仓浮盈`（含股票）**，对齐掘金 `Cash.fpnl = sum(each position fpnl)`。
+   ⚠ `fpnl` 与 `nav` **解耦** —— `nav` 的计算路径**未变**（仍用"股票现价市值 + 期货浮盈"）⇒ **回测数字逐位不变**（已用探针 + 3 条回归验证）；
+   但 `nav = balance + market_value + fpnl` **不再成立**（会双算股票浮盈），正确式为 `nav = balance + Σ股票成本 + fpnl`（见下）
 
 ---
 
@@ -135,10 +143,10 @@ def on_bar(self, context, bars):
     # 查询（返回类型对齐 gm：一律 dict / List[Dict]，字段名对齐 gm）
     account.get_position(symbol)  # List[Dict]: [{symbol, side, volume, volume_today, vwap}, ...]
     account.get_orders()          # List[Dict]: 字段对齐 gm Order (order_id/symbol/side/position_effect/volume/price/filled_volume/filled_vwap/filled_amount/filled_commission/created_at)
-    account.get_account()         # {'balance','nav','available','used_bail','fpnl','risk_ratio'} (字段对齐掘金 Cash)
+    account.get_account()         # {'balance','nav','available','used_bail','fpnl','risk_ratio','order_frozen','market_value'} (字段对齐掘金 Cash；恒等式各项可自证)
 ```
 
-> **字段命名规范（2026-08-04 对齐掘金 myquant.cn）**：`balance`=账面资金(Cash.balance)、`vwap`=持仓加权均价(Position.vwap)、`fpnl`=浮动盈亏(Cash.fpnl)、`used_bail`=已用保证金(Cash.used_bail)、`filled_commission`/`filled_amount`=成交手续费/金额(Order 回报)。下单参数顺序对齐掘金 `(symbol, 数量, side, order_type, position_effect, price)`，目标持仓用 `position_side`。
+> **字段命名规范（2026-08-04 对齐掘金 myquant.cn；2026-09-17 补 `order_frozen`）**：`balance`=账面资金(Cash.balance)、`vwap`=持仓加权均价(Position.vwap)、`fpnl`=浮动盈亏(Cash.fpnl，f=floating)、`used_bail`=已用保证金(Cash.used_bail)、`order_frozen`=冻结资金(Cash.order_frozen)、`filled_commission`/`filled_amount`=成交手续费/金额(Order 回报)。下单参数顺序对齐掘金 `(symbol, 数量, side, order_type, position_effect, price)`，目标持仓用 `position_side`。
 
 - **AccountManager**: 完整账户，快照聚合 + TradeRecord + FIFO 平仓匹配
 - **FastAccount**: 轻量账户，通过 `context.data()` 缓存获取价格，自动扣费+记录净值
@@ -195,15 +203,72 @@ def on_bar(self, context, bars):
     account.order_target_percent('RB2510.SHF', 0.5, PositionSide.Short)
 ```
 
-**期货账务模型（保证金不进出 balance，NAV = balance + 浮盈）：**
+**期货账务模型（保证金不进出 balance，NAV = balance + 股票市值 + 浮盈）：**
 
 | 字段 | 口径 |
 |------|------|
 | `balance` | 账面资金 = 初始 + 已实现盈亏 - 手续费，保证金不进出 |
+| `market_value` | **股票持仓现价市值** = Σ股票(volume × price)（对齐 gm `Cash.market_value`；期货不贡献市值、只贡献 `fpnl`） |
 | `used_bail` | 已用保证金（遍历持仓按现价动态计算，支持 margin_ratio_near 分级） |
-| `fpnl` | 未平仓浮动盈亏（按现价重估，空头方向正确） |
-| `available` | balance - used_bail - frozen |
-| `nav` | balance + fpnl（真实权益） |
+| `fpnl` | 浮动盈亏 = **全部持仓**之和（含股票，对齐掘金 `Cash.fpnl = sum(each position fpnl)`）<br>⚠ 与 NAV **解耦** —— NAV 只用**期货**部分（股票浮盈已含在市值里） |
+| `order_frozen` | 冻结资金（对齐 gm `Cash.order_frozen`，官网原文即"冻结资金"；当前恒为 0） |
+| `available` | balance - used_bail - order_frozen（**不含浮盈**） |
+| `nav` | balance + 股票现价市值 + 期货浮盈（真实权益）<br>⚠ **不可写** `balance + market_value + fpnl`（`fpnl` 含股票 ⇒ 双算），正确恒等式见下 |
+
+**字段层级（一眼看清谁包含谁）：**
+
+```
+nav（总权益）──┬─ balance（现金）
+               │     ├─ available    ← 能自由动用
+               │     └─ used_bail    ← 被期货保证金锁住（仍是你的钱）
+               ├─ 股票现价市值      ← 对应 `market_value` 字段（= 股票成本 + 股票浮盈）
+               └─ 期货浮动盈亏
+```
+
+- `nav` 的**三个加数**：`balance` + **股票现价市值** + **期货浮盈**
+- ⚠ `used_bail` / `order_frozen` **不在 `nav` 公式里** —— 它们是 `balance` 的**内部划分**（与 `available` 平级），
+  只回答"这笔现金能不能动用"，不参与权益计算 ⇒ **不存在保证金双算**
+- ⚠ **股票浮盈不单列进 NAV**，隐含在市值里 —— 股票全额买入、成本已从 `balance` 扣走（现价市值直接计入即可）；
+  **期货**成本不从 `balance` 扣 ⇒ 加名义市值会双算，只能加相对开仓价的差额
+  ⇒ 两种标的的差异是**两套账务模型的必然结果**（现货"扣本金" vs 合约"只标记"），非刻意设计
+- ⚠⚠ **`fpnl` 字段与 NAV 解耦**（2026-09-17）：`fpnl = Σ全部持仓浮盈`（**含股票**，对齐掘金、可加总），
+  而 NAV 只用**期货**浮盈 ⇒ **不可写 `nav = balance + market_value + fpnl`**（会双算股票浮盈）；
+  正确恒等式见下（用"股票成本"而非"市值"）
+
+> 例：初始 100 万 → 期货开空占用保证金 35 万 + 股票买入 50 万
+> `balance 500,000 + 股票成本 500,000 + fpnl 0 = nav 1,000,000`；`available = 500,000 − 350,000 = 150,000`
+
+**账目恒等式（2026-09-17；`fpnl` 改含股票后 nav 表达式随之调整）：**
+
+```
+nav       = balance + Σ股票成本 + fpnl       Σ股票成本 = Σ(get_position() 的 vwap × volume)
+available = balance - used_bail - order_frozen
+```
+
+> 用途：`available` 那条**在 `get_account()` 返回值内即可对账**；
+> `nav` 那条的"股票成本"原料在 `get_position()` 里（`vwap` × `volume`）——
+> ⚠ `market_value` **不能**代入该式（它含股票浮盈，会与 `fpnl` 双算）。
+> `market_value` 同时是**仓位管理**的基座（占比 = `market_value_i / nav`）。
+
+**资金校验口径（2026-09-17 统一）—— 股票 / 期货 / 混用账户共用同一条公式：**
+
+| 场景 | 口径 |
+|------|------|
+| 股票买入校验、`order_percent` 股票买入截断 | **实时** `_get_available_cash()` |
+| 期货开仓验资 | **实时** `_get_available_cash()` |
+| `get_account()['available']` | **快照**（滞后 ≥1 bar），"当时可见信息"视图 |
+
+- `_get_available_cash() = balance - used_bail - order_frozen`，对**纯股票 / 纯期货 / 混用**三种账户同时成立：
+  股票占用体现为 `balance` 减少（买入扣本金），期货占用体现为 `used_bail` 上升（balance 不减）
+- ⚠ **必须无条件核算**：`available ≤ balance` ⇒ "余额充足"**不能**推出"可用充足"。只在 `balance < cost` 时才查
+  available 会漏掉 `available < cost ≤ balance` 的**中间地带** —— 正是"混用账户买满仓"的情形（已用探针 `tmp/_mixed_account_cash_probe.py` 用例④固化）
+- 核算成本：账户**有合约持仓**时每笔股票买入多一次持仓遍历取价；纯股票账户 `_get_used_bail()` 对每个持仓
+  立即 `continue` 短路 ⇒ 开销近似为零
+- **不含浮盈**（CTP 口径：浮盈结算前不可用于开仓）→ 禁止浮盈加仓；含浮盈的权益口径是 `nav`
+- ⚠ 策略**不要**用 `get_account()['available']` 反推"还能买多少手"（拿到的是滞后值），算手数走 `order_target_*` 系列
+- **只保留一个"可用"字段**：`available`（可用资金 = 可用保证金，资金口径同义，对齐掘金公开 API 只暴露 `available`）；
+  品种相关的"还能开多少名义仓"用方法算（`available / (price × multiplier × margin_ratio)`），不设字段
+  —— 因不同品种 margin_ratio 不同，"可用保证金"若指名义额度则归一不成单值
 
 **下单返回（对齐 gm `List[Dict]`）：**
 - 成功：`[{symbol, side, position_effect, position_side, order_type, volume, price, filled_volume, filled_vwap, filled_amount, filled_commission, created_at}]`
@@ -234,6 +299,7 @@ account.order_volume('000300.SH', 100, OrderSide.Buy,  position_effect=PositionE
 - **参数（只保留影响回测结果的）**：`multiplier` 合约乘数（1 = 1 点 1 元）、`margin_ratio` 保证金比例（1.0 = 1:1 全额无杠杆，0.10 = 10 倍杠杆）
 - 规格由模块级 `shortable_spec()` **单一来源**产出（此前 account 默认 0.10 / backtest 默认 1.0 两处漂移，导致同一动作走不同入口得到不同杠杆）
 - ⚠ **注册后该品种做多也走合约账务**（`_has_contract` 按 symbol 路由、不看方向）→ 注册品种建议只用于做空，避免同账户内费率口径不一致
+- ⚠ **同账户混用"股票多头 + 合约空头"**（如个股多头 + 指数空头对冲）：两侧共用同一实时可用资金 —— 合约空头占用的保证金会**真实约束**股票买入（2026-09-17 修复；此前股票买入只看 `balance`，会把已冻结的保证金花掉 → 合约端穿仓 + NAV 虚高）。若策略期望"两笔钱互不干扰"，请拆成两个 Engine / 两个账户
 - ⚠ **`position_effect` 一律用关键字**：签名第 4 位是 `order_type`，位置传 `PositionEffect.Close` 会落到 `order_type` 位（`Close`=2 恰好 = `OrderType.Market`）→ **静默开多**而非平空
 - `price_tick` / `exchange` / `margin_ratio_near` 未暴露：前两者是纯交易规则元数据（回测按市价成交、时段由数据 `eob` 驱动），后者只对**有交割日**的期货合约生效（指数无交割日 → 恒用基准费率）；真做期货合约请用 `register_contract()`
 

@@ -100,7 +100,8 @@ class MyStrategy:
   - 期货校验不过 / 未成交 → 返回 **`[]`**（判空即可）
   - 股票路径参数或资金不足 → **抛 `ValueError`**（`Calculated order volume is zero` / `Percent must be between -1 and 1`）
 - `get_position(sym)` → `List[Dict]` `[{symbol, side, volume, vwap, ...}]`，空仓 `[]`
-- `get_account()` → `{balance, nav, created_at, available, used_bail, fpnl, risk_ratio}`
+- `get_account()` → `{balance, nav, created_at, available, used_bail, fpnl, risk_ratio, order_frozen, market_value}`
+  （`fpnl` = **全部持仓**浮盈，含股票；`market_value` = 股票现价市值；`nav` **不含** `fpnl` 的股票部分，勿用 `balance+market_value+fpnl` 推 nav）
 - 引擎在 `on_bar` 后自动 `mark()` 记净值，**策略无需手动调**
 
 ### 2.4 链式配置全表
