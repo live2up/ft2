@@ -20,7 +20,7 @@
 **本轮追加（2026-09-18）—— 两融无感化（注册表 → 覆盖表）：**
 
 1. **未注册标的直接可用**：`credit_buying_on_margin` / `credit_short_selling` 不再拒绝未注册标的——规格即时回落账户级 `credit_config`（默认费率/比例 + 全部放行）；调用本身即完整声明
-2. **`register_credit` 降级为可选（纯参数覆盖表）**：如 `register_credit(sym, fin_rate=0.05)` 只覆盖费率，未给的参数保持账户级默认；**[去资格化] 不做品种资格管理**（原 `marginable`/`shortable` 开关已删除——回测框架不模拟券商两融名单，想限制就在策略层不调用 `credit_*`）
+2. **[统一参数] `register_credit` 已删除（2026-09-18 晚）** —— 用户裁定"两融以统一参数为主，覆盖场景没有必要"：参数唯一来源 = 账户级 `credit_config`（初始化传入或运行时 `ctx.account.credit_config.update(...)`）；`default_pledge_rate` 两档折算率合并为 `pledge_rate`（0.70）。信用层仍**无感**（`credit_*` 调用即声明）；**[去资格化] 不做品种资格管理**（无 marginable/shortable 开关，想限制就在策略层不调用）
 3. **判定基准迁移到台账**：`_position_nav_parts` / `_credit_liability` / `_get_available_cash` 的"信用仓"判定从注册表 → 方向/台账（未注册融券的估值、负债、冻结扣减全部正确）
 4. **互斥硬闸保留并升级**：合约账务品种 ⇄ `credit_*` 双向拒绝；`register_shortable/register_contract` 排除判定扩为"注册表 **或** 台账已 engage"（拦"无感用两融后再注册合约"的绕过路径）
 5. 验证：两融探针 **42/42**（场景 D 无感 · D5 互斥台账判定 · B4 互斥闸）· 规范探针 24/24 · smoke · mixed 全绿
@@ -39,7 +39,7 @@
 
 **上轮变更（2026-09-18）—— 两融信用层一次构建（普通 + 期货 + 两融三账务模型并存）：**
 
-1. **账户架构**：不新增账户类 —— `register_credit()` 注册两融标的（`_credit_specs`），与 `_contracts`（期货）分流三种账务模型（现货扣本金 / 合约保证金式 / 信用负债式）；**同 symbol 双注册显式报错**（`register_shortable` / `register_contract` / `register_credit` 三侧互斥）
+1. **账户架构**：不新增账户类 —— ~~`register_credit()` 注册两融标的（`_credit_specs`）~~ **[统一参数] 2026-09-18 晚 已删除**（参数 = 账户级 `credit_config`），与 `_contracts`（期货）分流三种账务模型（现货扣本金 / 合约保证金式 / 信用负债式）；**同 symbol 互斥显式报错**（`register_contract` 查台账 → 拒；`credit_*` 查合约账务 → 拒）
 2. **账务内核唯一化**：`_position_nav_parts()` = 全账户权益贡献唯一来源，`nav = balance + Σ nav_add − liability`（融资买入的持仓与普通持仓同分支，杠杆只进负债台账）
 3. **两融 API（函数名对齐 gm credit_*；gm 两融不支持回测 → 无数值对齐对象）**：8 交易（`credit_buying_on_collateral / selling_on_collateral / buying_on_margin / short_selling / repay_cash_directly / repay_share_directly / repay_share_by_buying_share / repay_cash_by_selling_share`）+ 3 查询（`credit_get_cash / credit_get_contracts / credit_get_borrowable_instruments`）
 4. **`get_account()` +3 字段**：`liability`（总负债）· `maintain_ratio`（维持担保比例）· `interest_accrued`（累计利息）—— 未启用信用层时恒 0，**现有路径逐位不变**（smoke + 3 探针验证）
@@ -361,10 +361,11 @@ account.order_volume('000300.SH', 100, OrderSide.Buy,  position_effect=PositionE
   探针：`tmp/_order_api_spec_probe.py`（12 用例 × full/fast）· 迁移差异细则见 `docs/ft2与掘金gm对齐全景对照.md` §3.1
 - `price_tick` / `exchange` / `margin_ratio_near` 未暴露：前两者是纯交易规则元数据（回测按市价成交、时段由数据 `eob` 驱动），后者只对**有交割日**的期货合约生效（指数无交割日 → 恒用基准费率）；真做期货合约请用 `register_contract()`
 
-### 2.3 两融信用层 — `register_credit` / `credit_*`（2026-09-18 新增）
+### 2.3 两融信用层 — `credit_*`（2026-09-18 新增；[统一参数] 晚：`register_credit` 已删除）
 
 ```python
-account.register_credit('600000.SH', fin_rate=0.05)   # 可选：注册=参数覆盖（未注册也可直接用，见下）
+# 参数 = 账户级统一（替换原 register_credit）：初始化 credit_config 或运行时 update
+# Engine(init_cash=1e6, credit_config={'fin_rate': 0.05})
 account.credit_buying_on_collateral('600000.SH', 10_000, price=10.0)    # 担保品买入（自有资金）
 account.credit_buying_on_margin('600000.SH', 10_000, price=10.0)        # 融资买入（杠杆，balance 不动）
 account.credit_short_selling('600000.SH', 10_000, price=10.0)           # 融券卖出（做空，卖出所得冻结）
@@ -383,14 +384,13 @@ account.credit_get_cash()   # asset/liability/marginavl/ftotaldebts/dtotaldebts/
   融资/融券**开仓**额度走 `_calc_credit_margin()`（必扣期货 `used_bail` —— 单账户资金池只有一笔）
 - **普通 `order_*` 在信用标的上 = 担保品买卖**（Long 侧）；融券开平必须走 `credit_*`
   （对齐 gm"两融是独立函数集"的设计；融券持仓不接受普通 Sell）
-- **[无感化+去资格化] 2026-09-18：`credit_*` 无任何准入门槛与资格检验** —— 未注册标的直接可用
-  （规格即时回落账户级 `credit_config`）；`register_credit` 为**可选参数覆盖表**（费率/折算率/保证金
-  比例；**无资格开关**——回测框架不模拟券商两融名单）。判定基准 = **台账**（不是注册表）
-  ⇒ 未注册融券的负债/冻结/估值同样精确
-- **互斥硬闸（不可放宽）**：合约账务品种 ⇄ `credit_*` 双向拒绝；互斥判定 = "注册表 **或** 台账已 engage"
-  （拦"无感用两融后再注册合约"的绕过路径；三侧 register 显式报错）
-- **查询口径差异（无感化）**：`credit_get_contracts`（台账）**会**包含无感使用的标的；
-  `credit_get_borrowable_instruments`（遍历 `_credit_specs`）只列**显式注册**的参数（无资格字段）
+- **[无感化+去资格化+统一参数] 2026-09-18：`credit_*` 无任何准入门槛与资格检验** —— 任何标的
+  直接可用（规格即时取账户级 `credit_config`，**唯一参数来源**；`register_credit` 已删除）。
+  判定基准 = **台账** ⇒ 融券的负债/冻结/估值精确
+- **互斥硬闸（不可放宽）**：合约账务品种 ⇄ `credit_*` 双向拒绝；互斥判定 = **台账已 engage**
+  （拦"先用两融（无感）、再注册合约账务"的绕过路径；`credit_*` 侧查 `_has_contract` 兜另一方向）
+- **查询口径**：`credit_get_contracts` = 逐笔负债台账；`credit_get_borrowable_instruments` = **恒返回 []**
+  （回测无名单/资格概念——保留函数名对齐 gm 接口面）
 - 不调用任何 `credit_*` 时信用层完全不激活 ⇒ 现有股票/期货路径**逐位不变**（已回归验证）
 
 ---

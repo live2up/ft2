@@ -156,7 +156,7 @@ credit_repay_cash_by_selling_share(symbol, volume, price=None, note='') # 卖券
 
 ### 3.4 注册 —— ft2 独有（gm 无对应，属柜台概念）
 
-`register_contract`（完整期货规格）· ~~`register_shortable`~~（**2026-09-18 删除** → 账户类型分流：`futures` 型（**显式声明**）指数合约口径、免注册；默认 `stock` = 指数现货——指数代 ETF 主场景；自定义规格用 `future_config['contracts']`）· `register_credit`（两融**参数覆盖表**，**[无感化+去资格化] 2026-09-18** —— 未注册标的调 `credit_*` 即时回落账户级默认；无准入/资格开关，资格由策略自控）。
+`register_contract`（完整期货规格）· ~~`register_shortable`~~（**2026-09-18 删除** → 账户类型分流：`futures` 型（**显式声明**）指数合约口径、免注册；默认 `stock` = 指数现货——指数代 ETF 主场景；自定义规格用 `future_config['contracts']`）· ~~`register_credit`~~（**2026-09-18 晚 删除** → [统一参数] 参数唯一来源 = 账户级 `credit_config`；[无感化] `credit_*` 调用即声明；无准入/资格开关）。
 gm 靠柜台标的池 + 行情数据接口，**无注册概念**。ft2 的注册表承担"路由分派"（合约账务）+ 规格覆盖；**互斥硬闸** = 合约账务 ⇄ 两融双向拒绝（`_credit_engaged` = 注册表 **或** 台账，三侧 register 显式报错）。
 
 ---
@@ -180,7 +180,7 @@ gm 靠柜台标的池 + 行情数据接口，**无注册概念**。ft2 的注册
    - `get_position()` 补 `price`（§17.3 设计 6 键，唯一待实施项）
    - 两融 2 个查询薄壳（`credit_get_collateral_instruments` / `..._positions`）—— 待定
    - FastAccount `get_account()` 2 键 → 9 键对齐（§17.7 第 7 步待办）
-   - **配置层未接通两融**（2026-09-18 兼容审计发现）：`Backtester` 无 `register_credit()` · `Engine`/`run_fast` 不透传 `credit_config`
+   - **配置层未接通两融**（2026-09-18 兼容审计发现；[统一参数] 晚修订）：`Engine`/`run_fast` **不透传 `credit_config`**（"Backtester 无 register_credit"一项已随该函数删除消解）
      （fast 重建 FastAccount 时只传 `fee_config`/`future_config`）。**[无感化] 2026-09-18 后影响收窄**：注册本身已非必需
      （`credit_*` 直接可用），但**自定义 `credit_config`（费率/风控线）仍只能在 `on_init` 里 `ctx.account.credit_config.update(...)`**
      （full/fast 均有效，已验证）；weight_fn 类无 on_init 的策略仍无法定制两融参数。成本 ~15 行（尾部参数 + 透传）
@@ -199,5 +199,6 @@ gm 靠柜台标的池 + 行情数据接口，**无注册概念**。ft2 的注册
 | 2026-09-18 | **下单必传面规范 v3**（§3.1 重写）：`position_effect` 必传（keyword-only，省略→TypeError）· **删除 `order_type`**（⚖ 声明差异）· `price` 默认改 `0`（逐字同）· 位置陷阱语法级消灭。调用方全量适配（v4/v5 引擎 · 担保品买卖 · 探针 6 条），纯股票/纯期货数字逐位不变 |
 | 2026-09-18 | **两融无感化 + 去资格化**（用户拍板"不想注册了，无感丝滑"→"回测框架不需要检验品种是否两融标的"）：`credit_*` 取消准入门槛——未注册标的直接可用（规格回落账户级默认）；`register_credit` 降级为**参数覆盖表**并**删除 `marginable`/`shortable` 资格开关**；信用仓判定从注册表**迁移到台账**（`_position_nav_parts`/`_credit_liability`/`_get_available_cash`）；互斥硬闸升级为 `_credit_engaged`（注册表或台账，防绕过）。探针 42/42 |
 | 2026-09-18 | **账户类型（口径分流 + 去注册；[当晚修订] 默认回 `stock`）**：`account_type='stock'`（**默认**——指数代 ETF 主场景 = 现货语义）/ `'futures'`（显式声明：指数/期货 → 合约口径、免注册 `Sell+Open` 开空）· 个股 → 现货（现金）· 两融走 `credit_*`（与类型正交）；**删除 `register_shortable`**（account + backtest 双端）→ 替代 = 账户类型声明 / `future_config['contracts']`；个股 `Sell+Open`/`Buy+Close` → 明确拒绝；比例旋钮 `future_config['default_margin_ratio']`。探针 **44/44**（+D 默认段）+ 存量全绿（**指数做空族显式声明后数字逐位一致**） |
+| 2026-09-18 | **[统一参数] `register_credit` 删除**（用户："我的两融基本以统一参数为主，覆盖场景没有必要"）：两融参数唯一来源 = 账户级 `credit_config`；`default_pledge_rate` 两档折算率合并为 `pledge_rate`（0.70）；`credit_get_borrowable_instruments` 退化为恒空（保留 gm 函数名）；互斥判定收敛为**台账单源**（`_credit_engaged`）；顺修快照 `available` 的 `_credit_specs` 旧守卫（无感融券同样扣冻结，与实时口径一致）。探针 **38/38** + 存量全绿 |
 | 2026-09-18 | **兼容性审计**（针对此前版本）：零破坏结论 —— 无改名/无删参/新字段纯增量（`getattr` 兜底）· `AccountSnapshot` 尾插默认值 · 构造点全关键字或尾参 · 冻结层（signals/v4·v5、factor/v6、pms/v1）与 skills 零感知 · 7 个引擎/账户级探针全绿。登记 2 项功能缺口（见 §五·3） |
 | 2026-09-18 | **`position_effect` 语义守卫**（用户要求"显式赋值，不然 Sell 默认变 Sell+Open 不行"）：已注册品种不传 → `ValueError`（不再静默开空）；股票可省略 ⇒ 冻结层/旧脚本零变化。`order_volume/value/percent` 三入口统一走 `_resolve_position_effect()`。探针 `tmp/_position_effect_guard_probe.py` 14/14；两个旧对照探针（`_sigengine_short_fix_probe`·`_short_order_matrix_probe`）升级为"守卫生效"证据。**撤单类函数经用户裁定不做** —— ⚠ **同日稍后被"下单必传面规范 v3"取代**（见下行：守卫退场，约束上移签名级） |

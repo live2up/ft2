@@ -717,9 +717,8 @@ context.account.order_target_percent('000300.SH', 0.5, PositionSide.Long)
 ## 十二、使用示例（目标形态）
 
 ```python
-# 策略 on_init
-context.account.register_credit('000300.SH', sec_rate=0.086)
-context.account.register_credit('600000.SH', fin_rate=0.056)
+# [统一参数] 2026-09-18 晚：参数在 Engine/账户初始化类给定（无 per-symbol 注册）
+# 例：Engine(init_cash=1e6, credit_config={'sec_rate': 0.086, 'fin_rate': 0.056})
 
 # 策略 on_bar
 # ① 融券做空
@@ -738,11 +737,9 @@ cash = account.credit_get_cash()
 ### 12.1 用指数做"准期货/准两融"的实战参数
 
 ```python
-# 不需要真实期货数据，用已有指数 OHLCV 即可
-context.account.register_credit('000300.SH', sec_rate=0.086)
-
-# 想更贴近期货 → 调高 sec_margin_ratio（如 0.12 模拟期货保证金）
-context.account.register_credit('000300.SH', sec_margin_ratio=0.12)
+# 不需要真实期货数据，用已有指数 OHLCV 即可（[统一参数]：账户级一次性设定）
+Engine(init_cash=1e6, credit_config={'sec_rate': 0.086, 'sec_margin_ratio': 0.12})
+# 或运行时：context.account.credit_config.update({'sec_margin_ratio': 0.12})
 ```
 
 ---
@@ -1426,7 +1423,7 @@ class Account(object):
 | 项 | 变更 |
 |---|---|
 | 未注册标的 | `credit_buying_on_margin` / `credit_short_selling` **直接可用**（规格即时回落 `credit_config`：默认费率/比例 + 全部放行；不写入注册表） |
-| `register_credit` | 降级为**可选参数覆盖表**（覆盖费率/折算率/保证金比例）；**[去资格化] 删除 `marginable`/`shortable` 开关** —— 回测框架不做品种资格检验 |
+| `register_credit` | **[统一参数] 2026-09-18 晚 已删除**（用户："两融基本以统一参数为主"）→ 参数唯一来源 = 账户级 `credit_config`；`default_pledge_rate` 两档折算率合并为 `pledge_rate`；**[去资格化] `marginable`/`shortable` 开关已删** |
 | 判定基准 | "信用仓"判定从注册表 → **方向/台账**：`_position_nav_parts`（非合约 Short=融券）· `_credit_liability`（排除合约空仓）· `_get_available_cash`（冻结按台账扣减）——三处不改会静默算错（空头当资产 / 负债漏计 / 冻结不扣） |
 | 互斥硬闸 | **保留并升级**：合约账务 ⇄ `credit_*` 双向拒绝；排除判定 `_credit_engaged` = 注册表 **或** 台账（拦"无感用两融后再注册合约"的绕过路径） |
 | 资格管理 | **不做（去资格化）**：无任何准入/资格开关；想限制就在策略层不调用 `credit_*`（调用即声明） |

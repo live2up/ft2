@@ -254,15 +254,15 @@ class AccountSnapshot:
     interest_accrued: float = 0.0 # 累计计提利息（融资+融券，懒计提）
 
 
-# [新增] 2026-09-18 两融信用层 —— 账户级默认参数（register_credit 未显式给定时回落至此）
+# [新增] 2026-09-18 两融信用层 —— 账户级默认参数（[统一参数] 2026-09-18 晚：唯一参数来源；
+#   register_credit 已删除，per-symbol 覆盖场景取消——用户裁定"两融以统一参数为主"）
 #   数值取国内两融业务常见中枢：融资 ~5.6%、融券 ~8.6%、担保品折算 70%、融券保证金 80%
 DEFAULT_CREDIT_CONFIG = {
     'fin_rate': 0.056,            # 融资年利率
     'sec_rate': 0.086,            # 融券年利率
-    'pledge_rate': 0.70,          # 担保品折算率（注册标的默认值）
+    'pledge_rate': 0.70,          # 担保品折算率（[统一参数] 2026-09-18 晚：两档 0.70/0.65 合并——原注册档值）
     'fin_margin_ratio': 1.0,      # 融资保证金比例（1.0 = 1:1 无杠杆上限）
     'sec_margin_ratio': 0.80,     # 融券保证金比例
-    'default_pledge_rate': 0.65,  # 未注册两融的股票持仓折算率（仍是资产，仅折算进可用保证金）
     'warn_line': 1.50,            # 维持担保比例警戒线（低于打印警告）
     'close_line': 1.30,           # 平仓线（低于拒绝新开信用仓；不模拟强平，见 §十一 拍板 4）
 }
@@ -272,9 +272,9 @@ DEFAULT_CREDIT_CONFIG = {
 class CreditSpec:
     """两融标的规格数据类 — 费率/折算率/保证金比例（gm 查询接口字段的裁剪版）。
 
-    [新增] 2026-09-18 两融信用层；[无感化] 2026-09-18 起 register_credit() 为**可选覆盖**
-    （未注册标的调用 credit_* 时按账户级默认即时生效），费率/比例缺省回落
-    DEFAULT_CREDIT_CONFIG（账户级 credit_config）。
+    [新增] 2026-09-18 两融信用层；[无感化] 2026-09-18；[统一参数] 2026-09-18 晚：
+    `register_credit` 已删除 → 本类不再落库（per-symbol 表随删），仅由 `_resolve_credit_spec`
+    在调用时**即时构建**，参数全部取自 DEFAULT_CREDIT_CONFIG（账户级 credit_config）。
     [去资格化] 2026-09-18 删除 marginable/shortable —— 回测框架不做品种资格检验
     （券商侧概念；任何标的均可 credit_*，想限制就在策略层不调用）。
 
@@ -694,7 +694,7 @@ class _OrderMixin:
         """
         注册期货合约规格。期货下单前必须注册，否则拒绝成交。
 
-        ⚠ [新增] 2026-09-18 双注册互斥：已注册两融（register_credit）的标的拒绝再注册
+        ⚠ [新增] 2026-09-18 双注册互斥：已进入两融账务（信用台账有负债）的标的拒绝再注册
         合约账务——融券（负债式）与保证金式做空不可混于同一标的。
 
         参数命名对齐掘金官网：multiplier/margin_ratio(get_symbols)、
@@ -712,10 +712,10 @@ class _OrderMixin:
             delisted_date: 最后交易日
         """
         # [新增] 2026-09-18 双注册互斥（合约口径 ⇄ 两融，同一约束）
-        #   [无感化] 2026-09-18：判定扩为"注册表 或 台账已 engage"（拦住无感使用后的再注册）
+        #   [无感化] 2026-09-18 / [统一参数] 当晚：判定 = "台账已 engage"（拦无感使用后的再注册）
         if self._credit_engaged(symbol):
             raise ValueError(
-                f"标的 {symbol} 已进入两融账务（register_credit 或已有信用负债），"
+                f"标的 {symbol} 已进入两融账务（已有信用负债），"
                 f"禁止再注册合约账务——保证金式做空与融券（负债式）不可混于同一标的")
         self._contracts[symbol] = ContractSpec(
             symbol=symbol,
@@ -871,8 +871,10 @@ class _OrderMixin:
     # ========================================================================
     # 两融信用层 [新增] 2026-09-18 —— 负债式账务（担保品 + 融资 + 融券）
     #   与期货层（保证金式）并存的第三条账务模型。
-    #   [无感化+去资格化] 2026-09-18：按**调用**分流（credit_* 即声明），register_credit 降级为
-    #   纯参数覆盖表（无准入注册、无资格开关）；契约约束：与合约账务互斥（_credit_engaged）。
+    #   [无感化+去资格化] 2026-09-18；[统一参数] 2026-09-18 晚：**删除 `register_credit`**——
+    #   按**调用**分流（credit_* 即声明），参数唯一来源 = 账户级 `credit_config`
+    #   （用户裁定：两融以统一参数为主，per-symbol 覆盖场景没有必要）；
+    #   契约约束：与合约账务互斥（_credit_engaged）。
     #
     #   权益恒等式（全账户唯一）：nav = balance + Σ nav_add − liability
     #     - 股票 Long（含融资买入的）: nav_add = +现价市值 —— 融资持仓与普通持仓同分支，
@@ -911,70 +913,33 @@ class _OrderMixin:
 
     # ── 注册与解析 ──
 
-    def register_credit(self, symbol: str, *, fin_rate: float = None, sec_rate: float = None,
-                        pledge_rate: float = None, fin_margin_ratio: float = None,
-                        sec_margin_ratio: float = None) -> CreditSpec:
-        """注册两融标的参数覆盖（**可选**：信用层无感，注册 = 纯参数覆盖表）。
-
-        [无感化] 2026-09-18：调用 `credit_*` 本身即完整声明 —— **未注册标的直接可用**
-        （费率/比例取账户级 `credit_config`）。本函数仅在需要时使用：
-          - **覆盖**：如 `register_credit(sym, fin_rate=0.05)`（只改费率，未给的参数保持默认）
-        [去资格化] 2026-09-18：**不做品种资格管理**（原 marginable/shortable 开关已删除）——
-        回测框架不模拟券商的两融标的名单；想限制就在策略层不调用 `credit_*`。
-
-        ⚠ 同一 symbol 禁止同时注册合约账务（future_config 合约口径 / register_contract，或已有
-          信用台账）——融券（负债式）与保证金式做空是两套账务，混于同一标的会让 available 公式分裂。
-
-        Returns:
-            CreditSpec: 生效规格（含回落后的完整参数）
-        """
-        if self._has_contract(symbol):
-            raise ValueError(
-                f"标的 {symbol} 已注册合约账务（future_config / register_contract），"
-                f"禁止再注册两融——融券（负债式）与保证金式做空不可混于同一标的")
-        cfg = self.credit_config
-        spec = CreditSpec(
-            symbol=symbol,
-            fin_rate=cfg['fin_rate'] if fin_rate is None else fin_rate,
-            sec_rate=cfg['sec_rate'] if sec_rate is None else sec_rate,
-            pledge_rate=cfg['pledge_rate'] if pledge_rate is None else pledge_rate,
-            fin_margin_ratio=(cfg['fin_margin_ratio'] if fin_margin_ratio is None
-                              else fin_margin_ratio),
-            sec_margin_ratio=(cfg['sec_margin_ratio'] if sec_margin_ratio is None
-                              else sec_margin_ratio),
-        )
-        self._credit_specs[symbol] = spec
-        return spec
-
-    def _has_credit(self, symbol: str) -> bool:
-        return symbol in self._credit_specs
+    # [删除] 2026-09-18 晚 `register_credit`（per-symbol 参数覆盖表）—— 用户裁定"两融以统一
+    #   参数为主，覆盖场景没有必要"：参数唯一来源 = 账户级 `credit_config`（初始化传入或
+    #   `ctx.account.credit_config.update(...)`，full/fast 均生效）。信用层仍**无感**：
+    #   调用 `credit_*` 即完整声明。（旧写法 `register_credit(sym, fin_rate=...)`
+    #   → 迁移为 `credit_config={'fin_rate': ...}` 或运行时 update）
 
     def _resolve_credit_spec(self, symbol: str) -> CreditSpec:
-        """取生效的两融规格（[无感化] 2026-09-18，注册表 = 覆盖表）。
+        """取生效的两融规格（[统一参数] 2026-09-18 晚：唯一来源 = 账户级 `credit_config`）。
 
-        - 已 register_credit → 用户规格（费率/折算率/保证金比例覆盖）
-        - 未注册 → **临时默认规格**（费率/比例取账户级 credit_config），
-          不写入注册表 —— 调用 credit_* 本身即完整声明
+        无 per-symbol 覆盖（`register_credit` 已删除）；调用 `credit_*` 本身即完整声明。
         """
-        spec = self._credit_specs.get(symbol)
-        if spec is not None:
-            return spec
         cfg = self.credit_config
         return CreditSpec(
             symbol=symbol,
             fin_rate=cfg['fin_rate'], sec_rate=cfg['sec_rate'],
-            pledge_rate=cfg['default_pledge_rate'],
+            pledge_rate=cfg['pledge_rate'],
             fin_margin_ratio=cfg['fin_margin_ratio'],
             sec_margin_ratio=cfg['sec_margin_ratio'],
         )
 
     def _credit_engaged(self, symbol: str) -> bool:
-        """该标的是否已进入两融账务（注册表 或 台账已有负债）—— 合约互斥判定用（[无感化]）
+        """该标的是否已进入两融账务（**台账已有负债**）—— 合约互斥判定用。
 
-        ⚠ 台账判定用于拦截"先无感使用两融、再注册合约账务"的绕过路径（防账务分裂）。
+        ⚠ 只用台账判定：拦截"先用两融（无感）、再注册合约账务"的绕过路径（防账务分裂）。
+        反方向（合约先声明、两融函数调用）由 `credit_*` / `register_contract` 各自守卫。
         """
-        return (self._has_credit(symbol)                     # 注册表成员（显式注册）
-                or (symbol, PositionSide.Long) in self._credit_ledger
+        return ((symbol, PositionSide.Long) in self._credit_ledger
                 or (symbol, PositionSide.Short) in self._credit_ledger)
 
     # ── 账务内核 ──
@@ -1076,7 +1041,7 @@ class _OrderMixin:
         """保证金可用余额（信用模式的开仓额度口径，对齐 gm credit_get_cash.marginavl）。
 
         marginavl = (balance − 融券冻结所得)                    ← 冻结资金不可用
-                    + Σ(股票现价市值 × 折算率)                  ← 担保品（未注册股票用 default_pledge_rate）
+                    + Σ(股票现价市值 × 折算率)                  ← 担保品（统一 pledge_rate）
                     − Σ(融资本金 × 融资保证金比例)
                     − Σ(融券现价市值 × 融券保证金比例)
                     − 期货 used_bail                            ← ⚠ 单账户资金池只有一笔（拍板 5B）
@@ -1095,19 +1060,15 @@ class _OrderMixin:
                 continue
             if price <= 0:
                 continue
-            spec = self._credit_specs.get(sym)
+            # [统一参数] 2026-09-18 晚：per-symbol 覆盖已删除 → 恒用账户级默认
             if side == PositionSide.Long:
-                pledge = spec.pledge_rate if spec else self.credit_config['default_pledge_rate']
-                marginavl += pos.volume * price * pledge
+                marginavl += pos.volume * price * self.credit_config['pledge_rate']
             else:
-                r = spec.sec_margin_ratio if spec else self.credit_config['sec_margin_ratio']
-                marginavl -= pos.volume * price * r
+                marginavl -= pos.volume * price * self.credit_config['sec_margin_ratio']
         for (sym, side), l in self._credit_ledger.items():
             interest_total += l.interest
             if side == PositionSide.Long:
-                spec = self._credit_specs.get(sym)
-                r = spec.fin_margin_ratio if spec else self.credit_config['fin_margin_ratio']
-                fin_occ += l.principal * r
+                fin_occ += l.principal * self.credit_config['fin_margin_ratio']
         marginavl = marginavl - fin_occ - interest_total - self._get_used_bail()
         return round(marginavl, 2)
 
@@ -1543,16 +1504,13 @@ class _OrderMixin:
         return out
 
     def credit_get_borrowable_instruments(self) -> List[Dict]:
-        """已显式配置的标的参数清单（名称对齐 gm；回测**无资格概念**——所有标的均可两融）。
+        """可融标的清单（名称对齐 gm）——回测**无资格/名单概念**，**恒返回 []**。
 
-        [去资格化] 2026-09-18：不再输出 marginable/shortable；仅列 `register_credit`
-        显式注册的标的（未注册标的即用即走，不入此表）。
+        [统一参数] 2026-09-18 晚：`register_credit`（per-symbol 配置）已删除 → 无"显式配置
+        清单"可列；参数唯一来源 = 账户级 `credit_config`（见 `credit_get_cash`）。
+        保留函数名仅为对齐 gm 接口面。
         """
-        return [{'symbol': s.symbol,
-                 'fin_rate': s.fin_rate, 'sec_rate': s.sec_rate, 'pledge_rate': s.pledge_rate,
-                 'fin_margin_ratio': s.fin_margin_ratio,
-                 'sec_margin_ratio': s.sec_margin_ratio}
-                for s in self._credit_specs.values()]
+        return []
 
     def _calc_future_commission(self, symbol: str, price: float, volume: int,
                                 position_effect: int) -> float:
@@ -1949,11 +1907,10 @@ class AccountManager(_OrderMixin):
                 default_price_tick / default_exchange
                 contracts: {symbol: {...}} 按品种精确覆盖（优先于默认值）
                 解析优先级：register_contract > contracts[symbol] > 默认值
-            credit_config: [新增] 2026-09-18 两融信用层账户级默认参数（不传=全部默认值，
-                未 register_credit 时信用层完全不激活，现有路径零行为变化）：
-                fin_rate/sec_rate（融资/融券年利率）· pledge_rate（担保品折算率）·
-                fin_margin_ratio/sec_margin_ratio（融资/融券保证金比例）·
-                default_pledge_rate（未注册两融的股票折算率）· warn_line/close_line（风控线）
+            credit_config: [新增] 2026-09-18 两融信用层账户级默认参数（**唯一参数来源**，
+                [统一参数] 2026-09-18 晚；不传=全部默认值；未调用 credit_* 时信用层零激活）：
+                fin_rate/sec_rate（融资/融券年利率）· pledge_rate（担保品折算率，统一）·
+                fin_margin_ratio/sec_margin_ratio（融资/融券保证金比例）· warn_line/close_line（风控线）
             account_type: [新增] 2026-09-18 账户类型（口径分流，docs §18.6）：
                 'stock'（默认，[2026-09-18 晚修订]）：纯现货（指数也走现货——指数代 ETF 主场景）；
                     期货品种拒绝（要期货口径请显式声明 'futures'）
@@ -1981,12 +1938,12 @@ class AccountManager(_OrderMixin):
         self.order_frozen: float = 0.0                  # 冻结资金（条件单预留，当前恒为 0）
         # [新增] 2026-08-04 方案A：期货统一默认规格（与 fee_config 平级，run_fast 透传）
         self.future_config: Dict = future_config or {}
-        # [新增] 2026-09-18 两融信用层：账户级默认参数 + 标的注册表 + 负债台账
-        #   credit_config 不传 = 全默认值；未 register_credit 时信用层完全不激活（零行为变化）
+        # [新增] 2026-09-18 两融信用层：[统一参数] 账户级默认 + 负债台账
+        #   credit_config 不传 = 全默认值；未调用 credit_* 时信用层完全不激活（零行为变化）
         self.credit_config: Dict = dict(DEFAULT_CREDIT_CONFIG)
         if credit_config:
             self.credit_config.update(credit_config)
-        self._credit_specs: Dict[str, CreditSpec] = {}                  # (symbol → CreditSpec)
+        # [删除] 2026-09-18 晚：`_credit_specs`（per-symbol 覆盖表）随 register_credit 一并移除
         self._credit_ledger: Dict[Tuple[str, int], CreditLedger] = {}   # ((symbol, side) → CreditLedger)
 
     # ------------------------------------------------------------------------
@@ -2343,7 +2300,7 @@ class AccountManager(_OrderMixin):
             # [修复] 2026-09-17 股票资金校验改用实时口径 _get_available_cash()（本字段为快照视图）
             # [修复] 2026-09-18 信用模式扣减融券冻结所得（否则快照 available 虚高——那笔钱只能买券还券）
             'available': round(balance - used_bail - self.order_frozen
-                               - (self._credit_frozen_proceeds() if self._credit_specs else 0.0), 2),
+                               - self._credit_frozen_proceeds(), 2),
             'used_bail': used_bail,
             'fpnl': fpnl,
             'risk_ratio': round(used_bail / nav, 4) if nav > 0 else 0.0,
@@ -2509,7 +2466,7 @@ class FastAccount(_OrderMixin):
 
     __slots__ = ('balance', 'positions', 'fee_config', 'future_config', 'daily_assets',
                  '_latest_prices', '_contracts', 'account_type',
-                 'credit_config', '_credit_specs', '_credit_ledger')  # [新增] 2026-09-18 两融信用层 + 账户类型
+                 'credit_config', '_credit_ledger')  # [新增] 2026-09-18 两融信用层 + 账户类型
 
     FREQ_ORDER = ['1m', '60s', '5m', '300s', '15m', '900s',
                   '30m', '1800s', '60m', '3600s', '1d']
@@ -2529,11 +2486,11 @@ class FastAccount(_OrderMixin):
         self.daily_assets: Dict = {}  # {datetime.date: nav}
         self._latest_prices: Dict[str, float] = {}  # [优化] 2026-06-21 缓存 bar 价格，避免 _get_price
         self._contracts: Dict[str, ContractSpec] = {}  # [新增] 2026-08-04 合约注册表
-        # [新增] 2026-09-18 两融信用层（⚠ __slots__ 白名单已同步扩展；未 register_credit 时零激活）
+        # [新增] 2026-09-18 两融信用层（⚠ __slots__ 白名单已同步扩展；未调用 credit_* 时零激活）
         self.credit_config: Dict = dict(DEFAULT_CREDIT_CONFIG)
         if credit_config:
             self.credit_config.update(credit_config)
-        self._credit_specs: Dict[str, CreditSpec] = {}                  # (symbol → CreditSpec)
+        # [删除] 2026-09-18 晚：`_credit_specs`（per-symbol 覆盖表）随 register_credit 一并移除
         self._credit_ledger: Dict[Tuple[str, int], CreditLedger] = {}   # ((symbol, side) → CreditLedger)
 
     # ── 价格查询 (读 context.data 缓存) ──
