@@ -510,14 +510,17 @@ OrderStatus      Unknown=0 New=1 PartiallyFilled=2 Filled=3 Canceled=5
 gm:  order_volume(symbol, volume, side, order_type, position_effect, price=0,
                 trigger_type=0, stop_price=0, order_duration=..., order_qualifier=..., account='')
 
-ft2: order_volume(symbol, volume, side, order_type=OrderType.Limit,
-                position_effect=PositionEffect.Open, price=None, note='')
-                ↑ 前 6 个参数顺序完全一致
+ft2: order_volume(symbol, volume, side, *, position_effect, price=0, note='')
+                ↑ 前 3 位顺序一致；effect 起一律关键字（必传）
+                ⚠ [规范 v3] 2026-09-18：order_type 已删除（见 §17.11）
 ```
 
 | 参数 | gm | ft2 | 状态 |
 |------|----|----|------|
-| `symbol / volume / side / order_type / position_effect / price` | ✓ | ✓ | ✅ **顺序一致** |
+| `symbol / volume / side` | ✓ | ✓ | ✅ **位置 1-3 一致** |
+| `position_effect` | 必传 | **必传（keyword-only）** | ✅ 必传面一致（省略均报错） |
+| `order_type` | 必传 | **不设** | ⚖ 声明差异（迁移补/删，见 §17.11） |
+| `price` | `=0` | `=0`（0/None = 当 bar 价） | ✅ 逐字同 |
 | `trigger_type` / `stop_price`（条件单） | ✓ | ✗ | ❌ 未实现（仅期货实盘） |
 | `order_duration` / `order_qualifier` | ✓ | ✗ | ❌ 未实现（仅实盘生效） |
 | `account` | ✓ | ✗ | ❌ 单账户设计 |
@@ -665,6 +668,8 @@ order_volume(symbol, volume, side, order_type, position_effect, price, note)
 | `order_volume(SYM, 100, Buy, position_effect=PositionEffect.Close)` | 正确 | ✓ |
 
 **这是 gm 原生设计**（gm 签名同序），不是 ft2 缺陷。正确姿势：**`position_effect=` 一律用关键字**。
+
+> ⚠ **后向修订（2026-09-18 规范 v3，见 §17.11）**：ft2 已**删除 `order_type`** 并将 `position_effect` 改为 **keyword-only 必传** ⇒ 上表三行位置传参写法（含"碰巧正确"行）现在**一律 `TypeError`**——位置陷阱已被语法级消灭，本表仅存作历史记录。
 
 ### 11b.3 探针实测结果（`tmp/_index_short_probe.py`，可复跑）
 
@@ -1380,6 +1385,36 @@ class Account(object):
 1. **gm 世界里不存在 ft2 的"混用账户"** —— 股票与期货分属两个账户、**两笔独立资金**，期货占用保证金不影响股票账户的 available。ft2 单账户里"股票买入吃掉期货保证金"的 bug（§17.9 修复），在 gm 架构下**结构上不可能发生**
 2. ft2 的单账户混合账务（用户 2026-09-17 拍板"我们的账户是单账户"）= 把 gm 的两个账户合成一笔钱 ⇒ **混用策略的资金数字与 gm 天然不可比**（不是口径没对齐，是账户架构不同）：gm 跑对冲 = 两个账户各配资；ft2 = 一个账户、股票与保证金互相约束
 3. **对齐边界就此清晰**：纯股票策略 / 纯期货策略（单一市场账户）⇒ ft2 与 gm 逐字段可比（nav/available/fpnl 恒等已证）✅；**混用对冲策略** ⇒ 资金约束天然不同，**不应以 gm 数字为基准校验 ft2**
+
+### 17.11 下单必传面规范 v3（2026-09-18 定稿 —— 签名级约束）
+
+**背景**：`position_effect` 的默认值（`Open`）是"单一股票账户时代"的简化——2026-03-24 `2854d72`（首次按 gm 形状重构账户类：文件头"枚举常量-参考掘金SDK规范"）随 `side`/`order_type` 一并引入，当时纯股票、effect 无计算意义；
+账户覆盖期货（2026-08-04）与两融（2026-09-18）后，同一参数变为**语义参数**——默认值从"简化"变成"隐患"（裸 `Sell` 静默变"Sell+Open=开空"，§16 语义陷阱）。
+用户裁定：「按严谨处理，规范看齐，适配兼容，**从根源处理**」⇒ 下列规范**替换** 2026-09-17 的过渡版"语义守卫"（守卫是补丁，签名是根源）。
+
+#### 规范条款（ft2 下单面 · 与 core/AI.md §2 同步）
+
+| # | 条款 | 判据/理由 |
+|---|------|-----------|
+| 1 | `order_volume/value/percent` 签名 = `(symbol, X, side, *, position_effect, price=0, note='')`；`order_target_*` = `(symbol, X, position_side, *, price=0, note='')` | 前 3 位与 gm 同位；其余关键字化，消灭位置错位空间 |
+| 2 | **`position_effect` 必传（keyword-only required）** | **省略会多义**（`Sell+Open`=开空 vs `Sell+Close`=平多）⇒ 全库唯一必传参数 |
+| 3 | **不设 `order_type`**（2026-09-18 删除；gm 必传 ⇒ 声明差异） | 回测**零消费**（无撮合分支、仅记录）+ 与自家 `credit_*`（早已裁剪该参数）一致 + 既有原则"只保留影响回测结果的参数" |
+| 4 | `price` 默认 `0`（gm 逐字同）；0/None = 未指定 → 当 bar 价成交 | 全入口 falsy 合并（`price or self._get_price` 系原设计 DNA）⇒ 与旧 `None` **零行为变化** |
+| 5 | 值域：全品种 4 枚举值；股票（未注册）仅 `Open/Close`（平今/平昨 → `ValueError`）；合约 (side,effect) 组合走 `FUTURE_ORDER_MATRIX` | 必传解决"有没有"，值域解决"对不对" |
+| 6 | 失败形态：省略 effect / 传 order_type / 4+ 位置参 → **原生 `TypeError`**；非法值 → `ValueError`；**无静默退化路径** | **刻意不用 ValueError**——调用侧 `except (ValueError, RuntimeError)` 会静默吞掉；TypeError 才能响亮失败逼适配 |
+
+#### 迁移差异（双向各一行，均响亮报错，写入迁移清单）
+
+| 方向 | 动作 |
+|---|---|
+| ft2 → gm | 补 `order_type=OrderType_Limit`（gm 必传） |
+| gm → ft2 | 删 `order_type=...`（unexpected keyword）；`position_effect` 必须关键字传参 |
+
+#### 实施记录（同批完成，2026-09-18）
+
+- **代码**：6 签名改造 + `_check_position_effect`（值域校验；`_resolve_position_effect` 守卫退场）+ 内部调用全关键字化 + 担保品买卖显式开平（`credit_buying/selling_on_collateral`）+ 记录链去 `order_type` 线程（`TradeRecord.order_type` 字段保留恒 `Limit`，**回执 dict 形状不变**）
+- **消费端**：signals/v4 · factor/v5（补 effect）；signals/v5 · factor/v6 · pms/v1 · skills 模板（本已合规）；探针 6 条同步 + `tmp/_order_api_spec_probe.py` 新建（12 用例 × full/fast = 24/24）
+- **验证**：规范探针 24/24 · smoke · index（nav=1,003,157.89 **逐位一致**）· mixed · fpnl · credit（32/32）· matrix · percent-close · sigengine · planA（9/9）· SigEngine allow_short 真实 run · E2E full/fast（SR 差 0.000）
 
 ---
 

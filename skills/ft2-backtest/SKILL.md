@@ -81,24 +81,29 @@ class MyStrategy:
         holding = bool(pos) and pos[0]['volume'] > 0
 
         if sig > 0 and not holding:
-            account.order_percent('399317.SZ', 1.0, OrderSide.Buy, note="信号开仓")
+            account.order_percent('399317.SZ', 1.0, OrderSide.Buy,
+                                  position_effect=PositionEffect.Open, note="信号开仓")
         elif sig <= 0 and holding:
-            account.order_percent('399317.SZ', 1.0, OrderSide.Sell, note="信号平仓")
+            account.order_percent('399317.SZ', 1.0, OrderSide.Sell,
+                                  position_effect=PositionEffect.Close, note="信号平仓")
 ```
 
-**下单接口（对齐掘金 gm，6 个）**：
+**下单接口（对齐掘金 gm，6 个）· [规范 v3] 2026-09-18**：
 
 | 方法 | 说明 |
 |---|---|
-| `order_percent(sym, pct, side, ...)` | 按账户净值比例 |
-| `order_volume(sym, vol, side, ...)` | 按数量 |
-| `order_value(sym, val, side, ...)` | 按金额 |
-| `order_target_volume/value/percent(...)` | 目标持仓 |
+| `order_percent(sym, pct, side, *, position_effect, price=0, note='')` | 按账户净值比例 |
+| `order_volume(sym, vol, side, *, position_effect, price=0, note='')` | 按数量 |
+| `order_value(sym, val, side, *, position_effect, price=0, note='')` | 按金额 |
+| `order_target_volume/value/percent(sym, X, position_side, *, price=0, note='')` | 目标持仓 |
 
+- **`position_effect` 必传且必须关键字传参**（省略 → `TypeError`）：开多=买+`Open` / 平多=卖+`Close` / 开空=卖+`Open` / 平空=买+`Close`；合约另支持 `CloseToday/CloseYesterday`（股票传 → `ValueError`）
+- **不设 `order_type`**（传了 → `TypeError`；gm 侧必传 ⇒ 迁移时补）；`price=0`（默认）/`None` = 当 bar 价成交
 - 返回 **`List[Dict]`** 委托回报（实测；源码注解仍写 `-> str`，是陈旧注解，别被误导）
-- **失败分两种**，策略里要 **判空 + `try/except` 双保险**，否则一次下单失败会中断整轮回测：
+- **失败分三种**，策略里要 **判空 + `try/except` 双保险**，否则一次下单失败会中断整轮回测：
   - 期货校验不过 / 未成交 → 返回 **`[]`**（判空即可）
   - 股票路径参数或资金不足 → **抛 `ValueError`**（`Calculated order volume is zero` / `Percent must be between -1 and 1`）
+  - 省略/错传 `position_effect`、传 `order_type`、4+ 位置参 → **抛 `TypeError`**（编程错误，须显式修代码）
 - `get_position(sym)` → `List[Dict]` `[{symbol, side, volume, vwap, ...}]`，空仓 `[]`
 - `get_account()` → `{balance, nav, created_at, available, used_bail, fpnl, risk_ratio, order_frozen, market_value}`
   （`fpnl` = **全部持仓**浮盈，含股票；`market_value` = 股票现价市值；`nav` **不含** `fpnl` 的股票部分，勿用 `balance+market_value+fpnl` 推 nav）
@@ -349,9 +354,11 @@ class FeatStrategy:
         holding = bool(pos) and pos[0]['volume'] > 0
         try:                                   # ★ 资金不足会抛 ValueError，非返回 []
             if v > 0 and not holding:
-                acc.order_percent('399317.SZ', 1.0, OrderSide.Buy, note=EXPR)
+                acc.order_percent('399317.SZ', 1.0, OrderSide.Buy,
+                                  position_effect=PositionEffect.Open, note=EXPR)
             elif v <= 0 and holding:
-                acc.order_percent('399317.SZ', 1.0, OrderSide.Sell, note="平仓")
+                acc.order_percent('399317.SZ', 1.0, OrderSide.Sell,
+                                  position_effect=PositionEffect.Close, note="平仓")
         except ValueError as e:
             print(f'[WARN] {context.now.date()} 下单失败: {e}')
 

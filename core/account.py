@@ -309,6 +309,9 @@ class TradeRecord:
     position_effect: int             # 开平标志: 1=开仓, 2=平仓
     position_side: int = PositionSide.Long  # 持仓方向: 1=多, 2=空
     order_type: int = OrderType.Limit  # 委托类型: 1=限价, 2=市价
+                                       #  [规范] 2026-09-18：ft2 下单不设该参数（回测无委托
+                                       #  类型语义），恒为默认值 Limit；保留字段以维持 gm
+                                       #  Order 回报形状（Record/回执 dict 不变）
     filled_commission: float = 0.0   # 成交手续费（对齐 Order.filled_commission）
     order_id: str = ''
     filled_volume: float = 0.0        # 已成交数量（对齐 Order.filled_volume）
@@ -400,20 +403,48 @@ class _OrderMixin:
     # 订单层（签名统一对齐掘金 GM，两端共享）
     # ─────────────────────────────────────────────
 
+    def _check_position_effect(self, symbol: str, position_effect: int) -> None:
+        """position_effect 值域校验（[规范] 2026-09-18 下单必传面规范 v3）。
+
+        - **必传由签名保证**：`position_effect` 为 keyword-only 必传参数（省略 → 原生
+          TypeError "missing 1 required keyword-only argument"）。它是全库**唯一必传**
+          的下单参数——省略会产生多义（Sell+Open=开空 vs Sell+Close=平多）。
+        - 本函数只校验"值对不对"：合法值 = 四枚举之一；
+          **股票/ETF（未注册合约账务）仅允许 Open/Close**（平今/平昨为期货专有概念，
+          股票传入必是误用 → 明确报错）。
+        - 合约的 (side, position_effect) 组合合法性由 _validate_future_order /
+          FUTURE_ORDER_MATRIX 承担（如 Buy+Close 无空头 → 拒绝）。
+        """
+        if position_effect not in (PositionEffect.Open, PositionEffect.Close,
+                                   PositionEffect.CloseToday, PositionEffect.CloseYesterday):
+            raise ValueError(
+                f"Invalid position_effect {position_effect!r} for {symbol}："
+                f"必须为 PositionEffect.Open/Close/CloseToday/CloseYesterday")
+        if not self._has_contract(symbol) and position_effect not in (PositionEffect.Open,
+                                                                      PositionEffect.Close):
+            raise ValueError(
+                f"{symbol} 为股票（未注册合约账务），position_effect 仅支持 Open/Close"
+                f"（平今/平昨为期货概念），收到 {position_effect!r}")
+
     def order_volume(
         self,
         symbol: str,
         volume: int,
         side: int,
-        order_type: int = OrderType.Limit,
-        position_effect: int = PositionEffect.Open,
-        price: float = None,
+        *,
+        position_effect: int,
+        price: float = 0,
         note: str = '',
-    ) -> str:
+    ) -> List[Dict]:
         """按指定数量委托（统一版，AccountManager/FastAccount 共享）。
 
-        参数顺序对齐掘金 GM：order_volume/order_value/order_percent 的通用签名
-        为 (symbol, 数量, side, order_type, position_effect, price)。
+        [规范] 2026-09-18 下单必传面规范 v3（详见 core/AI.md §2.2 / 全景索引 §3.1）：
+        - 前 3 位为位置参数（symbol/volume/side，与 gm 同位）；**其余一律关键字传参**。
+        - **position_effect 必传**（keyword-only required，省略 → 原生 TypeError）：
+          全库唯一必传的下单参数——省略会让 Sell 多义（开空 vs 平多）。
+        - **不提供 order_type**（回测无委托类型语义、全库零消费；gm 侧必传 ⇒ 迁移时补，
+          差异声明见文档）。
+        - price=0 表示未指定 → 以当 bar 价成交（gm 默认同款；0/None 等价）。
 
         期货分叉：side+position_effect 组合校验 → _process_future_order（保证金路径）；
         股票路径：执行层差异走 _process_stock_order hook。
@@ -422,9 +453,8 @@ class _OrderMixin:
             symbol: 交易品种代码
             volume: 委托数量（正数）
             side: 买卖方向，OrderSide.Buy=1买入, OrderSide.Sell=2卖出
-            order_type: 委托类型，OrderType.Limit=限价, OrderType.Market=市价（回测中实际无区别）
-            position_effect: 开平标志，PositionEffect.Open=开仓, PositionEffect.Close=平仓
-            price: 委托价格，默认为当前价格
+            position_effect: 开平标志（必传）：Open/Close；合约另支持 CloseToday/CloseYesterday
+            price: 委托价格；0（默认）= 未指定，以当 bar 价成交
 
         Returns:
             List[Dict]: 委托回报（[重构] 2026-08-04 对齐 gm 下单返回 List[Dict]），
@@ -442,6 +472,9 @@ class _OrderMixin:
         if side not in (OrderSide.Buy, OrderSide.Sell):
             raise ValueError(f"Invalid side value: {side}, must be OrderSide.Buy or OrderSide.Sell")
 
+        # [规范] 2026-09-18 position_effect 必传（签名）+ 值域校验（本函数）
+        self._check_position_effect(symbol, position_effect)
+
         price = price or self._get_price(symbol)
         if price <= 0:
             raise ValueError(f"Invalid price {price} for {symbol}")
@@ -455,52 +488,55 @@ class _OrderMixin:
                 print(f"订单失败: {error}")
                 return []
             filled = self._process_future_order(symbol, volume, side, position_effect,
-                                                order_type, price, note)
+                                                price, note)
         else:
             # 股票路径：执行层由子类提供
             filled = self._process_stock_order(symbol, volume, side, position_effect,
-                                               order_type, price, note)
+                                               price, note)
 
         if not filled:
             return []
-        return self._order_receipt(symbol, volume, side, position_effect, order_type, price, note)
+        return self._order_receipt(symbol, volume, side, position_effect, price, note)
 
     def order_percent(
         self,
         symbol: str,
         percent: float,
         side: int,
-        order_type: int = OrderType.Limit,
-        position_effect: int = PositionEffect.Open,
-        price: float = None,
+        *,
+        position_effect: int,
+        price: float = 0,
         note: str = '',
-    ) -> str:
+    ) -> List[Dict]:
         """按账户净值比例委托（统一版，AccountManager/FastAccount 共享）。
 
-        参数顺序对齐掘金 GM。期货按可用资金×percent 计算手数（_order_percent_future），
-        股票按 nav×percent 计算金额。
+        [规范] 2026-09-18：签名同 order_volume —— 前 3 位位置参数；position_effect 必传
+        （关键字）；不提供 order_type；price=0 未指定 → 当 bar 价成交。
+        期货按账户净值×percent 计算手数（_order_percent_future），股票按 nav×percent 计算金额。
 
         Args:
             symbol: 交易品种代码
             percent: 委托比例，0-1之间（正数）
             side: 买卖方向，OrderSide.Buy=1买入, OrderSide.Sell=2卖出
-            order_type: 委托类型，OrderType.Limit=限价, OrderType.Market=市价
-            position_effect: 开平标志，PositionEffect.Open=开仓, PositionEffect.Close=平仓
-            price: 委托价格，默认为当前价格
+            position_effect: 开平标志（必传）：Open/Close；合约另支持 CloseToday/CloseYesterday
+            price: 委托价格；0（默认）= 未指定，以当 bar 价成交
 
         Returns:
-            str: 订单ID
+            List[Dict]: 委托回报（校验/资金/持仓失败返回 []）
 
         Raises:
-            ValueError: 比例超出范围，或计算出的数量为0
+            ValueError: 比例超出范围，或计算出的数量为0，或 position_effect 非法
         """
         if not 0 < abs(percent) <= 1:
             raise ValueError("Percent must be between -1 and 1 (non-zero)")
 
+        # [规范] 2026-09-18 position_effect 必传（签名）+ 值域校验（提前到计算前报错）
+        self._check_position_effect(symbol, position_effect)
+
         # 合约分叉：基于可用资金(而非总权益)×percent 计算手数（期货/注册品种）
         if self._has_contract(symbol):
             return self._order_percent_future(symbol, percent, side, position_effect,
-                                              order_type, price, note)
+                                              price, note)
 
         nav = self.get_account()['nav']
 
@@ -534,30 +570,34 @@ class _OrderMixin:
         if volume == 0:
             raise ValueError("Calculated order volume is zero")
 
-        return self.order_volume(symbol, volume, side, order_type, position_effect, price, note)
+        return self.order_volume(symbol, volume, side, position_effect=position_effect,
+                                 price=price, note=note)
 
     def order_value(
         self,
         symbol: str,
         value: float,
         side: int,
-        order_type: int = OrderType.Limit,
-        position_effect: int = PositionEffect.Open,
-        price: float = None,
+        *,
+        position_effect: int,
+        price: float = 0,
         note: str = '',
-    ) -> str:
+    ) -> List[Dict]:
         """按指定价值委托（统一版，对齐掘金 GM order_value）。
 
+        [规范] 2026-09-18：签名同 order_volume —— 前 3 位位置参数；position_effect 必传
+        （关键字）；不提供 order_type；price=0 未指定 → 当 bar 价成交。
         计算方式（与掘金一致）：volume = value / price，向下取整到最小交易单位。
 
         Args:
             symbol: 交易品种代码
             value: 委托价值（金额）
             side: 买卖方向
-            order_type: 委托类型
-            position_effect: 开平标志
-            price: 委托价格，默认为当前价格
+            position_effect: 开平标志（必传）：Open/Close；合约另支持 CloseToday/CloseYesterday
+            price: 委托价格；0（默认）= 未指定，以当 bar 价成交
         """
+        # [规范] 2026-09-18 position_effect 必传（签名）+ 值域校验（提前到计算前报错）
+        self._check_position_effect(symbol, position_effect)
         price = price or self._get_price(symbol)
         if price <= 0:
             raise ValueError(f"Invalid price {price} for {symbol}")
@@ -568,10 +608,11 @@ class _OrderMixin:
         if volume == 0:
             raise ValueError("Calculated order volume is zero")
 
-        return self.order_volume(symbol, volume, side, order_type, position_effect, price, note)
+        return self.order_volume(symbol, volume, side, position_effect=position_effect,
+                                 price=price, note=note)
 
     def _process_stock_order(self, symbol: str, volume: int, side: int,
-                             position_effect: int, order_type: int,
+                             position_effect: int,
                              price: float, note: str = '') -> str:
         """股票订单执行层 hook — 由子类实现。
 
@@ -1060,7 +1101,7 @@ class _OrderMixin:
             return False
         return True
 
-    def _resolve_credit_price(self, symbol: str, price: float = None) -> float:
+    def _resolve_credit_price(self, symbol: str, price: float = 0) -> float:
         price = price or self._get_price(symbol)
         if not price or price <= 0:
             raise ValueError(f"无法获取 {symbol} 有效价格（price={price}），"
@@ -1074,7 +1115,7 @@ class _OrderMixin:
         return int(v)
 
     def _record_credit_trade(self, symbol: str, volume: int, side: int, position_side: int,
-                             position_effect: int, order_type: int, price: float,
+                             position_effect: int, price: float,
                              commission: float, note: str = ''):
         """信用成交记录 hook —— AccountManager 覆写写 TradeRecord；FastAccount 无流水（默认空实现）"""
         pass
@@ -1089,22 +1130,28 @@ class _OrderMixin:
 
     # ── 两融交易动作（8 个，函数名对齐 gm credit_*）──
 
-    def credit_buying_on_collateral(self, symbol: str, volume: int, price: float = None,
+    def credit_buying_on_collateral(self, symbol: str, volume: int, price: float = 0,
                                     note: str = '') -> List[Dict]:
         """担保品买入 = 普通现金买入（自有资金，无负债）—— 转发 order_volume 股票路径。
 
         资金校验走 _get_available_cash()（信用模式下已扣融券冻结所得）。
+        [规范] 2026-09-18：开平语义由函数名承担（买入=Open），内部显式传 position_effect。
         """
         return self.order_volume(symbol, volume, OrderSide.Buy,
+                                 position_effect=PositionEffect.Open,
                                  price=price, note=note or '担保品买入')
 
-    def credit_selling_on_collateral(self, symbol: str, volume: int, price: float = None,
+    def credit_selling_on_collateral(self, symbol: str, volume: int, price: float = 0,
                                      note: str = '') -> List[Dict]:
-        """担保品卖出 = 普通卖出（收全款，含印花税）—— 转发 order_volume 股票路径。"""
+        """担保品卖出 = 普通卖出（收全款，含印花税）—— 转发 order_volume 股票路径。
+
+        [规范] 2026-09-18：内部显式传 position_effect=Close（卖出担保品=平多）。
+        """
         return self.order_volume(symbol, volume, OrderSide.Sell,
+                                 position_effect=PositionEffect.Close,
                                  price=price, note=note or '担保品卖出')
 
-    def credit_buying_on_margin(self, symbol: str, volume: int, price: float = None,
+    def credit_buying_on_margin(self, symbol: str, volume: int, price: float = 0,
                                 note: str = '') -> List[Dict]:
         """融资买入：借入现金买入证券，balance **不动**，负债 += 成交额+费用。
 
@@ -1141,11 +1188,11 @@ class _OrderMixin:
             self._credit_ledger[key] = ledger
         ledger.principal = round(ledger.principal + principal_inc, 2)
         self._record_credit_trade(symbol, volume, OrderSide.Buy, PositionSide.Long,
-                                  PositionEffect.Open, OrderType.Limit, price, fee, note)
+                                  PositionEffect.Open, price, fee, note)
         return self._credit_receipt(symbol, 'credit_buying_on_margin',
                                     volume, price, fee, note)
 
-    def credit_short_selling(self, symbol: str, volume: int, price: float = None,
+    def credit_short_selling(self, symbol: str, volume: int, price: float = 0,
                              note: str = '') -> List[Dict]:
         """融券卖出：借券卖出做空。卖出所得**进 balance 并冻结**（只能用于买券还券），
         融券证券负债 = 现价市值（随行情浮动，权益变动由负债端承担）。
@@ -1186,7 +1233,7 @@ class _OrderMixin:
         ledger.principal = round(ledger.principal + net_proceeds, 2)
         self.balance = round(self.balance + net_proceeds, 2)   # 卖出所得进 balance 并冻结（拍板 6A）
         self._record_credit_trade(symbol, volume, OrderSide.Sell, PositionSide.Short,
-                                  PositionEffect.Open, OrderType.Limit, price, fee, note)
+                                  PositionEffect.Open, price, fee, note)
         return self._credit_receipt(symbol, 'credit_short_selling',
                                     volume, price, fee, note)
 
@@ -1256,12 +1303,12 @@ class _OrderMixin:
                 if ledger.principal <= 0 and ledger.interest <= 0:
                     self._credit_ledger.pop(short_key, None)
         self._record_credit_trade(symbol, volume, OrderSide.Buy, PositionSide.Short,
-                                  PositionEffect.Close, OrderType.Limit,
+                                  PositionEffect.Close,
                                   short_pos.vwap if short_pos else 0.0, 0.0, note)
         return self._credit_receipt(symbol, 'credit_repay_share_directly',
                                     volume, 0.0, 0.0, note)
 
-    def credit_repay_share_by_buying_share(self, symbol: str, volume: int, price: float = None,
+    def credit_repay_share_by_buying_share(self, symbol: str, volume: int, price: float = 0,
                                            note: str = '') -> List[Dict]:
         """买券还券（最常见）：买入证券归还融券负债。
 
@@ -1310,11 +1357,11 @@ class _OrderMixin:
             if ledger.principal <= 0 and ledger.interest <= 0:
                 self._credit_ledger.pop(short_key, None)
         self._record_credit_trade(symbol, volume, OrderSide.Buy, PositionSide.Short,
-                                  PositionEffect.Close, OrderType.Limit, price, fee, note)
+                                  PositionEffect.Close, price, fee, note)
         return self._credit_receipt(symbol, 'credit_repay_share_by_buying_share',
                                     volume, price, fee, note)
 
-    def credit_repay_cash_by_selling_share(self, symbol: str, volume: int, price: float = None,
+    def credit_repay_cash_by_selling_share(self, symbol: str, volume: int, price: float = 0,
                                            note: str = '') -> List[Dict]:
         """卖券还款：卖出担保品/融资持仓，卖出净额直接归还融资负债（先息后本），
         超出负债部分留存 balance。"""
@@ -1347,7 +1394,7 @@ class _OrderMixin:
         if pos.is_empty():
             self.positions.pop(long_key, None)
         self._record_credit_trade(symbol, volume, OrderSide.Sell, PositionSide.Long,
-                                  PositionEffect.Close, OrderType.Limit, price, fee, note)
+                                  PositionEffect.Close, price, fee, note)
         return self._credit_receipt(symbol, 'credit_repay_cash_by_selling_share',
                                     volume, price, fee, note)
 
@@ -1524,8 +1571,8 @@ class _OrderMixin:
         return None
 
     def _order_percent_future(self, symbol: str, percent: float, side: int,
-                              position_effect: int, order_type: int,
-                              price: float, note: str) -> str:
+                              position_effect: int,
+                              price: float, note: str) -> List[Dict]:
         """order_percent 的期货路径：基于账户净值 × percent 计算手数。
 
         对齐掘金 GM 官网手册：order_percent 按"总资产"指定比例委托，
@@ -1542,10 +1589,11 @@ class _OrderMixin:
         volume = int(order_amount / margin_per_lot)
         if volume == 0:
             raise ValueError("Calculated order volume is zero")
-        return self.order_volume(symbol, volume, side, order_type, position_effect, price, note)
+        return self.order_volume(symbol, volume, side, position_effect=position_effect,
+                                 price=price, note=note)
 
     def _process_future_order(self, symbol: str, volume: int, side: int,
-                              position_effect: int, order_type: int,
+                              position_effect: int,
                               price: float, note: str = '') -> int:
         """执行期货订单（核心新方法）。
 
@@ -1590,7 +1638,7 @@ class _OrderMixin:
         _, _, _, pos_side = self.FUTURE_ORDER_MATRIX[(side, position_effect)]
         self._record_future_trade(
             symbol=symbol, volume=volume, side=side, position_side=pos_side,
-            position_effect=position_effect, order_type=order_type,
+            position_effect=position_effect,
             price=price, commission=commission, multiplier=spec.multiplier,
             margin_ratio=spec.effective_margin_ratio(self._remaining_days(symbol)),
             note=note,
@@ -1602,13 +1650,15 @@ class _OrderMixin:
         pass
 
     def _order_receipt(self, symbol: str, volume: int, side: int, position_effect: int,
-                       order_type: int, price: float, note: str = '') -> List[Dict]:
+                       price: float, note: str = '') -> List[Dict]:
         """构造 gm 风格委托回报 List[Dict]（[重构] 2026-08-04 对齐 gm 下单返回）。
 
         统一由 TradeRecord.to_dict() 序列化（dataclass 单一字段源，不手写 key）：
         - AccountManager：复用 trade_records[-1]（完整成交记录，含手续费/成交额）
         - FastAccount：临时构造 TradeRecord 复用 to_dict()（不落库，保持零 TradeRecord 设计；
           乘数/保证金率/手续费按合约实际值，非写死）
+        - `order_type` 恒为默认 `Limit`（[规范] 2026-09-18：ft2 下单不设该参数，回测无
+          委托类型语义；字段保留以维持 gm Order 回报形状）
         """
         records = getattr(self, 'trade_records', None)
         if records:
@@ -1628,7 +1678,7 @@ class _OrderMixin:
             created_at=getattr(context, 'now', None) or datetime.now(),
             symbol=symbol, price=price, volume=volume, side=side,
             position_effect=position_effect, position_side=pos_side,
-            order_type=order_type, filled_commission=commission,
+            filled_commission=commission,
             order_id='', filled_volume=volume,
             filled_amount=round(price * multiplier * volume, 2),
             multiplier=multiplier, margin_ratio=margin_ratio, note=note,
@@ -1667,18 +1717,19 @@ class _OrderMixin:
     # ── 目标持仓系列（对齐掘金 GM order_target_*，用 position_side 而非 side）──
 
     def order_target_volume(self, symbol: str, volume: int, position_side: int,
-                            order_type: int = OrderType.Market,
-                            price: float = None, note: str = '') -> str:
+                            *, price: float = 0, note: str = '') -> List[Dict]:
         """调仓到目标持仓量（对齐掘金 GM order_target_volume）。
 
         对齐掘金：目标持仓函数用 position_side(Long/Short) 而非 side(Buy/Sell)，
         不需要传 position_effect，系统根据目标与当前持仓量自动判断开仓/平仓。
+        [规范] 2026-09-18：前 3 位位置参数；price/note 关键字传参；不提供 order_type
+        （回测无委托类型语义、零消费）。
 
         Args:
             symbol: 合约代码
             volume: 期望的最终持仓手数（≥0）
             position_side: 持仓方向，PositionSide.Long=多仓 / PositionSide.Short=空仓
-            order_type: 委托类型，默认市价
+            price: 委托价格；0（默认）= 未指定，以当 bar 价成交
         """
         if not self._has_contract(symbol):
             raise ValueError(f"order_target_volume 仅支持期货合约或已注册品种（{symbol} 未注册）")
@@ -1696,32 +1747,37 @@ class _OrderMixin:
         if position_side == PositionSide.Long:
             # 目标多头：先平空（避免锁仓）再调整多头
             if short_vol > 0:
-                receipts += self.order_volume(symbol, short_vol, OrderSide.Buy, order_type,
-                                              PositionEffect.Close, price, note + ' (平空)')
+                receipts += self.order_volume(symbol, short_vol, OrderSide.Buy,
+                                              position_effect=PositionEffect.Close,
+                                              price=price, note=note + ' (平空)')
             delta = volume - long_vol
             if delta > 0:
-                receipts += self.order_volume(symbol, delta, OrderSide.Buy, order_type,
-                                              PositionEffect.Open, price, note)
+                receipts += self.order_volume(symbol, delta, OrderSide.Buy,
+                                              position_effect=PositionEffect.Open,
+                                              price=price, note=note)
             elif delta < 0:
-                receipts += self.order_volume(symbol, -delta, OrderSide.Sell, order_type,
-                                              PositionEffect.Close, price, note)
+                receipts += self.order_volume(symbol, -delta, OrderSide.Sell,
+                                              position_effect=PositionEffect.Close,
+                                              price=price, note=note)
         else:
             # 目标空头：先平多（避免锁仓）再调整空头
             if long_vol > 0:
-                receipts += self.order_volume(symbol, long_vol, OrderSide.Sell, order_type,
-                                              PositionEffect.Close, price, note + ' (平多)')
+                receipts += self.order_volume(symbol, long_vol, OrderSide.Sell,
+                                              position_effect=PositionEffect.Close,
+                                              price=price, note=note + ' (平多)')
             delta = volume - short_vol
             if delta > 0:
-                receipts += self.order_volume(symbol, delta, OrderSide.Sell, order_type,
-                                              PositionEffect.Open, price, note)
+                receipts += self.order_volume(symbol, delta, OrderSide.Sell,
+                                              position_effect=PositionEffect.Open,
+                                              price=price, note=note)
             elif delta < 0:
-                receipts += self.order_volume(symbol, -delta, OrderSide.Buy, order_type,
-                                              PositionEffect.Close, price, note)
+                receipts += self.order_volume(symbol, -delta, OrderSide.Buy,
+                                              position_effect=PositionEffect.Close,
+                                              price=price, note=note)
         return receipts
 
     def order_target_value(self, symbol: str, value: float, position_side: int,
-                           order_type: int = OrderType.Market,
-                           price: float = None, note: str = '') -> str:
+                           *, price: float = 0, note: str = '') -> List[Dict]:
         """调仓到目标持仓价值（对齐掘金 GM order_target_value）。
 
         目标手数 = value / (价格×乘数)，再调 order_target_volume。
@@ -1731,11 +1787,10 @@ class _OrderMixin:
         per_lot = price * spec.multiplier
         target_volume = int(value / per_lot) if per_lot > 0 else 0
         return self.order_target_volume(symbol, target_volume, position_side,
-                                        order_type, price, note)
+                                        price=price, note=note)
 
     def order_target_percent(self, symbol: str, percent: float, position_side: int,
-                             order_type: int = OrderType.Market,
-                             price: float = None, note: str = '') -> str:
+                             *, price: float = 0, note: str = '') -> List[Dict]:
         """调仓到目标持仓比例（对齐掘金 GM order_target_percent）。
 
         目标价值 = nav × percent → 目标手数 = 目标价值 / (价格×乘数)。
@@ -1749,7 +1804,7 @@ class _OrderMixin:
         per_lot = price * spec.multiplier
         target_volume = int(target_value / per_lot) if per_lot > 0 else 0
         return self.order_target_volume(symbol, target_volume, position_side,
-                                        order_type, price, note)
+                                        price=price, note=note)
 
 # ============================================================================
 # 账户管理类
@@ -1983,12 +2038,12 @@ class AccountManager(_OrderMixin):
     #   此处仅覆写股票执行层 hook，期货路径由 mixin 统一提供。
 
     def _process_stock_order(self, symbol: str, volume: int, side: int,
-                             position_effect: int, order_type: int,
+                             position_effect: int,
                              price: float, note: str = '') -> str:
         """[覆写] 股票订单执行：生成 order_id → _process_order（TradeRecord+快照）。
         失败（资金不足/持仓不足）返回 ''，由 order_volume 出口转空列表。"""
         order_id = f"order_{len(self.trade_records)+1}"
-        filled = self._process_order(symbol, volume, side, position_effect, order_type,
+        filled = self._process_order(symbol, volume, side, position_effect,
                                      price, order_id, note)
         return order_id if filled else ''
 
@@ -2003,7 +2058,6 @@ class AccountManager(_OrderMixin):
         volume: int,
         side: int,
         position_effect: int,
-        order_type: int,
         price: float,
         order_id: str,
         note: str = '',
@@ -2015,8 +2069,7 @@ class AccountManager(_OrderMixin):
             symbol: 交易品种代码
             volume: 委托数量（正数）
             side: 买卖方向，OrderSide.Buy=1, OrderSide.Sell=2
-            position_effect: 开平标志
-            order_type: 委托类型
+            position_effect: 开平标志（已由入口校验值域）
             price: 委托价格
             order_id: 订单ID
 
@@ -2066,7 +2119,6 @@ class AccountManager(_OrderMixin):
             side=side,
             position_effect=position_effect,
             position_side=PositionSide.Long,
-            order_type=order_type,
             filled_commission=total_fee,
             order_id=order_id,
             filled_volume=volume,
@@ -2081,7 +2133,7 @@ class AccountManager(_OrderMixin):
 
     def _record_future_trade(self, symbol: str, volume: int, side: int,
                              position_side: int, position_effect: int,
-                             order_type: int, price: float, commission: float,
+                             price: float, commission: float,
                              multiplier: int, note: str = '', margin_ratio: float = 1.0):
         """[覆写] 期货成交记录 → TradeRecord（FastAccount 走 mixin 默认空实现）
         position_side 由 FUTURE_ORDER_MATRIX 推导（对齐掘金 Position.side）；
@@ -2095,7 +2147,6 @@ class AccountManager(_OrderMixin):
             side=side,
             position_effect=position_effect,
             position_side=position_side,
-            order_type=order_type,
             filled_commission=commission,
             order_id=order_id,
             filled_volume=volume,
@@ -2106,7 +2157,7 @@ class AccountManager(_OrderMixin):
         ))
 
     def _record_credit_trade(self, symbol: str, volume: int, side: int, position_side: int,
-                             position_effect: int, order_type: int, price: float,
+                             position_effect: int, price: float,
                              commission: float, note: str = ''):
         """[覆写] 信用成交记录 → TradeRecord（FastAccount 走 mixin 默认空实现）。
 
@@ -2121,7 +2172,6 @@ class AccountManager(_OrderMixin):
             side=side,
             position_effect=position_effect,
             position_side=position_side,
-            order_type=order_type,
             filled_commission=commission,
             order_id=order_id,
             filled_volume=volume,
@@ -2506,7 +2556,7 @@ class FastAccount(_OrderMixin):
     #     FastAccount    → _process_order (现金 + 持仓, 无 TradeRecord/快照)
 
     def _process_stock_order(self, symbol: str, volume: int, side: int,
-                             position_effect: int, order_type: int,
+                             position_effect: int,
                              price: float, note: str = '') -> str:
         """[覆写] 股票订单执行：轻量路径（现金+持仓，无 TradeRecord/快照）。
         返回成交量，0=失败（由 order_volume 出口转空列表）。"""

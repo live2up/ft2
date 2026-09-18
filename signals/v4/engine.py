@@ -39,7 +39,7 @@ import pandas as pd
 from typing import List, Optional, Union
 
 from core.engine import Engine
-from core.account import OrderSide, BenchHolder
+from core.account import OrderSide, PositionEffect, BenchHolder
 from core.storage import context
 from core.analyzer import AccountAnalyzer
 
@@ -183,12 +183,16 @@ class SigEngine:
 
                 if sig > 0 and not has_pos:
                     try:
-                        ctx.account.order_percent(symbol, 1.0, OrderSide.Buy, note=note)
+                        # [规范] 2026-09-18 显式 position_effect（必传）：开多
+                        ctx.account.order_percent(symbol, 1.0, OrderSide.Buy,
+                                                  position_effect=PositionEffect.Open, note=note)
                     except (ValueError, RuntimeError):
                         pass
                 elif sig <= 0 and has_pos:
                     try:
-                        ctx.account.order_percent(symbol, 1.0, OrderSide.Sell, note=note)
+                        # [规范] 2026-09-18 显式 position_effect（必传）：平多
+                        ctx.account.order_percent(symbol, 1.0, OrderSide.Sell,
+                                                  position_effect=PositionEffect.Close, note=note)
                     except (ValueError, RuntimeError):
                         pass
 
@@ -244,12 +248,16 @@ class SigEngine:
 
                 if sig > 0 and not has_pos:
                     try:
-                        ctx.account.order_percent(symbol, 1.0, OrderSide.Buy)
+                        # [规范] 2026-09-18 显式 position_effect（必传）：开多
+                        ctx.account.order_percent(symbol, 1.0, OrderSide.Buy,
+                                                  position_effect=PositionEffect.Open)
                     except (ValueError, RuntimeError):
                         pass
                 elif sig <= 0 and has_pos:
                     try:
-                        ctx.account.order_percent(symbol, 1.0, OrderSide.Sell)
+                        # [规范] 2026-09-18 显式 position_effect（必传）：平多
+                        ctx.account.order_percent(symbol, 1.0, OrderSide.Sell,
+                                                  position_effect=PositionEffect.Close)
                     except (ValueError, RuntimeError):
                         pass
 

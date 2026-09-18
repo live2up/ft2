@@ -2,9 +2,22 @@
 
 > 回测引擎核心 + HTML 报告（已融合 notebook 模块）
 >
-> **版本：v3.1 | 更新日期：2026-09-18**
+> **版本：v3.2 | 更新日期：2026-09-18**
+>
+> ⭐ **对齐现状（架构 / 算法 / 函数 × gm 的三维全景 + 差异定性 + 复核工具）见
+> `docs/ft2与掘金gm对齐全景对照.md`（唯一索引）**——凡"要不要跟 gm 对齐"的讨论先查它。
 
-**本轮变更（2026-09-18）—— 两融信用层一次构建（普通 + 期货 + 两融三账务模型并存）：**
+**本轮变更（2026-09-18 · 下单必传面规范 v3 —— 破坏性变更，调用方需适配）：**
+
+1. **签名规范**：`order_volume/value/percent` → `(symbol, 数量, side, *, position_effect, price=0, note='')`；`order_target_*` → `(symbol, 数量, position_side, *, price=0, note='')` —— **前 3 位位置参数，其余一律关键字传参**
+2. **`position_effect` 必传（keyword-only required）**：全库唯一必传下单参数——省略会产生多义（`Sell+Open`=开空 vs `Sell+Close`=平多）；省略 → 原生 `TypeError`（**刻意不用 ValueError**：调用侧 `except (ValueError, RuntimeError)` 会静默吞掉）
+3. **删除 `order_type`**（回测无委托类型语义、全库零消费；原为 2026-03 引入 gm 形状时的占位参数）——传了 → `TypeError`；`TradeRecord.order_type` 字段保留（恒 `Limit`），**回执 dict 形状不变**
+4. **`price` 默认改 `0`**（gm 逐字同）：`0`/`None` = 未指定 → 以当 bar 价成交（原默认 `None`，全入口 falsy 合并 ⇒ **零行为变化**）
+5. **值域校验**：全品种 4 枚举值；**股票（未注册）仅 `Open/Close`**（平今/平昨 → `ValueError`）；合约 (side, effect) 组合仍走 `FUTURE_ORDER_MATRIX`
+6. **位置陷阱语法级消灭**：4+ 位置参一律 `TypeError`（含旧"碰巧正确"写法）——"第 4 位是 order_type"的错位风险不再有任何静默路径
+7. **迁移差异**：ft2→gm 需补 `order_type=OrderType_Limit`；gm→ft2 需删该参数（均响亮报错）。验证：规范探针 24/24 · smoke · 5 存量探针 · 双引擎真实 run 全绿，**纯股票/纯期货数字逐位不变**
+
+**上轮变更（2026-09-18）—— 两融信用层一次构建（普通 + 期货 + 两融三账务模型并存）：**
 
 1. **账户架构**：不新增账户类 —— `register_credit()` 注册两融标的（`_credit_specs`），与 `_contracts`（期货）分流三种账务模型（现货扣本金 / 合约保证金式 / 信用负债式）；**同 symbol 双注册显式报错**（`register_shortable` / `register_contract` / `register_credit` 三侧互斥）
 2. **账务内核唯一化**：`_position_nav_parts()` = 全账户权益贡献唯一来源，`nav = balance + Σ nav_add − liability`（融资买入的持仓与普通持仓同分支，杠杆只进负债台账）
@@ -13,7 +26,7 @@
 5. **available 双模式口径**：普通 = `balance − used_bail − order_frozen`（信用模式另扣融券冻结所得）；信用**开仓额度** = `_calc_credit_margin()`（保证金可用余额：担保品×折算率 − 融资/融券占用 − **期货 used_bail** − 利息）；`balance` 含**融券卖出所得（冻结）**
 6. Engine / 信号层零改动；利息懒计提（无逐日钩子）
 
-**上轮变更（2026-09-17）：**
+**更早变更（2026-09-17）：**
 
 1. **资金校验口径统一**：股票买入校验 / `order_percent` 股票买入截断由 `balance` 改为实时 `_get_available_cash()`（`AccountManager` + `FastAccount` + `order_percent` 共 3 处，**无条件核算**）→ 修掉"混用账户中股票买入吃掉期货保证金 → 合约端穿仓 + NAV 虚高"。纯股票账户 `available == balance` ⇒ 结果逐位不变。详见 §2.1「资金校验口径」
 2. **新增输出字段（纯记录性改动，算法零改动）**：`get_account()` 新增 `market_value`（股票持仓现价市值，对齐 gm `Cash.market_value`）· `frozen` 改名 `order_frozen`（对齐 gm `Cash.order_frozen`）。`market_value` 是**仓位管理的基座**（占比 = `market_value_i / nav`）
@@ -145,9 +158,12 @@ vector 模式仅在 `factor/v4` 可用，不经过 `_drive_timeline`，用连续
 def on_bar(self, context, bars):
     account = context.account
 
-    # 下单（接口完全一致；[重构] 2026-08-04 返回 List[Dict] 委托回报，对齐 gm，失败返回 []）
-    receipts = account.order_percent('399317.SZ', 1.0, OrderSide.Buy, note="金叉买入")  # [{symbol, volume, price, filled_volume, filled_vwap, filled_amount, filled_commission, ...}]
-    account.order_volume('399317.SZ', 100, OrderSide.Sell)
+    # 下单（接口完全一致；返回 List[Dict] 委托回报，对齐 gm，失败返回 []）
+    # [规范 v3] position_effect 必传（keyword-only）；不设 order_type；price 默认 0 → 当 bar 价
+    receipts = account.order_percent('399317.SZ', 1.0, OrderSide.Buy,
+                                     position_effect=PositionEffect.Open, note="金叉买入")  # [{symbol, volume, price, filled_volume, filled_vwap, filled_amount, filled_commission, ...}]
+    account.order_volume('399317.SZ', 100, OrderSide.Sell,
+                         position_effect=PositionEffect.Close)
 
     # 查询（返回类型对齐 gm：一律 dict / List[Dict]，字段名对齐 gm）
     account.get_position(symbol)  # List[Dict]: [{symbol, side, volume, volume_today, vwap}, ...]
@@ -155,7 +171,8 @@ def on_bar(self, context, bars):
     account.get_account()         # {'balance','nav','available','used_bail','fpnl','risk_ratio','order_frozen','market_value'} (字段对齐掘金 Cash；恒等式各项可自证)
 ```
 
-> **字段命名规范（2026-08-04 对齐掘金 myquant.cn；2026-09-17 补 `order_frozen`）**：`balance`=账面资金(Cash.balance)、`vwap`=持仓加权均价(Position.vwap)、`fpnl`=浮动盈亏(Cash.fpnl，f=floating)、`used_bail`=已用保证金(Cash.used_bail)、`order_frozen`=冻结资金(Cash.order_frozen)、`filled_commission`/`filled_amount`=成交手续费/金额(Order 回报)。下单参数顺序对齐掘金 `(symbol, 数量, side, order_type, position_effect, price)`，目标持仓用 `position_side`。
+> **字段命名规范（2026-08-04 对齐掘金 myquant.cn；2026-09-17 补 `order_frozen`）**：`balance`=账面资金(Cash.balance)、`vwap`=持仓加权均价(Position.vwap)、`fpnl`=浮动盈亏(Cash.fpnl，f=floating)、`used_bail`=已用保证金(Cash.used_bail)、`order_frozen`=冻结资金(Cash.order_frozen)、`filled_commission`/`filled_amount`=成交手续费/金额(Order 回报)。
+> **下单签名（规范 v3，2026-09-18）**：前 3 位对齐掘金 `(symbol, 数量, side)`（目标持仓第 3 位用 `position_side`）；**`position_effect` 必传（关键字）**；**不设 `order_type`**（gm 侧必传 ⇒ 迁移时补，属声明差异）；`price` 默认 `0`（gm 逐字同，0/None = 当 bar 价）。
 
 - **AccountManager**: 完整账户，快照聚合 + TradeRecord + FIFO 平仓匹配
 - **FastAccount**: 轻量账户，通过 `context.data()` 缓存获取价格，自动扣费+记录净值
@@ -281,6 +298,7 @@ available = balance - used_bail - order_frozen
 
 **下单返回（对齐 gm `List[Dict]`）：**
 - 成功：`[{symbol, side, position_effect, position_side, order_type, volume, price, filled_volume, filled_vwap, filled_amount, filled_commission, created_at}]`
+  （`order_type` 恒为 `Limit`：ft2 不设该下单参数，字段保留以维持 gm Order 回报形状）
 - 失败（校验/资金/持仓不足）：`[]`
 - FastAccount 轻量构造同构 dict（无 TradeRecord）
 
@@ -299,7 +317,7 @@ analyzer = (Backtester().set_init_cash(1e6)
 def on_init(self, context):
     context.account.register_shortable('000300.SH', multiplier=1, margin_ratio=1.0)
 
-# 开空 / 平空（position_effect 必须关键字传参）
+# 开空 / 平空（position_effect 必传 · 关键字传参）
 account.order_volume('000300.SH', 100, OrderSide.Sell, position_effect=PositionEffect.Open)
 account.order_volume('000300.SH', 100, OrderSide.Buy,  position_effect=PositionEffect.Close)
 ```
@@ -309,7 +327,10 @@ account.order_volume('000300.SH', 100, OrderSide.Buy,  position_effect=PositionE
 - 规格由模块级 `shortable_spec()` **单一来源**产出（此前 account 默认 0.10 / backtest 默认 1.0 两处漂移，导致同一动作走不同入口得到不同杠杆）
 - ⚠ **注册后该品种做多也走合约账务**（`_has_contract` 按 symbol 路由、不看方向）→ 注册品种建议只用于做空，避免同账户内费率口径不一致
 - ⚠ **同账户混用"股票多头 + 合约空头"**（如个股多头 + 指数空头对冲）：两侧共用同一实时可用资金 —— 合约空头占用的保证金会**真实约束**股票买入（2026-09-17 修复；此前股票买入只看 `balance`，会把已冻结的保证金花掉 → 合约端穿仓 + NAV 虚高）。若策略期望"两笔钱互不干扰"，请拆成两个 Engine / 两个账户
-- ⚠ **`position_effect` 一律用关键字**：签名第 4 位是 `order_type`，位置传 `PositionEffect.Close` 会落到 `order_type` 位（`Close`=2 恰好 = `OrderType.Market`）→ **静默开多**而非平空
+- ⚠⚠ [规范 v3] 2026-09-18 **`position_effect` 必传（keyword-only required）** —— 全品种（含股票）省略 → 原生 `TypeError`；
+  值域：全品种 4 枚举值，**股票仅 `Open/Close`**（平今/平昨 → `ValueError`）。**位置陷阱已语法级消灭**：4+ 位置参一律 `TypeError`
+  （旧"第 4 位 = order_type"错位写法与"碰巧正确"写法均无静默路径）。
+  探针：`tmp/_order_api_spec_probe.py`（12 用例 × full/fast）· 迁移差异细则见 `docs/ft2与掘金gm对齐全景对照.md` §3.1
 - `price_tick` / `exchange` / `margin_ratio_near` 未暴露：前两者是纯交易规则元数据（回测按市价成交、时段由数据 `eob` 驱动），后者只对**有交割日**的期货合约生效（指数无交割日 → 恒用基准费率）；真做期货合约请用 `register_contract()`
 
 ### 2.3 两融信用层 — `register_credit` / `credit_*`（2026-09-18 新增）

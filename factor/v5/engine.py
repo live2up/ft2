@@ -23,7 +23,7 @@ import pandas as pd
 from typing import Dict, Union
 
 from core.engine import Engine
-from core.account import OrderSide, BenchHolder
+from core.account import OrderSide, PositionEffect, BenchHolder
 from core.storage import context
 from core.analyzer import AccountAnalyzer
 
@@ -168,8 +168,10 @@ class FacEngine:
                 for code in held_codes:
                     if code not in buffer_codes:
                         try:
+                            # [规范] 2026-09-18 显式 position_effect（必传）：卖出=平多
                             ctx.account.order_percent(
                                 code, 1.0, OrderSide.Sell,
+                                position_effect=PositionEffect.Close,
                                 note=f"rebalance: rank > {_buffer_rank}",
                             )
                         except (ValueError, RuntimeError):
@@ -187,8 +189,10 @@ class FacEngine:
                         if code in held_codes:
                             continue  # 已持有（包括缓冲保留的）
                         try:
+                            # [规范] 2026-09-18 显式 position_effect（必传）：买入=开多
                             ctx.account.order_percent(
                                 code, weight, OrderSide.Buy,
+                                position_effect=PositionEffect.Open,
                                 note=f"rebalance: Top{top_n}",
                             )
                             n_bought += 1
@@ -290,7 +294,9 @@ class FacEngine:
                 for code in held_codes:
                     if code not in buffer_codes:
                         try:
-                            ctx.account.order_percent(code, 1.0, OrderSide.Sell)
+                            # [规范] 2026-09-18 显式 position_effect（必传）：卖出=平多
+                            ctx.account.order_percent(code, 1.0, OrderSide.Sell,
+                                                      position_effect=PositionEffect.Close)
                         except (ValueError, RuntimeError):
                             pass
 
@@ -305,7 +311,9 @@ class FacEngine:
                         if code in held_codes:
                             continue
                         try:
-                            ctx.account.order_percent(code, weight, OrderSide.Buy)
+                            # [规范] 2026-09-18 显式 position_effect（必传）：买入=开多
+                            ctx.account.order_percent(code, weight, OrderSide.Buy,
+                                                      position_effect=PositionEffect.Open)
                             n_bought += 1
                         except (ValueError, RuntimeError):
                             pass
