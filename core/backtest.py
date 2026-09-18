@@ -46,7 +46,7 @@ from typing import Dict, Optional, Any
 from dataclasses import asdict
 
 from .engine import Engine
-from .account import BenchHolder, shortable_spec
+from .account import BenchHolder, ACCOUNT_TYPES
 from .storage import context
 from .analyzer import AccountAnalyzer
 
@@ -64,9 +64,9 @@ class Backtester:
       - add_data 不再创建 Engine（纯数据注入，无副作用）
       - 配置层任意时刻可改（消除"配置必须早于 add_data"的隐性契约）
       - run 每次从配置重建 Engine → 幂等（同一实例可反复 run / 参数扫描）
-      - 新增 register_contract / register_shortable 透传（写入 _contracts 缓存，
-        _build_engine 合并进 future_config['contracts']；因 _get_contract 二级
-        解析不检查 _is_future，指数亦可命中 → full/fast 双模式均生效）
+      - 新增 register_contract 透传（写入 _contracts 缓存，_build_engine 合并进
+        future_config['contracts'] → full/fast 双模式均生效）
+      - [2026-09-18] 新增 set_account_type（账户类型分流；指数默认合约口径，无需注册）
       - fast 模式支持基准对比（此前直接 return，跳过基准注入）
 
     三层结构:
@@ -96,7 +96,8 @@ class Backtester:
         self._init_cash: float = 1e6
         self._fee_config: Optional[dict] = None
         self._future_config: Optional[dict] = None  # 2026-08-04 期货统一默认规格（方案A）
-        self._contracts: Dict[str, dict] = {}       # [新增] 2026-09-16 合约/可做空品种登记
+        self._account_type: str = 'futures'         # [新增] 2026-09-18 账户类型（口径分流）
+        self._contracts: Dict[str, dict] = {}       # [新增] 2026-09-16 合约规格登记（register_contract）
         self._bench_label: Optional[str] = None
         self._freq: str = '1d'
         # ── 数据层（缓存，add_data / set_benchmark 写入）──
@@ -130,7 +131,22 @@ class Backtester:
         self._future_config = future_config
         return self
 
-    # ── 合约 / 可做空品种注册（[新增] 2026-09-16 透传，替代 bt.engine 逃生舱）──
+    def set_account_type(self, account_type: str) -> 'Backtester':
+        """设置账户类型（[新增] 2026-09-18 口径分流，docs §18.6）
+
+        'futures'（默认）：指数/期货品种 → 合约口径（保证金、双向、无印花）；
+            个股/ETF → 现货（现金）。指数零声明可用（比例旋钮 = future_config['default_margin_ratio']）
+        'stock'：纯现货（指数也走现货，复现旧行为；期货品种拒绝）
+
+        Example:
+            >>> bt.set_account_type('futures')   # 默认即 futures，一般无需显式调用
+        """
+        if account_type not in ACCOUNT_TYPES:
+            raise ValueError(f"account_type 必须为 {ACCOUNT_TYPES} 之一（收到 {account_type!r}）")
+        self._account_type = account_type
+        return self
+
+    # ── 合约规格注册（[新增] 2026-09-16 透传，替代 bt.engine 逃生舱）──
     #   写入 _contracts 缓存 → _build_engine() 合并进 future_config['contracts']
     #   → full 走一级解析（Engine 自建规格），fast 走二级解析（FastAccount 重建后仍命中）
 
@@ -153,33 +169,9 @@ class Backtester:
         }
         return self
 
-    # [重命名] 2026-09-17 register_index → register_shortable（同 account 侧，旧名已删除）
-    def register_shortable(self, symbol: str, multiplier: int = 1,
-                           margin_ratio: float = 1.0) -> 'Backtester':
-        """为任意品种开通合约账务（= 可用 Sell+Open 开空）。
-        对齐 Engine.account.register_shortable。
-
-        必须由 Backtester 注册（而非 engine.account）才能保证 fast 模式生效：
-        写入 _contracts 缓存 → _build_engine() 合并进 future_config['contracts']
-        → full 走一级解析（Engine 自建规格），fast 走二级解析（FastAccount 重建后仍命中）。
-
-        [调整] 2026-09-17 与 account 侧同步收窄为 3 参（只暴露影响回测结果的字段），
-        规格由 shortable_spec() 单一来源产出，杜绝两处默认值再次漂移。
-
-        Args:
-            symbol: 品种代码，如 '000300.SH', '399317.SZ'
-            multiplier: 合约乘数（每点对应金额；1 = 1 点 1 元）
-            margin_ratio: 开仓保证金比例（1.0 = 1:1 全额无杠杆）
-
-        Example:
-            >>> bt.register_shortable('399317.SZ', multiplier=1, margin_ratio=1.0)
-        """
-        cfg = asdict(shortable_spec(symbol, multiplier, margin_ratio))
-        # symbol 由 _get_contract 二级解析显式传入（ContractSpec(symbol=symbol, **cfg)），
-        # cfg 里若再带 symbol 会重复传参 → TypeError，故剔除
-        cfg.pop('symbol')
-        self._contracts[symbol] = cfg
-        return self
+    # [删除] 2026-09-18 `register_shortable`（含旧名 `register_index`）—— 被"账户类型分流"取代：
+    #   ① 指数（futures 型默认为合约口径）：无需注册/声明（account_type 默认即 'futures'）
+    #   ② 任意品种 / 自定义规格：bt.set_future_config({'contracts': {sym: {'multiplier': ..., 'margin_ratio': ...}}})
 
     # ── 逃生舱：Engine 实例 ──
 
@@ -189,13 +181,12 @@ class Backtester:
 
         [重构] 2026-09-16 由"add_data 时创建"改为"每次 run 重建"，以换取幂等性。
         run 之前访问抛 RuntimeError（而非 NoneType 隐晦报错）；
-        需注册合约/可做空品种请用 bt.register_contract() / bt.register_shortable()。
+        需注册合约请用 bt.register_contract()。
         """
         if self._engine is None:
             raise RuntimeError(
                 "engine 尚未创建（run() 之后才可用）。"
-                "若需注册合约/可做空品种，请用 bt.register_contract() / "
-                "bt.register_shortable()（配置在 run() 时消费）。"
+                "若需注册合约，请用 bt.register_contract()（配置在 run() 时消费）。"
             )
         return self._engine
 
@@ -242,7 +233,7 @@ class Backtester:
 
         [重构] 2026-09-16 方案A：不再创建 Engine（Engine 在 run() 时统一重建），
         因此配置层（set_init_cash / set_fee_config / set_future_config /
-        register_contract / register_shortable / set_freq）**可在 run() 之前任意时刻修改**。
+        register_contract / set_account_type / set_freq）**可在 run() 之前任意时刻修改**。
 
         封装:
           - DatetimeIndex + eob 列标准化（Engine 注入推迟到 run()）
@@ -297,7 +288,7 @@ class Backtester:
             merged.update(self._contracts)      # register_* 优先于 set_future_config
             fc['contracts'] = merged
         return Engine(init_cash=self._init_cash, fee_config=self._fee_config,
-                      future_config=fc)
+                      future_config=fc, account_type=self._account_type)
 
     # ── 执行 (接受任意 Strategy) ──
 

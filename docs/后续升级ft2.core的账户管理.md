@@ -7,8 +7,10 @@
 > - ✅ **Backtester 方案A 已实施** —— 幂等/配置后置/注册透传/fast 基准，9/9 验证 + 回归全绿，见 §十五
 > - ✅ **[2026-09-17] `register_index` → `register_shortable`** —— 见下方「2026-09-17 变更」
 > - ✅ **[2026-09-17] 资金校验口径统一** —— 股票买入不再绕过期货保证金，见下方「2026-09-17 变更（资金校验）」
+> - ✅ **[2026-09-18] 下单必传面规范 v3 · 两融无感化+去资格化** —— 见 §17.11 / §17.12
+> - ✅ **[2026-09-18] 账户类型（`futures` 默认 / `stock` 可选）+ `register_shortable` 删除** —— **已实施**，见 §17.13 与 §十八
 > - 📐 **[2026-09-17] 标准 Account 契约已定（升级方向）** —— `get_position()` **6 字段** / `get_account()` **9 字段**（基准＝官网手册，按消费端精简），见 §十七；**已实施**：`frozen` → `order_frozen`（§17.5）· 账户层 `market_value`（§17.8）· **`fpnl` 口径对齐掘金**（§17.9，NAV 值逐位不变）
-> - ⏸ **自动做空识别待拍板** —— `position_effect=Unknown` 默认 + 懒注册，gm 兼容已审计，见 §十六
+> - ⏸ ~~**自动做空识别待拍板**~~ → **[2026-09-18] 被 §十八 取代**（其"Unknown 默认值"前提已被 v3 规范作废；"模型锁定"内核升级为"首单定口径 + 定格"）
 > - ⏸ **两融部分待拍板 4 项**（见 §十一），方案已完整设计，未动代码
 > - 📖 **gm 下单函数体系参考**见 §8.6（2026-09-16 研究补充）
 > 涉及文件：`core/account.py`、`core/backtest.py`、`core/analyzer.py`、`signals/v5/expression.py`、`signals/v5/engine.py`
@@ -31,14 +33,13 @@
 
 > **速查（最小可用路径）**
 > ```python
-> # on_init
-> context.account.register_shortable('000300.SH', multiplier=1, margin_ratio=1.0)   # 1:1 全额
-> # 开空（position_effect 必须关键字传参，见 §11-B.2 参数陷阱）
+> # [2026-09-18 账户类型] 无需注册/声明：默认 futures 型下指数即合约口径（免注册做多空）
+> # 开空（position_effect 必传·关键字传参，见 §11-B.2）
 > context.account.order_volume('000300.SH', 100, OrderSide.Sell, position_effect=PositionEffect.Open)
 > # 平空
 > context.account.order_volume('000300.SH', 100, OrderSide.Buy,  position_effect=PositionEffect.Close)
 > ```
-> 探针脚本：`tmp/_index_short_probe.py`（可复跑验证）
+> 探针脚本：`tmp/_index_short_probe.py`（可复跑验证）· `tmp/_account_type_probe.py`（账户类型 34 项）
 
 ---
 
@@ -299,10 +300,8 @@ def _position_nav_parts(self, symbol, pos, price) -> tuple:
 ```python
 @dataclass
 class CreditSpec:
-    """两融标的规格 — 字段对齐掘金 credit_get_borrowable_instruments"""
+    """两融标的规格 — 费率/折算率/保证金比例（[去资格化] 2026-09-18 删资格开关）"""
     symbol: str
-    marginable: bool = True          # 可融资（可做多）
-    shortable: bool = False          # 可融券（可做空）
     fin_rate: float = 0.056          # 融资年利率
     sec_rate: float = 0.086          # 融券年利率
     pledge_rate: float = 0.70        # 担保品折算率
@@ -628,7 +627,7 @@ class _OrderMixin:
 > ⇒ ft2 的单账户混合架构与信用账户**天然同构**；改成 gm 式多账户反而是把信用账户拆开，违背业务本质；
 > ② gm 两融不支持回测（§8.4）⇒ 多账户架构的"对齐收益"= 0，对齐对象只有 `credit_*` 的函数名/参数面（§七 已对齐）；
 > ③ **新增硬约束：同一 symbol 禁止 `_contracts` 与 `_credit_specs` 双注册**（register 时显式报错）——融券（负债式：卖出所得冻结 +
-> 利息 + 维持担保比例）与 register_shortable（保证金式：不进 balance、无利息）是两套做空账务，同一 symbol 双注册 = available 公式分裂；
+> 利息 + 维持担保比例）与合约口径（保证金式：不进 balance、无利息；原 register_shortable）是两套做空账务，同一 symbol 双注册 = available 公式分裂；
 > ④ **available 信用分支口径须提前定死**：信用模式下 `available` = 保证金可用余额（`_calc_credit_margin`），与普通模式
 > `balance − used_bail − order_frozen` **不同式** —— 必须在类头 docstring + `core/AI.md` 写死"available 双模式口径"
 > （教训同 `fpnl`：同名不同义必须显式声明，不能靠猜）。
@@ -718,8 +717,8 @@ context.account.order_target_percent('000300.SH', 0.5, PositionSide.Long)
 
 ```python
 # 策略 on_init
-context.account.register_credit('000300.SH', shortable=True, sec_rate=0.086)
-context.account.register_credit('600000.SH', marginable=True, fin_rate=0.056)
+context.account.register_credit('000300.SH', sec_rate=0.086)
+context.account.register_credit('600000.SH', fin_rate=0.056)
 
 # 策略 on_bar
 # ① 融券做空
@@ -739,10 +738,10 @@ cash = account.credit_get_cash()
 
 ```python
 # 不需要真实期货数据，用已有指数 OHLCV 即可
-context.account.register_credit('000300.SH', shortable=True, sec_rate=0.086)
+context.account.register_credit('000300.SH', sec_rate=0.086)
 
 # 想更贴近期货 → 调高 sec_margin_ratio（如 0.12 模拟期货保证金）
-context.account.register_credit('000300.SH', shortable=True, sec_margin_ratio=0.12)
+context.account.register_credit('000300.SH', sec_margin_ratio=0.12)
 ```
 
 ---
@@ -831,6 +830,8 @@ analyzer = bt.run(ShortStrat, start, end, mode='fast')   # fast 也有基准了
 
 > 用户提议："如果不注册指数，直接通过开仓参数来处理可以的吗？"
 > 即四行写法不经注册直接生效（gm 兼容性已审计，见 §16.5）。
+>
+> **[2026-09-18 演进]** 本章**前提 1**（`position_effect=Unknown` 默认值）已被 **下单必传面规范 v3**（§17.11：effect 必传、keyword-only）**作废**；**前提 2**（"同一品种的账务模型不能混用"）**内核保留并升级**为 **§17.13 账户类型分流**（futures 型指数默认合约口径、免注册；个股 `Sell+Open` 明确拒绝）。下文为 2026-09-16 的历史方案原貌。
 
 ### 16.1 现状：四行写法中三行已能跑
 
@@ -1416,6 +1417,137 @@ class Account(object):
 - **消费端**：signals/v4 · factor/v5（补 effect）；signals/v5 · factor/v6 · pms/v1 · skills 模板（本已合规）；探针 6 条同步 + `tmp/_order_api_spec_probe.py` 新建（12 用例 × full/fast = 24/24）
 - **验证**：规范探针 24/24 · smoke · index（nav=1,003,157.89 **逐位一致**）· mixed · fpnl · credit（32/32）· matrix · percent-close · sigengine · planA（9/9）· SigEngine allow_short 真实 run · E2E full/fast（SR 差 0.000）
 
+### 17.12 两融无感化（2026-09-18 二次定稿 —— 注册表 → 覆盖表）
+
+**用户裁定**：「注册品种有点麻烦……我现在反而觉得有点不想注册了。既然下单函数可以识别多、空开仓，我完全可以直接通过下单参数来处理。不需要逐个注册。这样才是无感丝滑。」
+⇒ **信用层取消准入门槛**：`credit_*` 的调用本身即完整声明（体验对齐 gm —— 策略不维护标的池，由柜台裁决；ft2 由账户级默认裁决）。
+
+| 项 | 变更 |
+|---|---|
+| 未注册标的 | `credit_buying_on_margin` / `credit_short_selling` **直接可用**（规格即时回落 `credit_config`：默认费率/比例 + 全部放行；不写入注册表） |
+| `register_credit` | 降级为**可选参数覆盖表**（覆盖费率/折算率/保证金比例）；**[去资格化] 删除 `marginable`/`shortable` 开关** —— 回测框架不做品种资格检验 |
+| 判定基准 | "信用仓"判定从注册表 → **方向/台账**：`_position_nav_parts`（非合约 Short=融券）· `_credit_liability`（排除合约空仓）· `_get_available_cash`（冻结按台账扣减）——三处不改会静默算错（空头当资产 / 负债漏计 / 冻结不扣） |
+| 互斥硬闸 | **保留并升级**：合约账务 ⇄ `credit_*` 双向拒绝；排除判定 `_credit_engaged` = 注册表 **或** 台账（拦"无感用两融后再注册合约"的绕过路径） |
+| 资格管理 | **不做（去资格化）**：无任何准入/资格开关；想限制就在策略层不调用 `credit_*`（调用即声明） |
+
+**验证**：`tmp/_credit_probe.py` **42/42**（full+fast；场景 D 无感：D1 未注册融资买入 · D2 未注册融券+冻结扣减 · D3 覆盖费率生效 · D4 注册不改变放行 · D5 无感使用后注册合约被拒；B4 改为"合约⇄两融互斥"闸）+ 规范探针 24/24 + smoke + mixed 全绿。
+
+### 17.13 账户类型（口径分流 + 去注册）（2026-09-18 **已实施**）
+
+**用户定调**：「不用混合模式，反而简单了——声明为期货，指数默认代替期货品种交易；个股普通交易，也可以用信用下单来交易两融。」
+
+| 项 | 变更 |
+|---|---|
+| 类型枚举 | `account_type='futures'`（**默认**）/ `'stock'` —— 两值（`mixed`/`credit` 未列入实现） |
+| `futures` 型 | 指数/期货 → 合约口径（第 0 笔起，**免注册**）；个股/ETF → 现货（现金）；`credit_*` 正交可用 |
+| `stock` 型 | 指数也走现货（复现旧行为）；期货品种入口拒绝 |
+| `register_shortable` | **删除**（account + backtest 双端，含旧名 `register_index`）；迁移 = ① 指数无需调用 ② 自定义规格 `future_config['contracts']` ③ 整 run `set_account_type` |
+| 严格拒绝 | 个股 `Sell+Open`/`Buy+Close` → 拒绝并给出路；`stock` 型期货品种 → 拒绝；**显式声明优先于账户类型** |
+| 比例旋钮 | `future_config['default_margin_ratio']`（默认 1.0 = 1:1 全额），futures 型指数自动规格读取 |
+| 落点 | `_is_index` + `_has_contract` 分流 · `_get_contract` 指数兜底层 · `_reject_by_account_type`（`order_volume/percent/value` 入口闸）· 两账户构造点 + `__slots__` · Engine/Backtester 透传（`set_account_type`）+ `run_fast` 同步 |
+
+**⚠ 默认切换代价**：未声明 run 的指数从"现货口径"→"期货口径"（无印花 / 保证金语义 / `order_percent` 手数微调——属修正）；复现旧值 → `set_account_type('stock')`。
+
+**验证**：新建 `tmp/_account_type_probe.py` **34/34**（full+fast：F 型指数/个股分流 · 混用互不吃 · 旋钮 · 特例 · S 型复现/拒绝 · 两融通用）；存量探针全绿且**指数做空族免注册后数字逐位一致**（index `nav=1,003,157.89` · matrix `999,657.63` · percent-close `1,017,777.78` · sigengine · planA 9/9 · credit 42/42（互斥用例改用 `register_contract`）· 规范 24/24 · smoke · mixed · fpnl · e2e · allow_short `1,226,500.00`）。
+
+---
+
+## 十八、⭐ 超级账户：单池资金纪律（关键细节 · 2026-09-18）
+
+> **用户定调**：「这个账户要作为超级账户的视觉，钱是公用的。」
+> ⇒ 现货 / 合约 / 信用**三条业务线共用同一个资金池**，所有资金校验读同一本账。
+> 本章 = 单池的占用矩阵与交叉纪律；**§18.1–18.4 为已实现事实**，§18.5–18.6 为待实施方向。
+
+### 18.1 占用矩阵（六条线的真实记账行为）
+
+| 业务线 | 对 `balance` | 对 `used_bail` | 对"融券冻结" | 对普通 `available` 净影响 | 对信用额度 |
+|---|---|---|---|---|---|
+| 现货买入 | −金额−费 | — | — | **−金额−费** | +担保品（市值×折算率） |
+| 现货卖出 | +金额−费−税 | — | — | +金额−费−税 | −原折算 |
+| 合约开仓 | −手续费 | +保证金 | — | **−保证金−费** | −保证金 |
+| 合约平仓 | +盈亏−费 | −保证金释放 | — | +盈亏−费 | 释放 |
+| 融资买入 | **不动** | — | — | **不动** | −本金×融资保证金比例 |
+| 融券卖出 | +净所得 | — | +净所得 | **0（进池即冻）** | −卖出额×融券比例 |
+| 买券还券 | −买回成本 | — | −解冻 | −成本+解冻 | 释放 |
+| 直接还券 | 不动 | — | −解冻 | +解冻 | 释放 |
+
+### 18.2 两条"可用"公式——互扣对方（单池核心纪律）
+
+```python
+# ① 普通链路唯一验资口径（现货买入 / 合约开仓 / order_percent 截断）  core/account.py:794
+available = balance − used_bail − 融券冻结所得 − order_frozen
+
+# ② 信用开仓额度（两融专用）  core/account.py:1018
+marginavl = balance − 融券冻结 + Σ(非合约持仓市值×折算率)
+            − Σ融资本金×融资比例 − Σ融券市值×融券比例 − used_bail − 利息
+```
+
+- 两条公式**都扣对方**：合约保证金挤压股票买入（①扣 `used_bail`）；融券冻结挤压一切（①②同扣）；信用占用挤压信用额度但**不挤现金**（融资不花 `balance`，普通 `available` 合理不动）
+- ⚠ **历史教训**（2026-09-17 已修）：混用账户"股票买入吃掉期货保证金 → 合约端穿仓 + NAV 虚高"——3 处校验统一改走实时 `_get_available_cash()`；探针 `tmp/_mixed_account_cash_probe.py` 固化（用例④中间地带）
+- 口径说明：①是**实时**口径（同一 bar 连续成交即刻反映）；`get_account()['available']` 来自**快照**（滞后 ≥1 bar，用于"当时可见信息"视图）——算可下单量必须用实时口径
+
+### 18.3 口径稳定性 × 资金安全（为什么不会"翻账"）
+
+账务口径由 **（账户类型 × 品种类）在初始化时一次性确定**，run 内恒定（[2026-09-18 简化] 首单识别/定格机制已随 `mixed` 删除而退场）：
+
+- 指数 / 期货品种 → 合约口径（保证金、双向、无印花）；个股 / ETF → 现货口径（现金）——从第 0 笔起固定
+- ⇒ **不存在中途换账务的可能**（换账务 = nav 断裂：现货多 `+现值市值` → 合约多 `+fpnl`，瞬间差一个成本额；且伴随费率漂移——"多头 vs 多空 费率误读"的根源）
+- 个股做空 = **两融（`credit_*`，负债式）**——与合约账务同标的互斥（互斥闸照旧）；要把个股按合约口径交易 → per-symbol 特例声明（初始化）
+
+### 18.4 五个"活细节"（文档化 + 探针固化，缺一不可）
+
+1. **同 bar 顺序敏感性**：先买股票还是先开合约，验资读的都是实时口径 ⇒ 可成交量不同；回测固有，不引入"自动排序"
+2. **保证金/冻结随现价浮动**：合约浮亏 → `used_bail` 上升 → 挤压其它线买入能力（特性，非 bug；不冻结在开仓价）
+3. **费率形状按标的口径并存**：现货/信用（佣金+印花；融券卖出照收印花）· 合约（手续费，无印花）——同一 run 内不同标的形状不同 = **设计**
+4. **融券冻结是"死钱"**：唯一出口 = 买券还券——买股票、开合约、担保品买入三处全拦（已核）
+5. **nav 恒等式四线并存仍成立**：`nav = balance + Σnav_add − liability`（现货 mv / 合约 fpnl / 融券负债，加总无交叉）
+
+### 18.5 探针矩阵（待实施时落地）
+
+| 新增 | 内容 |
+|---|---|
+| 超级账户综合 | 股票多 + 指数空 + 融券空 + 真期货**四线并存** → 断言 ①nav 恒等式 ②两条可用公式 ③各自费率形状 ④互不吃 |
+| 首单定格 | 未用标的 `Sell+Open` 自动合约 · 已现货 `Sell+Open` 报错 · `Buy+Close` 无空仓报错 · 信用互斥 |
+
+回归：credit 42/42 · 规范 24/24 · index（nav 逐位）· fpnl · mixed · planA 9/9 · e2e · smoke · short×3
+
+### 18.6 关联设计：账户类型（[2026-09-18] **已实施**，见 §17.13）
+
+**收敛为两个值（`mixed` 删除）**：
+
+| 账户类型 | 指数 | 期货品种 | 个股 / ETF | 两融 `credit_*` |
+|---|---|---|---|---|
+| **`futures`（默认）** | **期货口径（自动，第 0 笔起）** | 期货口径 | **现货（普通交易，现金）** | ✓ 可用 |
+| `stock`（可选） | 现货（复现旧行为） | ✗ 拒绝 | 现货（严格，见下） | ✓ 可用 |
+
+> **[2026-09-18 简化]** 用户定调：「不用混合模式，反而简单了——声明为期货，指数默认代替期货品种交易；
+> 个股普通交易，也可以用信用下单来交易两融。更直接、完善。」
+> ⇒ **删除**：`mixed` 型 · 首单定口径/定格机制 · 类型级 `credit_*` 隔离；
+> **保留**：① 按品种类自动分流（指数/期货 → 合约、个股 → 现货）② per-symbol 特例声明 ③ 同标的两融 ⇄ 合约互斥闸（原有）。
+>
+> ⚠ **默认切换代价**：未声明 run 里的指数 **从"现货口径" → "期货口径"** ⇒ 指数类历史数字变化
+> （无印花税 / 保证金语义 / `order_percent` 手数微调——属修正）；需复现旧值 → 声明 `account_type='stock'`。
+>
+> 个股在两种类型下均为**现货**：`Sell+Open` / `Buy+Close` → **明确报错**（做空个股走 `credit_*`，或 per-symbol 特例声明）。
+
+- 特例工具（不变）：`future_config['contracts'][sym]` 给任意代码开合约口径 · `default_margin_ratio` = 比例旋钮（默认 1.0）
+- `register_shortable` 仍**删除**（account + backtest 双端）；股票开空 = 两融（`credit_*`）或特例声明
+
+### 18.7 子账户化评估结论（2026-09-18 · **不做**）
+
+**结论：保留单账户**（"大账户管理"足够）。子账户化的爆炸半径实测（`account.py` 2738 行）：
+`self.balance` **53 处** · `positions` 访问 **30 处** · `used_bail` **43 处** · `_credit_ledger` **28 处** · `_has_contract` 路由 **17 处**——
+且共享池下"子账户间占用/结算"必须在跨账户规则里**重写 §18.2**（复杂度是**增加而非转移**；gm 亦无"共享池子账户"原型）。
+
+| 需求 | 方案 | 成本 |
+|---|---|---|
+| 分线呈现（看得清） | 只读视图 `line_view(...)` | 半天级、零风险 |
+| **简单资产比例限制** | **校验层（单账户）**——入口校验"该线占用份额 ≤ 上限"，超限 → 明确报错（不静默截断） | 几十行（可选件） |
+| 分线资金隔离 / 熔断 / 多策略隔离 | 真子账户化 | 多天 + 多轮回归；仅在需求真正出现时单独排期 |
+
+> ⚠ 语义边界：单账户的比例限制 = **软约束**（限制"开仓占用份额"）；盈亏仍是全账户的（`nav` 一条公式）
+> ——这正是"钱公用"的含义。需要"某线亏光不影响其它线"才是子账户（资金隔离），**已明确不做**。
+
 ---
 
 ## 附：本次会话未实施事项汇总
@@ -1424,10 +1556,12 @@ class Account(object):
 |------|------|------|
 | 两融 `CreditAccount` 全套（§五~§九） | ⏸ 待拍板 4 项 | 方案完整 |
 | 信号层三态 `stateful_signal_short`（§十三） | ⏸ 待拍板 | 形态 A/B 已对比 |
-| 自动做空识别（§十六） | ⏸ 待拍板 | gm 兼容已审计 |
+| ~~自动做空识别（§十六）~~ → **账户类型（§17.13）** | ✅ **已实施** | `futures` 默认 / `stock` 可选；`register_shortable` 已删除；探针 34/34 |
+| **超级账户单池资金纪律（§十八）** | ✅ **已记录** | 占用矩阵 + 两条可用公式（已实现事实）+ 5 活细节 + 探针矩阵 |
 | `register_index` 默认值统一 `1.0`（§15.4） | ⏸ 一行改动 | 建议做 |
 | `run_fast` 补带 `_contracts`（§15.4） | ⏸ 一行改动 | 根治 Engine 层 |
 | `VectorBacktester` 负权重手续费 | ⏸ 已记录 | 纯多头不受影响 |
+| 子账户化（共享池） | ❌ **已评估·不做** | 单账户足够：分线呈现=只读视图 · 比例限制=校验层（§18.7） |
 | **标准 Account 契约实施（§十七）** | 🟡 **部分实施** | ✅ `frozen`→`order_frozen` 改名 + 纳入 `get_account()` 输出（§17.5）；⬜ 待做：`get_position()` 补 `price` + 契约探针 + 之后对齐 FastAccount |
 | **`market_value`（账户层）** | ✅ **已实施**（§17.8） | 输出键 8 → 9，`nav` 恒等式可自证；回归逐位一致 |
 | **账务口径对齐掘金（§17.9）** | 🟡 **`fpnl` 已实施 · `cum_*` 否决** | ✅ `fpnl` 改为 Σ全部持仓（含股票），NAV 路径不动 ⇒ 值**逐位不变**；❌ `cum_*` 否决（回测无出入金）；⬜ 剩余：`get_position()` 补 `price` · FastAccount 对齐 |

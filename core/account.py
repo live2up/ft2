@@ -78,6 +78,23 @@ PositionSide_Short = PositionSide.Short
 
 
 # ============================================================================
+# [新增] 2026-09-18 账户类型（口径分流；权威设计见 docs/后续升级ft2.core的账户管理.md §18.6）
+#   'futures'（默认）= 指数/期货品种 → 合约口径（保证金、双向、无印花）；个股/ETF → 现货（现金）
+#   'stock'          = 纯现货（指数也走现货，复现旧行为）；期货品种由入口闸拒绝
+# ============================================================================
+ACCOUNT_FUTURES = 'futures'
+ACCOUNT_STOCK = 'stock'
+ACCOUNT_TYPES = (ACCOUNT_FUTURES, ACCOUNT_STOCK)
+
+
+def _normalize_account_type(account_type: str) -> str:
+    """校验账户类型（非法值 → ValueError，不静默）"""
+    if account_type not in ACCOUNT_TYPES:
+        raise ValueError(f"account_type 必须为 {ACCOUNT_TYPES} 之一（收到 {account_type!r}）")
+    return account_type
+
+
+# ============================================================================
 # 数据类
 # ============================================================================
 
@@ -126,7 +143,7 @@ def shortable_spec(symbol: str, multiplier: int = 1,
       此前 account.register_index(margin_ratio=0.10) 与 backtest.register_index(
       margin_ratio=1.0) 两处默认值不一致 —— 同一个动作走不同入口得到不同杠杆，
       且 0.10 是 10 倍杠杆、静默生效。此处收敛为单一来源，杜绝再次漂移。
-      由 _OrderMixin.register_shortable / Backtester.register_shortable 共用。
+      由账户类型分流的指数默认规格（futures 型 `_get_contract`）等使用。
 
     回测口径的参数语义：
         multiplier=1     → 1 点 = 1 元（不涉及真实合约乘数）
@@ -251,15 +268,16 @@ DEFAULT_CREDIT_CONFIG = {
 
 @dataclass
 class CreditSpec:
-    """两融标的规格数据类 — 字段语义对齐 gm credit_get_borrowable_instruments。
+    """两融标的规格数据类 — 费率/折算率/保证金比例（gm 查询接口字段的裁剪版）。
 
-    [新增] 2026-09-18 两融信用层。由策略 on_init 通过 register_credit() 注册，
-    未显式给定的费率/比例参数回落 DEFAULT_CREDIT_CONFIG（账户级 credit_config）。
+    [新增] 2026-09-18 两融信用层；[无感化] 2026-09-18 起 register_credit() 为**可选覆盖**
+    （未注册标的调用 credit_* 时按账户级默认即时生效），费率/比例缺省回落
+    DEFAULT_CREDIT_CONFIG（账户级 credit_config）。
+    [去资格化] 2026-09-18 删除 marginable/shortable —— 回测框架不做品种资格检验
+    （券商侧概念；任何标的均可 credit_*，想限制就在策略层不调用）。
 
     Args:
         symbol: 标的代码（股票/ETF）
-        marginable: 可融资（可用 credit_buying_on_margin 杠杆买入）
-        shortable: 可融券（可用 credit_short_selling 做空）
         fin_rate: 融资年利率（按自然日计息，懒计提）
         sec_rate: 融券年利率
         pledge_rate: 担保品折算率（该标的作为担保品时计入可用保证金的折扣）
@@ -267,8 +285,6 @@ class CreditSpec:
         sec_margin_ratio: 融券保证金比例（融券卖出 1 元市值占用 0.8 元保证金额度）
     """
     symbol: str
-    marginable: bool = True
-    shortable: bool = False
     fin_rate: float = 0.056
     sec_rate: float = 0.086
     pledge_rate: float = 0.70
@@ -426,6 +442,34 @@ class _OrderMixin:
                 f"{symbol} 为股票（未注册合约账务），position_effect 仅支持 Open/Close"
                 f"（平今/平昨为期货概念），收到 {position_effect!r}")
 
+    # ── 账户类型闸（[新增] 2026-09-18，docs §18.6）──
+
+    def _reject_by_account_type(self, symbol: str, side: int,
+                                position_effect: int) -> bool:
+        """账户类型 × 品种类的口径闸（返回 True = 已拒绝，调用方直接 return []）。
+
+        规则（全部为响亮拒绝，无静默路径）：
+          ① stock 型（纯现货）不支持期货品种（消息指明改用 futures 型）
+          ② 现货口径标的：Sell+Open（开空）→ 拒绝（做空走 credit_* 或初始化声明合约口径）
+          ③ 现货口径标的：Buy+Close（平空）→ 拒绝（无空仓可平；买入请用 Buy+Open）
+        """
+        if self.account_type == ACCOUNT_STOCK and self._is_future(symbol):
+            print(f"委托拒绝：账户类型 stock（纯现货）不支持期货品种 {symbol}——"
+                  f"如需期货口径请用 account_type='futures'")
+            return True
+        if not self._has_contract(symbol):
+            if side == OrderSide.Sell and position_effect == PositionEffect.Open:
+                print(f"委托拒绝：{symbol} 为现货口径，不支持 Sell+Open 开空——"
+                      f"做空个股请用 credit_*（两融），或初始化时声明合约口径"
+                      f"（指数：account_type='futures'（默认）自动；任意品种："
+                      f"future_config['contracts']）")
+                return True
+            if side == OrderSide.Buy and position_effect == PositionEffect.Close:
+                print(f"委托拒绝：{symbol} 为现货口径且无空仓，不支持 Buy+Close 平空——"
+                      f"买入请用 Buy+Open")
+                return True
+        return False
+
     def order_volume(
         self,
         symbol: str,
@@ -474,6 +518,10 @@ class _OrderMixin:
 
         # [规范] 2026-09-18 position_effect 必传（签名）+ 值域校验（本函数）
         self._check_position_effect(symbol, position_effect)
+
+        # [新增] 2026-09-18 账户类型闸（口径分流；拒绝 → []，消息指明出路）
+        if self._reject_by_account_type(symbol, side, position_effect):
+            return []
 
         price = price or self._get_price(symbol)
         if price <= 0:
@@ -532,6 +580,10 @@ class _OrderMixin:
 
         # [规范] 2026-09-18 position_effect 必传（签名）+ 值域校验（提前到计算前报错）
         self._check_position_effect(symbol, position_effect)
+
+        # [新增] 2026-09-18 账户类型闸（口径分流；拒绝 → []，消息指明出路）
+        if self._reject_by_account_type(symbol, side, position_effect):
+            return []
 
         # 合约分叉：基于可用资金(而非总权益)×percent 计算手数（期货/注册品种）
         if self._has_contract(symbol):
@@ -598,6 +650,11 @@ class _OrderMixin:
         """
         # [规范] 2026-09-18 position_effect 必传（签名）+ 值域校验（提前到计算前报错）
         self._check_position_effect(symbol, position_effect)
+
+        # [新增] 2026-09-18 账户类型闸（口径分流；拒绝 → []，消息指明出路）
+        if self._reject_by_account_type(symbol, side, position_effect):
+            return []
+
         price = price or self._get_price(symbol)
         if price <= 0:
             raise ValueError(f"Invalid price {price} for {symbol}")
@@ -652,10 +709,11 @@ class _OrderMixin:
             exchange: 交易所：SHFE/DCE/CZCE/CFFEX/INE
             delisted_date: 最后交易日
         """
-        # [新增] 2026-09-18 双注册互斥（与 register_shortable 同一约束）
-        if self._has_credit(symbol):
+        # [新增] 2026-09-18 双注册互斥（合约口径 ⇄ 两融，同一约束）
+        #   [无感化] 2026-09-18：判定扩为"注册表 或 台账已 engage"（拦住无感使用后的再注册）
+        if self._credit_engaged(symbol):
             raise ValueError(
-                f"标的 {symbol} 已注册两融账务（register_credit），"
+                f"标的 {symbol} 已进入两融账务（register_credit 或已有信用负债），"
                 f"禁止再注册合约账务——保证金式做空与融券（负债式）不可混于同一标的")
         self._contracts[symbol] = ContractSpec(
             symbol=symbol,
@@ -670,8 +728,15 @@ class _OrderMixin:
         """判断是否期货合约（通过品种分类器后缀识别）"""
         return classify_symbol(symbol) == 'future'
 
+    def _is_index(self, symbol: str) -> bool:
+        """判断是否指数品种（通过品种分类器识别）
+
+        [新增] 2026-09-18 账户类型分流：futures 型（默认）下指数默认合约口径。
+        """
+        return classify_symbol(symbol) == 'index'
+
     def _has_contract(self, symbol: str) -> bool:
-        """判断是否有合约规格（期货 / 已注册品种 / future_config['contracts'] 配置）
+        """判断是否走合约口径（期货 / 显式声明 / futures 型指数）
 
         [修复] 2026-09-16 补认 future_config['contracts']：
           此前该门控只看 _contracts，导致 future_config['contracts'] 里配置的非期货
@@ -679,44 +744,23 @@ class _OrderMixin:
           而落到股票路径，二级解析成为死代码。
           修复后：future_config['contracts'] 的品种自动走合约路径，且因 run_fast 会把
           future_config 透传给新建的 FastAccount，full / fast 双模式行为一致。
+        [新增] 2026-09-18 账户类型分流（docs §18.6）：
+          - futures 型（默认）：指数 = 合约口径（第 0 笔起，零注册/零声明）
+          - stock 型：指数走现货（复现旧行为）；期货品种由入口闸拒绝
+          - 显式声明（_contracts / future_config['contracts']）在任何类型下都生效
         """
         return (self._is_future(symbol)
                 or symbol in self._contracts
-                or symbol in (self.future_config or {}).get('contracts', {}))
+                or symbol in (self.future_config or {}).get('contracts', {})
+                or (self.account_type == ACCOUNT_FUTURES and self._is_index(symbol)))
 
-    # [重命名] 2026-09-17 register_index → register_shortable
-    #   原因：该函数实际可为**任意品种**（指数/个股/ETF）注册合约规格 —— _has_contract
-    #   只看 symbol 是否在 _contracts、与品种类型无关；原名暗示只支持指数，
-    #   已在讨论中造成"该不该用它注册个股"的困惑。
-    #   迁移表（旧名已删除，不留别名）：
-    #     account.register_index(...) → account.register_shortable(...)
-    #     bt.register_index(...)      → bt.register_shortable(...)
-    #   同时 margin_ratio 默认 0.10 → 1.0（与 backtest 侧统一，防静默 10 倍杠杆），
-    #   并收窄签名（去掉不参与计算的价格/交易所参数）。
-    def register_shortable(self, symbol: str, multiplier: int = 1,
-                           margin_ratio: float = 1.0) -> None:
-        """为任意品种开通合约账务（= 可用 Sell+Open 开空）。
-
-        适用于：不想获取期货数据、直接用指数/个股 OHLCV 做多空回测的场景。
-        注册后可用 order_volume/Sell+Open 开空，order_target_volume 也自动支持。
-
-        [调整] 2026-09-17 签名收窄为 3 参 —— 只保留**影响回测结果**的字段：
-        multiplier 决定金额、margin_ratio 决定开仓上限；price_tick / exchange 是纯
-        交易规则元数据（回测按市价成交、交易时段由数据 eob 驱动、涨跌停未建模），
-        不暴露。margin_ratio_near 仅对**有交割日**的期货合约生效，指数无交割日
-        → 恒用基准费率，同样不暴露（真做期货合约时用 register_contract）。
-
-        Args:
-            symbol: 品种代码，如 '000300.SH', '399317.SZ'
-            multiplier: 合约乘数（每点对应金额；1 = 1 点 1 元）
-            margin_ratio: 开仓保证金比例（1.0 = 1:1 全额无杠杆；0.10 = 10 倍杠杆）
-        """
-        # [新增] 2026-09-18 双注册互斥：融券（负债式）与保证金式做空不可混于同一标的
-        if self._has_credit(symbol):
-            raise ValueError(
-                f"标的 {symbol} 已注册两融账务（register_credit），"
-                f"禁止再注册合约账务——保证金式做空与融券（负债式）不可混于同一标的")
-        self._contracts[symbol] = shortable_spec(symbol, multiplier, margin_ratio)
+    # [删除] 2026-09-18 `register_shortable`（含旧名 `register_index`）—— 被"账户类型分流"取代：
+    #   ① 指数（futures 型默认为合约口径）：无需注册、无需声明即可 Sell+Open 开空 / 双向交易
+    #   ② 任意品种 / 自定义规格：初始化 future_config={'contracts': {sym: {'multiplier': ..., 'margin_ratio': ...}}}
+    #   迁移表（硬删除，不留别名）：
+    #     account.register_shortable(sym, m, r) → 初始化 future_config['contracts'][sym]（或整 run account_type）
+    #     bt.register_shortable(sym, m, r)      → bt.set_future_config({'contracts': {sym: {...}}})
+    #   删除理由：口径声明收敛到"账户类型 + 初始化配置"（运行时零注册），见 docs §18.6 / §18.7。
 
     def _get_contract(self, symbol: str) -> ContractSpec:
         """获取合约规格（[重构] 2026-08-04 方案A 三级解析：注册 > 品种配置 > 统一默认）。
@@ -726,6 +770,9 @@ class _OrderMixin:
           - 三级：future_config 默认值兜底（无品种数据时统一乘数/保证金率，
                   需配置 default_multiplier 或 default_margin_ratio 才启用；
                   构造后缓存进 _contracts）
+          - [新增] 2026-09-18：futures 型（默认）指数兜底 = shortable_spec 默认规格
+                  （multiplier=1 / margin_ratio=1.0；旋钮 = future_config['default_multiplier'] /
+                  ['default_margin_ratio']），实现"指数零声明即合约口径"
         均未命中抛 ValueError（未注册拒单）。
         """
         spec = self._contracts.get(symbol)
@@ -747,6 +794,15 @@ class _OrderMixin:
                 price_tick=fc.get('default_price_tick', 1.0),
                 exchange=fc.get('default_exchange', ''),
             )
+            self._contracts[symbol] = spec
+            return spec
+        # [新增] 2026-09-18 账户类型分流：futures 型下指数默认合约规格（零声明即可用）
+        #   比例旋钮 = future_config['default_margin_ratio']（默认 1.0 = 1:1 全额，与做空探索口径一致）
+        if self.account_type == ACCOUNT_FUTURES and self._is_index(symbol):
+            ratio = fc.get('default_margin_ratio')
+            spec = shortable_spec(symbol,
+                                  fc.get('default_multiplier') or 1,
+                                  1.0 if ratio is None else ratio)
             self._contracts[symbol] = spec
             return spec
         raise ValueError(f"合约 {symbol} 未注册规格且无 future_config 默认值，"
@@ -801,17 +857,20 @@ class _OrderMixin:
           - 对比 get_account()['available']：此处**实时**（同一 bar 内连续成交即刻反映），
             后者来自**快照**（滞后 ≥1 bar，用于"当时可见信息"视图）—— 算可下单量必须用此处
           - getattr 兼容无 order_frozen 属性的 FastAccount
-          - [新增] 2026-09-18 信用模式（有 _credit_specs）时额外扣减**融券卖出所得冻结**
+          - [新增] 2026-09-18 信用层（**台账非空**）时额外扣减**融券卖出所得冻结**
             （那是融券负债对应的现金，只能用于买券还券，不能买股票）；信用**开仓**的可用额度
             另见 `_calc_credit_margin()`（保证金可用余额口径，含折算率），两条口径不要混用
+          - [无感化] 2026-09-18：判定基准 = **台账**（不再看注册表）——未注册标的的融券冻结同样扣减
         """
-        frozen_proceeds = self._credit_frozen_proceeds() if self._credit_specs else 0.0
+        frozen_proceeds = self._credit_frozen_proceeds()   # [无感化] 台账为空时自然为 0
         return round(self.balance - self._get_used_bail() - frozen_proceeds
                      - getattr(self, 'order_frozen', 0.0), 2)
 
     # ========================================================================
     # 两融信用层 [新增] 2026-09-18 —— 负债式账务（担保品 + 融资 + 融券）
-    #   与期货层（保证金式）并存的第三条账务模型，按 register_credit 注册分流。
+    #   与期货层（保证金式）并存的第三条账务模型。
+    #   [无感化+去资格化] 2026-09-18：按**调用**分流（credit_* 即声明），register_credit 降级为
+    #   纯参数覆盖表（无准入注册、无资格开关）；契约约束：与合约账务互斥（_credit_engaged）。
     #
     #   权益恒等式（全账户唯一）：nav = balance + Σ nav_add − liability
     #     - 股票 Long（含融资买入的）: nav_add = +现价市值 —— 融资持仓与普通持仓同分支，
@@ -850,27 +909,30 @@ class _OrderMixin:
 
     # ── 注册与解析 ──
 
-    def register_credit(self, symbol: str, *, marginable: bool = True, shortable: bool = False,
-                        fin_rate: float = None, sec_rate: float = None, pledge_rate: float = None,
-                        fin_margin_ratio: float = None,
+    def register_credit(self, symbol: str, *, fin_rate: float = None, sec_rate: float = None,
+                        pledge_rate: float = None, fin_margin_ratio: float = None,
                         sec_margin_ratio: float = None) -> CreditSpec:
-        """注册两融标的规格（marginable=可融资 / shortable=可融券）。
+        """注册两融标的参数覆盖（**可选**：信用层无感，注册 = 纯参数覆盖表）。
 
-        [新增] 2026-09-18 两融信用层。费率/比例参数缺省时回落 credit_config 账户级默认。
+        [无感化] 2026-09-18：调用 `credit_*` 本身即完整声明 —— **未注册标的直接可用**
+        （费率/比例取账户级 `credit_config`）。本函数仅在需要时使用：
+          - **覆盖**：如 `register_credit(sym, fin_rate=0.05)`（只改费率，未给的参数保持默认）
+        [去资格化] 2026-09-18：**不做品种资格管理**（原 marginable/shortable 开关已删除）——
+        回测框架不模拟券商的两融标的名单；想限制就在策略层不调用 `credit_*`。
 
-        ⚠ 同一 symbol 禁止同时注册合约账务（register_shortable/register_contract）——
-          融券（负债式）与保证金式做空是两套账务，混于同一标的会让 available 公式分裂。
+        ⚠ 同一 symbol 禁止同时注册合约账务（future_config 合约口径 / register_contract，或已有
+          信用台账）——融券（负债式）与保证金式做空是两套账务，混于同一标的会让 available 公式分裂。
 
         Returns:
             CreditSpec: 生效规格（含回落后的完整参数）
         """
         if self._has_contract(symbol):
             raise ValueError(
-                f"标的 {symbol} 已注册合约账务（register_shortable/register_contract），"
+                f"标的 {symbol} 已注册合约账务（future_config / register_contract），"
                 f"禁止再注册两融——融券（负债式）与保证金式做空不可混于同一标的")
         cfg = self.credit_config
         spec = CreditSpec(
-            symbol=symbol, marginable=marginable, shortable=shortable,
+            symbol=symbol,
             fin_rate=cfg['fin_rate'] if fin_rate is None else fin_rate,
             sec_rate=cfg['sec_rate'] if sec_rate is None else sec_rate,
             pledge_rate=cfg['pledge_rate'] if pledge_rate is None else pledge_rate,
@@ -885,11 +947,33 @@ class _OrderMixin:
     def _has_credit(self, symbol: str) -> bool:
         return symbol in self._credit_specs
 
-    def _get_credit_spec(self, symbol: str) -> CreditSpec:
-        try:
-            return self._credit_specs[symbol]
-        except KeyError:
-            raise ValueError(f"两融标的 {symbol} 未注册，请先 register_credit()")
+    def _resolve_credit_spec(self, symbol: str) -> CreditSpec:
+        """取生效的两融规格（[无感化] 2026-09-18，注册表 = 覆盖表）。
+
+        - 已 register_credit → 用户规格（费率/折算率/保证金比例覆盖）
+        - 未注册 → **临时默认规格**（费率/比例取账户级 credit_config），
+          不写入注册表 —— 调用 credit_* 本身即完整声明
+        """
+        spec = self._credit_specs.get(symbol)
+        if spec is not None:
+            return spec
+        cfg = self.credit_config
+        return CreditSpec(
+            symbol=symbol,
+            fin_rate=cfg['fin_rate'], sec_rate=cfg['sec_rate'],
+            pledge_rate=cfg['default_pledge_rate'],
+            fin_margin_ratio=cfg['fin_margin_ratio'],
+            sec_margin_ratio=cfg['sec_margin_ratio'],
+        )
+
+    def _credit_engaged(self, symbol: str) -> bool:
+        """该标的是否已进入两融账务（注册表 或 台账已有负债）—— 合约互斥判定用（[无感化]）
+
+        ⚠ 台账判定用于拦截"先无感使用两融、再注册合约账务"的绕过路径（防账务分裂）。
+        """
+        return (self._has_credit(symbol)                     # 注册表成员（显式注册）
+                or (symbol, PositionSide.Long) in self._credit_ledger
+                or (symbol, PositionSide.Short) in self._credit_ledger)
 
     # ── 账务内核 ──
 
@@ -901,7 +985,7 @@ class _OrderMixin:
 
         分支：
           期货（_has_contract）:      nav_add = +fpnl,           liability = 0,  occ = 保证金
-          融券 Short（_has_credit）:  nav_add = 0,               liability = +现价市值,
+          融券 Short（非合约的 Short；[无感化] 不依赖注册表）:  nav_add = 0,  liability = +现价市值,
                                       occ = 冻结卖出所得（balance 已含，扣减后不可动用）
           股票 Long（默认/信用）:      nav_add = +现价市值,        liability = 0,  occ = 0
                                       （融资买入的持仓同分支 —— 杠杆只体现在负债台账）
@@ -912,7 +996,8 @@ class _OrderMixin:
             occ = pos.used_bail(price, spec.multiplier,
                                 spec.effective_margin_ratio(self._remaining_days(symbol)))
             return (nav_add, 0.0, occ)
-        if self._has_credit(symbol) and pos.side == PositionSide.Short:
+        if pos.side == PositionSide.Short:
+            # [无感化] 2026-09-18：合约空仓已在上面 return ⇒ 此处 Short 唯一来源 = 融券
             ledger = self._credit_ledger.get((symbol, PositionSide.Short))
             frozen = ledger.principal if ledger is not None else 0.0
             return (0.0, pos.volume * price, frozen)
@@ -975,8 +1060,8 @@ class _OrderMixin:
         fin_debt, sec_interest = self._credit_debt(now_date)
         sec_mv = 0.0
         for (sym, side), pos in self.positions.items():
-            if side != PositionSide.Short or not self._has_credit(sym):
-                continue
+            if side != PositionSide.Short or self._has_contract(sym):
+                continue   # [无感化] 排除合约空仓；非合约 Short 即为融券
             try:
                 price = self._get_price(sym)
             except (ValueError, KeyError):
@@ -1058,7 +1143,7 @@ class _OrderMixin:
             fin_key = (symbol, PositionSide.Long)
             fin_ledger = self._credit_ledger.get(fin_key)
             if fin_ledger is None:
-                spec = self._get_credit_spec(symbol)
+                spec = self._resolve_credit_spec(symbol)
                 fin_ledger = CreditLedger(symbol=symbol, side=PositionSide.Long,
                                           principal=0.0, open_date=self._now_date(),
                                           rate=spec.fin_rate)
@@ -1071,17 +1156,14 @@ class _OrderMixin:
         return fee
 
     def _validate_credit_open(self, symbol: str, need: float, now_date=None) -> bool:
-        """信用开仓公共校验：注册 / 维持担保比例 / 保证金可用余额。失败打印原因返回 False。
+        """信用开仓公共校验：维持担保比例 / 保证金可用余额。失败打印原因返回 False。
 
-        - 未注册 → 拒绝
+        [无感化] 2026-09-18：注册不再是准入条件（调用方已 `_resolve_credit_spec`）；
+        合约互斥由调用方拦截。
         - liability > 0 且 maintain_ratio < close_line → 拒绝新开仓（不模拟强平，拍板 4）
         - maintain_ratio < warn_line → 打印警告（继续）
         - marginavl < need → 拒绝
         """
-        spec = self._credit_specs.get(symbol)
-        if spec is None:
-            print(f"两融委托拒绝：{symbol} 未注册两融（请先 register_credit）")
-            return False
         cfg = self.credit_config
         self._accrue_interest(now_date)
         liability = self._credit_liability(now_date)
@@ -1155,19 +1237,18 @@ class _OrderMixin:
                                 note: str = '') -> List[Dict]:
         """融资买入：借入现金买入证券，balance **不动**，负债 += 成交额+费用。
 
-        校验：标的 marginable · 维持担保比例 · 保证金可用余额 ≥ (成交额+费用)×融资保证金比例。
+        校验：维持担保比例 · 保证金可用余额 ≥ (成交额+费用)×融资保证金比例（回测无品种资格检验）。
         """
         volume = self._credit_lot_volume(symbol, volume)
         if volume <= 0:
             print("两融委托拒绝：融资买入数量按交易单位取整后为 0")
             return []
-        if not self._has_credit(symbol):
-            print(f"两融委托拒绝：{symbol} 未注册两融（请先 register_credit）")
+        if self._has_contract(symbol):
+            print(f"两融委托拒绝：{symbol} 已注册合约账务（保证金式做空），"
+                  f"禁止用两融函数——两套账务不可混于同一标的")
             return []
-        spec = self._get_credit_spec(symbol)
-        if not spec.marginable:
-            print(f"两融委托拒绝：{symbol} 不可融资（marginable=False）")
-            return []
+        # [无感化+去资格化] 2026-09-18：未注册标的直接可用（规格回落账户级默认；无资格开关）
+        spec = self._resolve_credit_spec(symbol)
         price = self._resolve_credit_price(symbol, price)
         now = self._now_date()
         fee = self._credit_trade_fee(symbol, price, volume, is_sell=False)
@@ -1197,20 +1278,19 @@ class _OrderMixin:
         """融券卖出：借券卖出做空。卖出所得**进 balance 并冻结**（只能用于买券还券），
         融券证券负债 = 现价市值（随行情浮动，权益变动由负债端承担）。
 
-        校验：标的 shortable · 维持担保比例 · 保证金可用余额 ≥ 卖出金额×融券保证金比例。
+        校验：维持担保比例 · 保证金可用余额 ≥ 卖出金额×融券保证金比例（回测无品种资格检验）。
         印花税按卖出收取（保守口径，与普通卖出一致）。
         """
         volume = self._credit_lot_volume(symbol, volume)
         if volume <= 0:
             print("两融委托拒绝：融券卖出数量按交易单位取整后为 0")
             return []
-        if not self._has_credit(symbol):
-            print(f"两融委托拒绝：{symbol} 未注册两融（请先 register_credit）")
+        if self._has_contract(symbol):
+            print(f"两融委托拒绝：{symbol} 已注册合约账务（保证金式做空），"
+                  f"禁止用两融函数——两套账务不可混于同一标的")
             return []
-        spec = self._get_credit_spec(symbol)
-        if not spec.shortable:
-            print(f"两融委托拒绝：{symbol} 不可融券（shortable=False）")
-            return []
+        # [无感化+去资格化] 2026-09-18：未注册标的直接可用（规格回落账户级默认；无资格开关）
+        spec = self._resolve_credit_spec(symbol)
         price = self._resolve_credit_price(symbol, price)
         now = self._now_date()
         fee = self._credit_trade_fee(symbol, price, volume, is_sell=True)
@@ -1332,7 +1412,7 @@ class _OrderMixin:
             fin_key = (symbol, PositionSide.Long)
             fin_ledger = self._credit_ledger.get(fin_key)
             if fin_ledger is None:
-                spec = self._get_credit_spec(symbol)
+                spec = self._resolve_credit_spec(symbol)
                 fin_ledger = CreditLedger(symbol=symbol, side=PositionSide.Long,
                                           principal=0.0, open_date=now, rate=spec.fin_rate)
                 self._credit_ledger[fin_key] = fin_ledger
@@ -1461,8 +1541,12 @@ class _OrderMixin:
         return out
 
     def credit_get_borrowable_instruments(self) -> List[Dict]:
-        """可融资/融券标的清单，对齐 gm credit_get_borrowable_instruments。"""
-        return [{'symbol': s.symbol, 'marginable': s.marginable, 'shortable': s.shortable,
+        """已显式配置的标的参数清单（名称对齐 gm；回测**无资格概念**——所有标的均可两融）。
+
+        [去资格化] 2026-09-18：不再输出 marginable/shortable；仅列 `register_credit`
+        显式注册的标的（未注册标的即用即走，不入此表）。
+        """
+        return [{'symbol': s.symbol,
                  'fin_rate': s.fin_rate, 'sec_rate': s.sec_rate, 'pledge_rate': s.pledge_rate,
                  'fin_margin_ratio': s.fin_margin_ratio,
                  'sec_margin_ratio': s.sec_margin_ratio}
@@ -1848,6 +1932,7 @@ class AccountManager(_OrderMixin):
         fee_config: Dict = None,
         future_config: Dict = None,
         credit_config: Dict = None,
+        account_type: str = 'futures',
     ):
         """
         初始化账户管理器
@@ -1867,7 +1952,12 @@ class AccountManager(_OrderMixin):
                 fin_rate/sec_rate（融资/融券年利率）· pledge_rate（担保品折算率）·
                 fin_margin_ratio/sec_margin_ratio（融资/融券保证金比例）·
                 default_pledge_rate（未注册两融的股票折算率）· warn_line/close_line（风控线）
+            account_type: [新增] 2026-09-18 账户类型（口径分流，docs §18.6）：
+                'futures'（默认）：指数/期货品种 → 合约口径（保证金、双向、无印花）；
+                    个股/ETF → 现货（现金）。指数比例旋钮 = future_config['default_margin_ratio']（默认 1.0）
+                'stock'：纯现货（指数也走现货，复现旧行为；期货品种拒绝）
         """
+        self.account_type = _normalize_account_type(account_type)
         self.balance = round(init_cash, 2)
         # [重构] 2026-08-04 深度B：统一持仓表 (symbol, side) → Position（股票 side=Long，期货 Long/Short）
         self.positions: Dict[Tuple[str, int], Position] = {}
@@ -2415,14 +2505,15 @@ class FastAccount(_OrderMixin):
     """
 
     __slots__ = ('balance', 'positions', 'fee_config', 'future_config', 'daily_assets',
-                 '_latest_prices', '_contracts',
-                 'credit_config', '_credit_specs', '_credit_ledger')  # [新增] 2026-09-18 两融信用层
+                 '_latest_prices', '_contracts', 'account_type',
+                 'credit_config', '_credit_specs', '_credit_ledger')  # [新增] 2026-09-18 两融信用层 + 账户类型
 
     FREQ_ORDER = ['1m', '60s', '5m', '300s', '15m', '900s',
                   '30m', '1800s', '60m', '3600s', '1d']
 
     def __init__(self, cash: float = 1e6, fee_config: Dict = None, future_config: Dict = None,
-                 credit_config: Dict = None):
+                 credit_config: Dict = None, account_type: str = 'futures'):
+        self.account_type = _normalize_account_type(account_type)
         self.balance = float(cash)
         # [重构] 2026-08-04 深度B：统一持仓表 (symbol, side) → Position（与 AccountManager 一致）
         self.positions: Dict[Tuple[str, int], Position] = {}

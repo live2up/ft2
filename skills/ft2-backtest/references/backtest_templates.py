@@ -99,9 +99,8 @@ class TimingStrategy:
 
         # ★ 下单失败有两种形态（实测）：
         #   期货校验/未成交 → 返回 []（判空）；股票资金不足 → 抛 ValueError（必须 try）
-        # ★ position_effect 必须显式传（2026-09-17）：签名默认值是 Open，在"已注册可做空
-        #   品种"（register_shortable）上 Sell 不传 effect 会命中 (Sell, Open)=开空，
-        #   而不是平多 —— 这是静默语义走偏，务必用关键字传参
+        # ★ position_effect 必须显式传（2026-09-18 规范 v3 起为 keyword-only 必传，省略 → TypeError）：
+        #   多空品种上 Sell 必须明确 Close（平多）还是 Open（开空）—— 防静默语义走偏的关键
         try:
             if v > 0 and not holding:
                 receipts = acc.order_percent(self.symbol, 1.0, OrderSide.Buy,

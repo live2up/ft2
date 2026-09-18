@@ -58,7 +58,7 @@ class SigEngine:
             raise TypeError(f"signal 类型不支持: {type(signal)}")
 
         if allow_short and future_config is None:
-            # 1:1 全额做空（与 register_shortable 的默认口径一致）
+            # 1:1 全额做空（与 futures 型指数默认口径一致；[2026-09-18] 指数本就默认合约口径，此处保留作显式声明）
             future_config = {'contracts': {symbol: {'multiplier': 1, 'margin_ratio': 1.0}}}
 
         if mode == 'fast':
