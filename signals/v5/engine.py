@@ -58,7 +58,8 @@ class SigEngine:
             raise TypeError(f"signal 类型不支持: {type(signal)}")
 
         if allow_short and future_config is None:
-            # 1:1 全额做空（与 futures 型指数默认口径一致；[2026-09-18] 指数本就默认合约口径，此处保留作显式声明）
+            # 1:1 全额做空（[2026-09-18 晚：默认回 stock] 该声明是合约口径的**必需入口**——
+            #   stock 默认下指数走现货，allow_short=True 必须显式声明才能 Sell+Open 开空）
             future_config = {'contracts': {symbol: {'multiplier': 1, 'margin_ratio': 1.0}}}
 
         if mode == 'fast':

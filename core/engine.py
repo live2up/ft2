@@ -20,14 +20,15 @@ class Engine:
         - 策略通过 context.account 访问（委托到活跃 Engine）
         - 实盘时替换为 RealBroker，接口不变
     """
-    def __init__(self, init_cash=1e6, fee_config=None, future_config=None, account_type='futures'):
+    def __init__(self, init_cash=1e6, fee_config=None, future_config=None, account_type='stock'):
         self.init_cash = init_cash
         self.timeline = OrderedDict()
         self.cache_count = 100
         self._cache = _Cache()
         self.bar_data_set = set()
         # [新增] 2026-08-04 方案A：期货统一默认规格（future_config 与 fee_config 平级）
-        # [新增] 2026-09-18 account_type：账户类型（口径分流；默认 'futures'，见 docs §18.6）
+        # [新增] 2026-09-18 account_type：账户类型（口径分流；[当晚修订] 默认 'stock'——指数代
+        #   ETF 主场景为现货语义；'futures' = 合约口径显式声明，见 docs §18.6）
         self.account = AccountManager(init_cash=init_cash, fee_config=fee_config,
                                       future_config=future_config,
                                       account_type=account_type)
@@ -178,7 +179,7 @@ class Engine:
         original_account = self.account
         self.fast_account = FastAccount(self.init_cash, original_account.fee_config,
                                         getattr(original_account, 'future_config', None),
-                                        account_type=getattr(original_account, 'account_type', 'futures'))
+                                        account_type=getattr(original_account, 'account_type', 'stock'))
         self.account = self.fast_account
 
         try:

@@ -27,12 +27,15 @@
 
 **本轮追加 2（2026-09-18）—— 账户类型（口径分流 + `register_shortable` 删除）：**
 
-1. **两值枚举**：`account_type='futures'`（**默认**）/ `'stock'` —— `futures` = 指数/期货品种 → 合约口径、个股/ETF → 现货；`stock` = 纯现货（复现旧行为）
-2. **指数零声明即合约口径**：`Sell+Open` 直接开空（免注册）；比例旋钮 `future_config['default_margin_ratio']`（默认 1.0 = 1:1 全额）
-3. **删除 `register_shortable`**（account + backtest 双端，含旧名 `register_index`）——迁移：① 指数无需任何调用 ② 自定义规格用初始化 `future_config['contracts']` ③ 整 run 用 `set_account_type`
-4. **严格拒绝（无静默）**：个股 `Sell+Open`/`Buy+Close` → 拒绝并给出路；`stock` 型遇期货品种 → 拒绝；显式声明（`future_config`/`register_contract`）**优先于**账户类型
-5. ⚠ **默认切换代价**：未声明 run 的指数从"现货口径"→"期货口径"（无印花/保证金语义，属修正）；复现旧值 → `set_account_type('stock')`
-6. 验证：账户类型探针 **34/34**（full+fast）· 全部存量探针全绿且**指数做空族免注册后数字逐位一致**
+> **[当晚修订] 默认由 `futures` 改回 `stock`** —— 主场景 = 指数代 ETF 回测（现货语义）；
+> 合约口径（指数/期货双向）改为**显式声明**。
+
+1. **两值枚举**：`account_type='stock'`（**默认**）/ `'futures'` —— `stock` = 纯现货（指数也走现货——指数代 ETF 主场景）；`futures` = 指数/期货品种 → 合约口径、个股/ETF → 现货
+2. **指数合约口径 = 显式声明**：`set_account_type('futures')` / `account_type='futures'` 后 `Sell+Open` 直接开空（免注册）；比例旋钮 `future_config['default_margin_ratio']`（默认 1.0 = 1:1 全额）
+3. **删除 `register_shortable`**（account + backtest 双端，含旧名 `register_index`）——迁移：① 指数合约口径显式声明 `futures` 型 ② 自定义规格用初始化 `future_config['contracts']` ③ 单点用 `set_future_config` / `register_contract`
+4. **严格拒绝（无静默）**：个股 `Sell+Open`/`Buy+Close` → 拒绝并给出路；`stock` 型遇期货品种 → 拒绝；显式声明（`account_type='futures'` / `future_config`）**优先于**账户类型默认
+5. ✅ **默认 = stock 零行为回归**：未声明 run 的指数 = 现货口径（与 account_type 引入前一致；无新代价）
+6. 验证：账户类型探针 **44/44**（full+fast，含 D 默认段）· 全部存量探针全绿且**指数做空族显式 `futures` 声明后数字逐位一致**
 
 **上轮变更（2026-09-18）—— 两融信用层一次构建（普通 + 期货 + 两融三账务模型并存）：**
 
@@ -319,19 +322,19 @@ available = balance - used_bail - order_frozen
 - 失败（校验/资金/持仓不足）：`[]`
 - FastAccount 轻量构造同构 dict（无 TradeRecord）
 
-### 2.2 账户类型 — `futures`（默认）/ `stock`（[2026-09-18] 由 `register_shortable` 演进）
+### 2.2 账户类型 — `stock`（默认）/ `futures`（显式）（[2026-09-18] 由 `register_shortable` 演进；当晚修订默认）
 
 ```python
 from core import Backtester, OrderSide, PositionEffect, Engine
 
-# ① 默认即 futures 型：指数零声明 = 合约口径（免注册），个股 = 现货（现金）
+# ① 默认即 stock 型：指数代 ETF 回测（现货语义）——长仓 Buy+Open 直接可用
 analyzer = (Backtester().set_init_cash(1e6)
             .add_data('399317.SZ', df)
-            .run(ShortStrat, start, end, mode='fast'))     # 指数 Sell+Open 直接可用
+            .run(LongStrat, start, end, mode='fast'))
 
-# ② 需要改口径时才声明（一般无需显式调用）
-bt.set_account_type('futures')      # 默认值：指数→期货口径、个股→现货（现金）
-bt.set_account_type('stock')        # 纯现货：指数也走现货（复现旧行为）；期货品种拒绝
+# ② 指数做空 / 期货口径：显式声明 futures 型（其后指数免注册、Sell+Open 直接可用）
+bt.set_account_type('futures')      # 指数→合约口径、个股→现货（现金）；期货品种可用
+# 不做任何声明 = stock：指数也走现货；期货品种拒绝
 
 # ③ 比例旋钮 / 任意品种自定义规格（初始化配置，运行时零注册）
 Engine(init_cash=1e6, future_config={
@@ -344,14 +347,14 @@ account.order_volume('000300.SH', 100, OrderSide.Sell, position_effect=PositionE
 account.order_volume('000300.SH', 100, OrderSide.Buy,  position_effect=PositionEffect.Close)
 ```
 
-- **语义（`futures` 默认）**：指数/期货品种 → **合约口径**（保证金、双向、无印花；`Sell+Open` 即开空，免注册）；个股/ETF → **现货**（现金交易）；两融走 `credit_*`（与类型正交，去资格化后无准入门槛）
-- **`stock` 型**：指数也走现货（复现旧行为）；期货品种入口拒绝——用于纯股票研究 + 旧结论复现
+- **语义（`stock` 默认）**：指数/期货默认走现货语义（指数代 ETF 主场景）；个股/ETF → **现货**（现金交易）；两融走 `credit_*`（与类型正交，去资格化后无准入门槛）
+- **`futures` 型（显式声明）**：指数/期货品种 → **合约口径**（保证金、双向、无印花；`Sell+Open` 即开空，免注册）；个股/ETF 仍走现货——用于指数做空 / 多空对冲 / 期货研究
 - **个股做空**：主通道 = `credit_*`（两融，负债式）；要按合约口径 → 初始化 `future_config['contracts']` 显式声明（**显式声明优先于账户类型**）
 - **严格拒绝（无静默路径）**：个股 `Sell+Open`（开空）/ `Buy+Close`（平空）→ 明确拒绝并给出路；`stock` 型遇期货品种 → 拒绝
-- **⚠ 默认切换代价**：未声明 run 里指数从"现货口径"→"期货口径"（无印花 / 保证金语义 / `order_percent` 手数微调，属修正）；需复现旧值 → `set_account_type('stock')`
+- ✅ **默认 = stock（[当晚修订]）**：未声明 run 的指数 = 现货口径（与 account_type 引入前为零行为回归）；做空/期货 → 显式 `set_account_type('futures')`（或 `future_config['contracts']` 单点）
 - **删除**：`register_shortable`（含旧名 `register_index`，account + backtest 双端，硬删除不留别名）——迁移 = ① 指数无需任何调用 ② 自定义规格用 `future_config['contracts']` ③ 整 run 用 `set_account_type`
 - ⚠ **同账户混用"股票多头 + 合约空头"**（如个股多头 + 指数空头对冲）：两侧共用同一实时可用资金 —— 合约保证金会**真实约束**股票买入、反之亦然（2026-09-17 修复；探针 `tmp/_mixed_account_cash_probe.py` 固化）。单池纪律汇总见 `docs/后续升级ft2.core的账户管理.md` §十八
-- 探针：`tmp/_account_type_probe.py`（17 用例 × full/fast = 34）· `tmp/_index_short_probe.py`（做空全链路）
+- 探针：`tmp/_account_type_probe.py`（22 用例 × full/fast = 44，含 D 默认段）· `tmp/_index_short_probe.py`（做空全链路）
 - ⚠⚠ [规范 v3] 2026-09-18 **`position_effect` 必传（keyword-only required）** —— 全品种（含股票）省略 → 原生 `TypeError`；
   值域：全品种 4 枚举值，**股票仅 `Open/Close`**（平今/平昨 → `ValueError`）。**位置陷阱已语法级消灭**：4+ 位置参一律 `TypeError`
   （旧"第 4 位 = order_type"错位写法与"碰巧正确"写法均无静默路径）。

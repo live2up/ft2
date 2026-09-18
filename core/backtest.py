@@ -66,7 +66,8 @@ class Backtester:
       - run 每次从配置重建 Engine → 幂等（同一实例可反复 run / 参数扫描）
       - 新增 register_contract 透传（写入 _contracts 缓存，_build_engine 合并进
         future_config['contracts'] → full/fast 双模式均生效）
-      - [2026-09-18] 新增 set_account_type（账户类型分流；指数默认合约口径，无需注册）
+      - [2026-09-18] 新增 set_account_type（账户类型分流；[当晚修订] 默认 'stock'——指数代
+        ETF 主场景走现货；'futures' 显式声明才进入合约口径、指数免注册开空）
       - fast 模式支持基准对比（此前直接 return，跳过基准注入）
 
     三层结构:
@@ -96,7 +97,7 @@ class Backtester:
         self._init_cash: float = 1e6
         self._fee_config: Optional[dict] = None
         self._future_config: Optional[dict] = None  # 2026-08-04 期货统一默认规格（方案A）
-        self._account_type: str = 'futures'         # [新增] 2026-09-18 账户类型（口径分流）
+        self._account_type: str = 'stock'           # [新增] 2026-09-18 账户类型（[当晚修订] 默认 stock）
         self._contracts: Dict[str, dict] = {}       # [新增] 2026-09-16 合约规格登记（register_contract）
         self._bench_label: Optional[str] = None
         self._freq: str = '1d'
@@ -134,12 +135,13 @@ class Backtester:
     def set_account_type(self, account_type: str) -> 'Backtester':
         """设置账户类型（[新增] 2026-09-18 口径分流，docs §18.6）
 
-        'futures'（默认）：指数/期货品种 → 合约口径（保证金、双向、无印花）；
-            个股/ETF → 现货（现金）。指数零声明可用（比例旋钮 = future_config['default_margin_ratio']）
-        'stock'：纯现货（指数也走现货，复现旧行为；期货品种拒绝）
+        'stock'（默认）：纯现货（指数也走现货——指数代 ETF 主场景）；期货品种拒绝
+        'futures'（显式声明）：指数/期货品种 → 合约口径（保证金、双向、无印花）；
+            个股/ETF → 现货（现金）。指数零声明即合约口径、免注册开空
+            （比例旋钮 = future_config['default_margin_ratio']）
 
         Example:
-            >>> bt.set_account_type('futures')   # 默认即 futures，一般无需显式调用
+            >>> bt.set_account_type('futures')   # 指数做空/期货回测时显式声明
         """
         if account_type not in ACCOUNT_TYPES:
             raise ValueError(f"account_type 必须为 {ACCOUNT_TYPES} 之一（收到 {account_type!r}）")
@@ -170,7 +172,7 @@ class Backtester:
         return self
 
     # [删除] 2026-09-18 `register_shortable`（含旧名 `register_index`）—— 被"账户类型分流"取代：
-    #   ① 指数（futures 型默认为合约口径）：无需注册/声明（account_type 默认即 'futures'）
+    #   ① 指数做空：显式声明 set_account_type('futures')（合约口径免注册）或 set_future_config 单点
     #   ② 任意品种 / 自定义规格：bt.set_future_config({'contracts': {sym: {'multiplier': ..., 'margin_ratio': ...}}})
 
     # ── 逃生舱：Engine 实例 ──

@@ -8,7 +8,7 @@
 > - ✅ **[2026-09-17] `register_index` → `register_shortable`** —— 见下方「2026-09-17 变更」
 > - ✅ **[2026-09-17] 资金校验口径统一** —— 股票买入不再绕过期货保证金，见下方「2026-09-17 变更（资金校验）」
 > - ✅ **[2026-09-18] 下单必传面规范 v3 · 两融无感化+去资格化** —— 见 §17.11 / §17.12
-> - ✅ **[2026-09-18] 账户类型（`futures` 默认 / `stock` 可选）+ `register_shortable` 删除** —— **已实施**，见 §17.13 与 §十八
+> - ✅ **[2026-09-18] 账户类型（`stock` 默认 / `futures` 显式，[当晚修订]）+ `register_shortable` 删除** —— **已实施**，见 §17.13 与 §十八
 > - 📐 **[2026-09-17] 标准 Account 契约已定（升级方向）** —— `get_position()` **6 字段** / `get_account()` **9 字段**（基准＝官网手册，按消费端精简），见 §十七；**已实施**：`frozen` → `order_frozen`（§17.5）· 账户层 `market_value`（§17.8）· **`fpnl` 口径对齐掘金**（§17.9，NAV 值逐位不变）
 > - ⏸ ~~**自动做空识别待拍板**~~ → **[2026-09-18] 被 §十八 取代**（其"Unknown 默认值"前提已被 v3 规范作废；"模型锁定"内核升级为"首单定口径 + 定格"）
 > - ⏸ **两融部分待拍板 4 项**（见 §十一），方案已完整设计，未动代码
@@ -33,13 +33,14 @@
 
 > **速查（最小可用路径）**
 > ```python
-> # [2026-09-18 账户类型] 无需注册/声明：默认 futures 型下指数即合约口径（免注册做多空）
+> # [2026-09-18 账户类型；（当晚修订）默认=stock] 指数做空需显式声明 futures 型（免注册做多空）
+> bt.set_account_type('futures')   # 或 AccountManager(account_type='futures')：进入合约口径
 > # 开空（position_effect 必传·关键字传参，见 §11-B.2）
 > context.account.order_volume('000300.SH', 100, OrderSide.Sell, position_effect=PositionEffect.Open)
 > # 平空
 > context.account.order_volume('000300.SH', 100, OrderSide.Buy,  position_effect=PositionEffect.Close)
 > ```
-> 探针脚本：`tmp/_index_short_probe.py`（可复跑验证）· `tmp/_account_type_probe.py`（账户类型 34 项）
+> 探针脚本：`tmp/_index_short_probe.py`（可复跑验证）· `tmp/_account_type_probe.py`（账户类型 44 项）
 
 ---
 
@@ -831,7 +832,7 @@ analyzer = bt.run(ShortStrat, start, end, mode='fast')   # fast 也有基准了
 > 用户提议："如果不注册指数，直接通过开仓参数来处理可以的吗？"
 > 即四行写法不经注册直接生效（gm 兼容性已审计，见 §16.5）。
 >
-> **[2026-09-18 演进]** 本章**前提 1**（`position_effect=Unknown` 默认值）已被 **下单必传面规范 v3**（§17.11：effect 必传、keyword-only）**作废**；**前提 2**（"同一品种的账务模型不能混用"）**内核保留并升级**为 **§17.13 账户类型分流**（futures 型指数默认合约口径、免注册；个股 `Sell+Open` 明确拒绝）。下文为 2026-09-16 的历史方案原貌。
+> **[2026-09-18 演进]** 本章**前提 1**（`position_effect=Unknown` 默认值）已被 **下单必传面规范 v3**（§17.11：effect 必传、keyword-only）**作废**；**前提 2**（"同一品种的账务模型不能混用"）**内核保留并升级**为 **§17.13 账户类型分流**（futures 型指数合约口径、免注册——[当晚修订] 需显式声明；默认 stock = 指数现货；个股 `Sell+Open` 明确拒绝）。下文为 2026-09-16 的历史方案原貌。
 
 ### 16.1 现状：四行写法中三行已能跑
 
@@ -1436,19 +1437,22 @@ class Account(object):
 
 **用户定调**：「不用混合模式，反而简单了——声明为期货，指数默认代替期货品种交易；个股普通交易，也可以用信用下单来交易两融。」
 
+> **[2026-09-18 晚 修订]** 用户复核主场景：「最开始是通过指数代替 ETF 回测，所以默认应该是**股票账户状态**，不是期货账户状态」
+> ⇒ 默认由 `futures` 改回 **`stock`**；合约口径（指数/期货双向）改为**显式声明**。
+
 | 项 | 变更 |
 |---|---|
-| 类型枚举 | `account_type='futures'`（**默认**）/ `'stock'` —— 两值（`mixed`/`credit` 未列入实现） |
-| `futures` 型 | 指数/期货 → 合约口径（第 0 笔起，**免注册**）；个股/ETF → 现货（现金）；`credit_*` 正交可用 |
-| `stock` 型 | 指数也走现货（复现旧行为）；期货品种入口拒绝 |
-| `register_shortable` | **删除**（account + backtest 双端，含旧名 `register_index`）；迁移 = ① 指数无需调用 ② 自定义规格 `future_config['contracts']` ③ 整 run `set_account_type` |
+| 类型枚举 | `account_type='stock'`（**默认**，[当晚修订]）/ `'futures'`（显式）—— 两值（`mixed`/`credit` 未列入实现） |
+| `futures` 型（显式声明） | 指数/期货 → 合约口径（第 0 笔起，**免注册**）；个股/ETF → 现货（现金）；`credit_*` 正交可用 |
+| `stock` 型（**默认**） | 指数也走现货——**指数代 ETF 主场景**；期货品种入口拒绝 |
+| `register_shortable` | **删除**（account + backtest 双端，含旧名 `register_index`）；迁移 = ① 指数合约口径显式声明 `futures` ② 自定义规格 `future_config['contracts']` ③ 整 run `set_account_type` |
 | 严格拒绝 | 个股 `Sell+Open`/`Buy+Close` → 拒绝并给出路；`stock` 型期货品种 → 拒绝；**显式声明优先于账户类型** |
 | 比例旋钮 | `future_config['default_margin_ratio']`（默认 1.0 = 1:1 全额），futures 型指数自动规格读取 |
 | 落点 | `_is_index` + `_has_contract` 分流 · `_get_contract` 指数兜底层 · `_reject_by_account_type`（`order_volume/percent/value` 入口闸）· 两账户构造点 + `__slots__` · Engine/Backtester 透传（`set_account_type`）+ `run_fast` 同步 |
 
-**⚠ 默认切换代价**：未声明 run 的指数从"现货口径"→"期货口径"（无印花 / 保证金语义 / `order_percent` 手数微调——属修正）；复现旧值 → `set_account_type('stock')`。
+**✅ [2026-09-18 晚 修订] 默认 = stock**：未声明 run 的指数 = 现货口径（**零行为回归**——与 account_type 引入前一致）；指数做空/期货 → 显式 `set_account_type('futures')`（或 `future_config['contracts']` 单点）。此前"默认切换代价"（futures 默认时代）已随修订撤销。
 
-**验证**：新建 `tmp/_account_type_probe.py` **34/34**（full+fast：F 型指数/个股分流 · 混用互不吃 · 旋钮 · 特例 · S 型复现/拒绝 · 两融通用）；存量探针全绿且**指数做空族免注册后数字逐位一致**（index `nav=1,003,157.89` · matrix `999,657.63` · percent-close `1,017,777.78` · sigengine · planA 9/9 · credit 42/42（互斥用例改用 `register_contract`）· 规范 24/24 · smoke · mixed · fpnl · e2e · allow_short `1,226,500.00`）。
+**验证**：`tmp/_account_type_probe.py` **44/44**（full+fast：新增 D 默认段〔未声明=stock：指数现货/开空拒绝/期货品种拒绝/显式 futures 后免注册〕· F 型指数/个股分流 · 混用互不吃 · 旋钮 · 特例 · S 显式 stock · 两融通用）；存量探针全绿且**指数做空族显式 `futures` 声明后数字逐位一致**（index `nav=1,003,157.89` · matrix `999,657.63` · percent-close `1,017,777.78` · sigengine · planA 9/9 · credit 42/42（互斥用例改用 `register_contract`）· 规范 24/24 · smoke · mixed · fpnl · e2e · allow_short `1,226,500.00`）。
 
 ---
 
@@ -1511,22 +1515,24 @@ marginavl = balance − 融券冻结 + Σ(非合约持仓市值×折算率)
 
 回归：credit 42/42 · 规范 24/24 · index（nav 逐位）· fpnl · mixed · planA 9/9 · e2e · smoke · short×3
 
-### 18.6 关联设计：账户类型（[2026-09-18] **已实施**，见 §17.13）
+### 18.6 关联设计：账户类型（[2026-09-18] **已实施**，见 §17.13；[当晚修订] 默认 = `stock`）
 
 **收敛为两个值（`mixed` 删除）**：
 
 | 账户类型 | 指数 | 期货品种 | 个股 / ETF | 两融 `credit_*` |
 |---|---|---|---|---|
-| **`futures`（默认）** | **期货口径（自动，第 0 笔起）** | 期货口径 | **现货（普通交易，现金）** | ✓ 可用 |
-| `stock`（可选） | 现货（复现旧行为） | ✗ 拒绝 | 现货（严格，见下） | ✓ 可用 |
+| **`stock`（默认）** | 现货（**指数代 ETF 主场景**） | ✗ 拒绝 | 现货（严格，见下） | ✓ 可用 |
+| `futures`（显式声明） | **期货口径（自动，第 0 笔起）** | 期货口径 | **现货（普通交易，现金）** | ✓ 可用 |
 
 > **[2026-09-18 简化]** 用户定调：「不用混合模式，反而简单了——声明为期货，指数默认代替期货品种交易；
 > 个股普通交易，也可以用信用下单来交易两融。更直接、完善。」
+> **[2026-09-18 晚 修订]** 用户复核主场景：「最开始是通过指数代替 ETF 回测，所以默认应该是**股票账户状态**」
+> ⇒ 默认 `futures` → **`stock`**（指数代 ETF = 现货语义）；指数合约口径（做空/双向）改为**显式声明**。
 > ⇒ **删除**：`mixed` 型 · 首单定口径/定格机制 · 类型级 `credit_*` 隔离；
-> **保留**：① 按品种类自动分流（指数/期货 → 合约、个股 → 现货）② per-symbol 特例声明 ③ 同标的两融 ⇄ 合约互斥闸（原有）。
+> **保留**：① 按品种类自动分流（futures 型：指数/期货 → 合约、个股 → 现货）② per-symbol 特例声明 ③ 同标的两融 ⇄ 合约互斥闸（原有）。
 >
-> ⚠ **默认切换代价**：未声明 run 里的指数 **从"现货口径" → "期货口径"** ⇒ 指数类历史数字变化
-> （无印花税 / 保证金语义 / `order_percent` 手数微调——属修正）；需复现旧值 → 声明 `account_type='stock'`。
+> ✅ **默认 = stock（零行为回归）**：未声明 run 里的指数 = 现货口径（与 account_type 引入前一致）；
+> 指数做空/期货 → 显式 `set_account_type('futures')` 或 `future_config['contracts']` 单点声明。
 >
 > 个股在两种类型下均为**现货**：`Sell+Open` / `Buy+Close` → **明确报错**（做空个股走 `credit_*`，或 per-symbol 特例声明）。
 
@@ -1556,7 +1562,7 @@ marginavl = balance − 融券冻结 + Σ(非合约持仓市值×折算率)
 |------|------|------|
 | 两融 `CreditAccount` 全套（§五~§九） | ⏸ 待拍板 4 项 | 方案完整 |
 | 信号层三态 `stateful_signal_short`（§十三） | ⏸ 待拍板 | 形态 A/B 已对比 |
-| ~~自动做空识别（§十六）~~ → **账户类型（§17.13）** | ✅ **已实施** | `futures` 默认 / `stock` 可选；`register_shortable` 已删除；探针 34/34 |
+| ~~自动做空识别（§十六）~~ → **账户类型（§17.13）** | ✅ **已实施** | `stock` 默认 / `futures` 显式（[当晚修订]）；`register_shortable` 已删除；探针 **44/44** |
 | **超级账户单池资金纪律（§十八）** | ✅ **已记录** | 占用矩阵 + 两条可用公式（已实现事实）+ 5 活细节 + 探针矩阵 |
 | `register_index` 默认值统一 `1.0`（§15.4） | ⏸ 一行改动 | 建议做 |
 | `run_fast` 补带 `_contracts`（§15.4） | ⏸ 一行改动 | 根治 Engine 层 |

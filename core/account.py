@@ -79,8 +79,10 @@ PositionSide_Short = PositionSide.Short
 
 # ============================================================================
 # [新增] 2026-09-18 账户类型（口径分流；权威设计见 docs/后续升级ft2.core的账户管理.md §18.6）
-#   'futures'（默认）= 指数/期货品种 → 合约口径（保证金、双向、无印花）；个股/ETF → 现货（现金）
-#   'stock'          = 纯现货（指数也走现货，复现旧行为）；期货品种由入口闸拒绝
+#   [2026-09-18 晚 修订] 默认由 'futures' 改回 'stock' —— 主场景 = 指数代 ETF 回测（现货语义）；
+#   合约口径（指数/期货双向）改为**显式声明**：account_type='futures' 或 future_config 声明
+#   'stock'（默认）= 纯现货（指数也走现货）；期货品种由入口闸拒绝
+#   'futures'       = 指数/期货品种 → 合约口径（保证金、双向、无印花）；个股/ETF → 现货（现金）
 # ============================================================================
 ACCOUNT_FUTURES = 'futures'
 ACCOUNT_STOCK = 'stock'
@@ -460,8 +462,8 @@ class _OrderMixin:
         if not self._has_contract(symbol):
             if side == OrderSide.Sell and position_effect == PositionEffect.Open:
                 print(f"委托拒绝：{symbol} 为现货口径，不支持 Sell+Open 开空——"
-                      f"做空个股请用 credit_*（两融），或初始化时声明合约口径"
-                      f"（指数：account_type='futures'（默认）自动；任意品种："
+                      f"做空个股请用 credit_*（两融），或声明合约口径"
+                      f"（指数：account_type='futures'；任意品种："
                       f"future_config['contracts']）")
                 return True
             if side == OrderSide.Buy and position_effect == PositionEffect.Close:
@@ -1932,7 +1934,7 @@ class AccountManager(_OrderMixin):
         fee_config: Dict = None,
         future_config: Dict = None,
         credit_config: Dict = None,
-        account_type: str = 'futures',
+        account_type: str = 'stock',
     ):
         """
         初始化账户管理器
@@ -1953,9 +1955,10 @@ class AccountManager(_OrderMixin):
                 fin_margin_ratio/sec_margin_ratio（融资/融券保证金比例）·
                 default_pledge_rate（未注册两融的股票折算率）· warn_line/close_line（风控线）
             account_type: [新增] 2026-09-18 账户类型（口径分流，docs §18.6）：
-                'futures'（默认）：指数/期货品种 → 合约口径（保证金、双向、无印花）；
+                'stock'（默认，[2026-09-18 晚修订]）：纯现货（指数也走现货——指数代 ETF 主场景）；
+                    期货品种拒绝（要期货口径请显式声明 'futures'）
+                'futures'：指数/期货品种 → 合约口径（保证金、双向、无印花）；
                     个股/ETF → 现货（现金）。指数比例旋钮 = future_config['default_margin_ratio']（默认 1.0）
-                'stock'：纯现货（指数也走现货，复现旧行为；期货品种拒绝）
         """
         self.account_type = _normalize_account_type(account_type)
         self.balance = round(init_cash, 2)
@@ -2512,7 +2515,7 @@ class FastAccount(_OrderMixin):
                   '30m', '1800s', '60m', '3600s', '1d']
 
     def __init__(self, cash: float = 1e6, fee_config: Dict = None, future_config: Dict = None,
-                 credit_config: Dict = None, account_type: str = 'futures'):
+                credit_config: Dict = None, account_type: str = 'stock'):
         self.account_type = _normalize_account_type(account_type)
         self.balance = float(cash)
         # [重构] 2026-08-04 深度B：统一持仓表 (symbol, side) → Position（与 AccountManager 一致）
