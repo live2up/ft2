@@ -8,8 +8,8 @@
  * | 组件         | 适用类型        | 按钮 | 功能                       | 备注                       |
  * |--------------|-----------------|------|----------------------------|----------------------------|
  * | GenericChart | line/area       | %    | 区间收益                   | 相对可见区间起点的累计收益% |
- * |              |                 | log  | 对数尺度                   | 数据log10变换+轴自适应；    |
- * |              |                 |      |                            | 与 % 互斥(2026-09-10)      |
+ * |              |                 | log  | 对数尺度                   | 只改 y 轴（原生 log 轴）    |
+ * |              |                 |      |                            | 与 % 独立，可叠加(2026-09-18)|
  * |              | bar             | V    | 显示数值标签               |                            |
  * |              | scatter         | 名   | 显示名称标签               | 仅数据含 name 时显示按钮    |
  * |              | line/bar/area/  | ⇄    | 滚动轴 dataZoom            | slider+inside 双模式       |
@@ -18,10 +18,10 @@
  * | HeatmapChart | heatmap         | V    | 显示数值                   | 另有缩放下拉框(slot)        |
  * | StackedChart | bar/area 堆叠   | 归   | 归一化                     | 转为占比%,轴固定0-100      |
  * |              |                 | V/%  | 显示数值 / 显示百分比      |                            |
- * | PerfChart    | perf 业绩全景   | log  | 对数收益                   | 收益面板 %↔ln(v/base)×100； |
+ * | PerfChart    | perf 业绩全景   | log  | 对数刻度（第一面板）       | 仍为数据变换（待改造）      |
  * |              |                 |      |                            | 收益/回撤随可见区间自动定基 |
  * | GridChart    | grid 多子图     | %    | 区间收益（仅第一图）       | hasIntervalCompare 时显示； |
- * |              |                 | log  | 对数尺度（仅第一图）       | 数据log10+轴反解；与%互斥   |
+ * |              |                 | log  | 对数尺度（仅第一图）       | 只改第一子图 y 轴（原生）   |
  * |              |                 | ⇄    | 滚动轴                     | 联动全部子图               |
  * | 全部组件      | —               | ⛶    | 全屏切换                   | 全局ESC退出                |
  * ═══════════════════════════════════════════════════════════════════════════
@@ -59,6 +59,36 @@
  *         —— 用户拍板：不改行为、不阻断、不判断数据类型；仅当数学前提不成立
  *            （基准为 0 / null / 越界 / 负）时弹 Toast 提醒（复用现成 Toast，5s 自动关闭），
  *            是否采信、是否用滚动轴换区间由用户决定
+ * v2.5 — 2026-09-18
+ *   调整: 取消 % / log 互斥（GenericChart·GridChart）——用户拍板："各自独立的逻辑，应可同步触发"
+ *         % = 数据口径（相对可见区间起点），log = 轴尺度，二者维度正交，可同时开启
+ *         叠加口径 = 区间收益的对数尺度：视觉坐标 log10(1 + R/100)，轴/tooltip 反解回收益率%
+ *         （数学上等于原数据 log10 尺度按可见起点垂直平移，但标签锚定"相对该区间的累计收益%"）
+ *         新增 toLog10PctSeries（长度守恒，R ≤ -100% → null 断线）、fmtPctValue（% 格式化共用）；
+ *         makeLogTooltipFormatter 增 isPct 参数（默认 false，原行为逐字不变）
+ *   说明: log 的数据源由 rawSeries 改为 displaySeries —— 否则叠加时 log 会覆盖 % 的转换结果
+ *
+ * v2.6 — 2026-09-18（用户规范：**log 只改轴，不能改数据；影响数据的只有口径类按钮**）
+ *   调整: log 归位为「只覆盖 yAxis」（GenericChart 与 GridChart 第一子图）——改用原生
+ *         type:'log' + min:'dataMin'/max:'dataMax'。实测依据：不设 min/max 时原生 log 轴 auto 模式
+ *         按 10 的幂取 extent（窄幅 1.00~1.20 仅占绘图区 7.0%、曲线贴底）；显式给则自适应到 88%。
+ *         ⇒ **切换 log 不再改动任何一个数据点**（可断言），tooltip / 轴标签也不再需要"反解"
+ *   删除: 「数据 log10 变换 + 反解」套件 6 个（硬删除，勿回退）：
+ *         toLog10Value · toLog10Series · fmtOrigValue · logAxisFormatter
+ *         · makeLogTooltipFormatter · toLog10PctSeries（同步移出 module.exports）
+ *         迁移表：无等价替代——原先的调用/反解需求在新实现下消失（只需设置 yAxis.type）
+ *   清理: GridChart 的 log 块原先还越界改 option.xAxis[0]（强制 category）→ 一并移除；
+ *         删除只服务于 log 叠加口径的 firstGridPctApplied
+ *   修复: GridChart 拖拽滚动轴时 % 的基准不更新 —— useIntervalCompare 漏传 onZoom，而
+ *         intervalStart/intervalEnd 又不在 watch 列表里（实测拖到 40% 仍按全区间基准）；
+ *         现传 updateChart 作 onZoom（与 GenericChart 一致），watch 去掉重复的 intervalCompare
+ *   保留: pctToLogCoord / logCoordToPct / logCoordPctLabel / fmtPctValue —— PerfChart 的收益面板
+ *         目前仍是数据变换（其「超额」为差值序列，同轴做 log 需另定规则），待按同一规范改造
+ *   规范: 按钮四分类（本次核查确立）：**轴类**（𝒍𝒐𝒈：禁止改数据）· **口径类**（line/Grid 的 %、
+ *         stacked 的 归、heatmap 的缩放乘数：改数据且须用户显式选择）· **视角类**（⇄ 滚动轴、
+ *         PerfChart 区间选择：只改可见窗口）· **标签类**（V / 名 / pie 与 stacked 的 %：只改展示）
+ *   基准: % 的基准按滚动位置取值（用户 2026-09-18 确认）—— 全部数据 ⇒ 第一个点；
+ *         区间数据 ⇒ 起点前一根（baseIdx = startIdx-1），故左边缘≈0%（0 点在外半根 bar）
  *
  * v2.0 — 2026-05-17
  *   新增: 滚动轴(line/area/bar/kline)、全屏(五个组件)
@@ -236,39 +266,16 @@ function intervalReturnsWithMeta(data, baseIdx) {
     return { data: out, warn };
 }
 
-// 对数尺度：log10 变换（非正数 → null 断线）
-function toLog10Value(v) {
-    const n = toNumeric(v);
-    return (n !== null && n > 0) ? Math.log10(n) : null;
-}
-function toLog10Series(data) {
-    return (Array.isArray(data) ? data : []).map(toLog10Value);
-}
-
-// 原值格式化：按数量级控制小数位（log 轴标签 / tooltip 反解共用）
-function fmtOrigValue(o) {
-    const abs = Math.abs(o);
-    return abs >= 100 ? o.toFixed(0) : (abs >= 10 ? o.toFixed(1) : o.toFixed(2));
-}
-
-// log 值 → 原值（轴标签 formatter）
-function logAxisFormatter(v) { return fmtOrigValue(Math.pow(10, v)); }
-
-// log 模式 tooltip formatter 工厂
-// seriesIdxSet: 仅这些 series 的数据经过 log 变换（Grid 多子图场景）；传 null 表示全部
-function makeLogTooltipFormatter(seriesIdxSet = null) {
-    return params => {
-        let res = (params[0] && (params[0].axisValueLabel || params[0].name)) || '';
-        params.forEach(p => {
-            if (p.value === null || p.value === undefined) return;
-            if (typeof p.value === 'number' && isNaN(p.value)) return;
-            const isLog = seriesIdxSet ? seriesIdxSet.has(p.seriesIndex) : true;
-            const val = isLog ? Math.pow(10, p.value) : p.value;
-            res += '<br/>' + (p.marker || '') + p.seriesName + ': ' + (typeof val === 'number' ? fmtOrigValue(val) : val);
-        });
-        return res;
-    };
-}
+// =============================================================================
+// [删除] 2026-09-18 「数据 log10 变换 + 反解」套件（硬删除，勿回退）
+//   删除清单与迁移表（详见文件头 v2.6）：
+//     toLog10Value · toLog10Series · fmtOrigValue · logAxisFormatter
+//     · makeLogTooltipFormatter · toLog10PctSeries
+//   删除原因：log 只允许改 y 轴（用户规范），这 6 个函数只服务于"用数据变换模拟轴尺度"，
+//             以及由此派生的一系列反解（轴标签/ tooltip 各一套）。log 归位后它们全部失去用途。
+//   保留（PerfChart 仍在用，待其按同一规范改造后再评估）：
+//     pctToLogCoord · logCoordToPct · logCoordPctLabel · fmtPctValue
+// =============================================================================
 
 // 读取 ECharts 实例当前滑块位置（原先 3 处各写一份，其中 PerfChart 版缺 null 保护）
 function readSliderZoom(instance) {
@@ -305,11 +312,15 @@ function logCoordToPct(v) {
     return (Math.pow(10, v) - 1) * 100;
 }
 
-// log 坐标值的轴标签（反解为收益率%，按数量级控制小数位）
-function logCoordPctLabel(v) {
-    const pct = logCoordToPct(v);
+// [新增] 2026-09-18 收益率% 格式化（按数量级控制小数位）：log 轴标签与 %+log 叠加的 tooltip 共用
+function fmtPctValue(pct) {
     const abs = Math.abs(pct);
     return (abs >= 100 ? pct.toFixed(0) : (abs >= 10 ? pct.toFixed(1) : pct.toFixed(2))) + '%';
+}
+
+// log 坐标值的轴标签（反解为收益率%）
+function logCoordPctLabel(v) {
+    return fmtPctValue(logCoordToPct(v));
 }
 
 function calcDrawdown(values, baseIndex) {
@@ -724,17 +735,16 @@ function toggleButton(id, label, title, stateRef, onChange = null) {
     };
 }
 
-// 区间收益 / 对数尺度（互斥）按钮对：GenericChart 与 GridChart 共用
+// 区间收益 / 对数尺度 按钮对（各自独立，可同时开启）：GenericChart 与 GridChart 共用
+// [调整] 2026-09-18 取消互斥（撤销 2026-09-10 的"开一个自动关另一个"）：
+//   用户拍板"两者本就是各自独立的逻辑，应可同步触发"——% 是数据口径（相对可见区间起点的累计收益）、
+//   log 是轴尺度，二者维度正交。叠加口径 = 区间收益的对数尺度 log10(1 + R/100)（见 toLog10PctSeries），
+//   轴/tooltip 反解回收益率%（见 logCoordPctLabel / makeLogTooltipFormatter 的 isPct）。
+//   实现复用 toggleButton（与原内联 onClick 等价，只是不再互相写对方的 ref）
 function pctLogButtons(intervalCompare, logScale, titleSuffix = '') {
     return [
-        {
-            id: 'pct', label: '%', title: '区间收益' + titleSuffix, active: intervalCompare.value,
-            onClick: () => { intervalCompare.value = !intervalCompare.value; if (intervalCompare.value) logScale.value = false; }
-        },
-        {
-            id: 'log', label: '𝒍𝒐𝒈', title: '对数尺度' + titleSuffix, active: logScale.value,
-            onClick: () => { logScale.value = !logScale.value; if (logScale.value) intervalCompare.value = false; }
-        }
+        toggleButton('pct', '%', '区间收益' + titleSuffix, intervalCompare),
+        toggleButton('log', '𝒍𝒐𝒈', '对数尺度' + titleSuffix, logScale)
     ];
 }
 
@@ -796,8 +806,11 @@ const GenericChart = {
                     const isBarChart = chartType === 'bar';
                     // [重构] 2026-05-30 使用共享规则：xAxis/yAxis/grid/legend/tooltip
                     option.xAxis = { type: 'category', boundaryGap: CHART_AXIS_RULES.xAxis.boundaryGap(chartType), data: extracted.xAxis };
-                    // [新增] 2026-09-10 对数尺度：仅非区间收益、非bar时可用
-                    const useLog = logScale.value && !intervalCompare.value && chartType !== 'bar';
+                    // [调整] 2026-09-18 取消 %/log 互斥：两者可同时开启
+                    //   （bar 仍不支持 log —— 从 0 起步的语义要求，与 % 无关）
+                    const useLog = logScale.value && chartType !== 'bar';
+                    // [新增] 2026-09-18 记录 % 是否实际生效，供下方 log 块决定叠加口径（仅 line/area 有 %）
+                    const pctApplied = intervalCompare.value && (chartType === 'line' || chartType === 'area');
                     option.yAxis = { type: 'value', scale: CHART_AXIS_RULES.yAxis.scale(chartType) };
                     option.grid = CHART_AXIS_RULES.grid.build(showDataZoom.value);
                     option.legend = CHART_AXIS_RULES.legend.build(rawSeries);
@@ -807,7 +820,7 @@ const GenericChart = {
                     // [重构] 2026-09-11 A方案：数据变换迁移到模块级 intervalReturns
                     //   修复原实现的 .filter(!isNaN) 会缩短数组 → 与 xAxis 索引错位的问题（现为长度守恒，非法值→null）
                     let displaySeries = rawSeries;  // 默认不转换
-                    if (intervalCompare.value && (chartType === 'line' || chartType === 'area')) {
+                    if (pctApplied) {
                         const dataLen = rawSeries[0]?.data?.length || 0;
                         // [修复] 如果没有启用滚动轴，默认用 0-100%（从第一个数据点开始）
                         const startPercent = showDataZoom.value ? intervalStart.value : 0;
@@ -848,23 +861,15 @@ const GenericChart = {
                         };
                     }
 
-                    // [新增] 2026-09-10 对数视觉变换：数据取 log10，y 轴保持 value 类型自动适应数据范围
-                    // 不用原生 type:'log'：其刻度固定为 10 的幂（1,10,100...），窄幅净值曲线（如 1.0~1.2）
-                    // 会被拉到 1→10 全区间导致曲线压扁；数据变换后轴按 log 值范围自适应，
-                    // 轴标签/tooltip 反解回原值，视觉上呈现等比刻度（复合增长曲线近似直线）
-                    // [重构] 2026-09-11 A方案：原内联的 toLog / fmtOrig / tooltip 三份实现迁移到模块级纯函数
+                    // [调整] 2026-09-18 log 只改 y 轴（用户规范：**log 不能改数据，影响数据的只有口径类按钮**）
+                    //   原「数据取 log10 + 轴标签/tooltip 反解」整套已硬删除（迁移表见文件头 v2.6）——
+                    //   那是"用数据变换模拟轴尺度"，违反分层；且与 % 叠加时还要再做一次 log10(1+R/100)。
+                    //   现在只覆盖 yAxis：数据保持原样（原值 / 区间收益%），故 tooltip / 轴标签都无需反解。
+                    //   min/max 必须显式给：实测原生 log 轴 auto 模式按 10 的幂取 extent（窄幅 1.00~1.20
+                    //   仅占绘图区 7.0% 高度、曲线贴底）；给 dataMin/dataMax 后自适应到数据范围（88%）。
+                    //   非正值不做任何处理（既有边界：前端不判断数据类型、不降级、不阻断、不改数值结果）。
                     if (useLog) {
-                        displaySeries = Array.from(rawSeries).map(s => ({
-                            name: s.name, type: s.type, stack: s.stack,
-                            data: toLog10Series(s.data)
-                        }));
-                        // 轴按 log 值自适应（scale:true），标签反解为原值 → 等比刻度
-                        option.yAxis = { type: 'value', scale: true, axisLabel: { formatter: logAxisFormatter } };
-                        // tooltip 反解回原值（本仓库 echarts 版本无 valueFormatter，用 formatter）
-                        option.tooltip = {
-                            trigger: 'axis', axisPointer: { type: 'shadow' },
-                            formatter: makeLogTooltipFormatter()
-                        };
+                        option.yAxis = { ...option.yAxis, type: 'log', min: 'dataMin', max: 'dataMax' };
                     }
 
                     // 统一构建 series（displaySeries 可能是原始数据或转换后的数据）
@@ -993,7 +998,7 @@ const GenericChart = {
                 btns.push(toggleButton('val', 'V', '显示数值', showBarLabel));
             }
             if (ctype === 'line' || ctype === 'area') {
-                // [修复] 2026-09-10 百分比与log互斥：开启一个时自动关闭另一个（互斥逻辑收敛在 pctLogButtons）
+                // [调整] 2026-09-18 取消 %/log 互斥：两个按钮各自独立，可同时开启（叠加口径见 buildOption）
                 btns.push(...pctLogButtons(intervalCompare, logScale));
             }
             btns.push(zoomButton(showDataZoom));
@@ -1262,7 +1267,7 @@ const PerfChart = {
         const { isFullscreen, toggleFullscreen } = useFullscreen();
         const datesRef = ref([]);            // [新增] 日期数组，供区间跳转使用
         const selectedRange = ref('all');    // [新增] 当前选中区间
-        const logScale = ref(false);         // [新增] 2026-09-10 对数收益切换（第一面板）
+        const logScale = ref(false);         // 对数刻度（第一面板）——语义=轴尺度；实现仍为数据变换，待改造
         // [重构] 2026-09-11 A方案：统计面板改为响应式渲染
         //   原实现用 document.getElementById('perf-stats-…').innerHTML = … 手写 DOM，与 Vue 形成两套真相源
         const statsHtml = ref('<span class="perf-stat"><em>拖拽选择区间查看统计</em></span>');
@@ -1588,7 +1593,7 @@ const GridChart = {
         const hasIntervalCompare = computed(() =>
             ['line', 'area'].includes(firstGridType.value)
         );
-        const logScale = ref(false);            // [新增] 2026-09-10 第一子图对数尺度（与区间收益互斥）
+        const logScale = ref(false);            // 第一子图对数尺度（只改轴；与 % 无互斥，2026-09-18 取消）
         const { isFullscreen, toggleFullscreen } = useFullscreen();
 
         // ---- 主渲染：生命周期统一交给 useChart ----
@@ -1634,8 +1639,10 @@ const GridChart = {
             // [重构] 2026-05-30 使用共享规则适配 xAxis/yAxis/series/grid
             applyGridAxisRules(option);
 
-            // [新增] Grid 区间收益：仅转换第一个子图的 line/area series
+            // [新增] Grid 区间收益：仅转换第一个子图的 line/area series（口径类：改数据，用户显式选择）
             // [重构] 2026-09-11 A方案：数据变换迁移到模块级 intervalReturns（长度守恒，修复原 filter(NaN) 索引错位）
+            // [清理] 2026-09-18 删除 firstGridPctApplied —— 它只为 log 的叠加口径服务，
+            //   而 log 已改为"只覆盖 yAxis"（不再需要判断 % 是否落到第一子图）
             if (intervalCompare.value && hasIntervalCompare.value) {
                 const firstGridSeries = (option.series || []).filter(s =>
                     (s.xAxisIndex ?? s.gridIndex ?? 0) === 0
@@ -1677,30 +1684,14 @@ const GridChart = {
                 }
             }
 
-            // [新增] 2026-09-10 Grid 对数尺度：第一子图数据 log10 变换，轴自适应+标签反解
-            // 与 GenericChart 同思路：不用原生 type:'log'（刻度固定10的幂，窄幅净值被压扁）
-            // [重构] 2026-09-11 A方案：toLog / fmtOrig / tooltip 反解统一到模块级纯函数
-            if (logScale.value && hasIntervalCompare.value && !intervalCompare.value) {
-                const logSeriesIdx = new Set();  // 记录被变换的 seriesIndex，tooltip 反解用
-                // 强制第一 xAxis 为 category（同 % 模式，避免 time 类型错乱）
-                if (option.xAxis && Array.isArray(option.xAxis) && option.xAxis[0]) {
-                    option.xAxis[0] = { ...option.xAxis[0], type: 'category', boundaryGap: false };
-                }
-                option.series = (option.series || []).map((s, si) => {
-                    const idx = s.xAxisIndex ?? s.gridIndex ?? 0;
-                    if (idx !== 0) return s;
-                    logSeriesIdx.add(si);
-                    return { ...s, data: toLog10Series(s.data) };
-                });
+            // [调整] 2026-09-18 Grid 的 log 同样**只改轴**（第一子图的 yAxis），数据与 xAxis 一概不动
+            //   原实现有两处越界：① 改 option.series（log10 变换）② 改 option.xAxis[0]（强制 category）
+            //   —— 二者随本次改造一并移除（xAxis 的 category 强制是 % 的既有连带适配，log 不需要）。
+            //   非正值照样不做处理（前端不判断数据类型、不降级、不阻断、不改数值结果）。
+            if (logScale.value && hasIntervalCompare.value) {
                 if (option.yAxis && Array.isArray(option.yAxis) && option.yAxis[0]) {
-                    option.yAxis[0] = { ...option.yAxis[0], type: 'value', scale: true,
-                                        axisLabel: { formatter: logAxisFormatter } };
+                    option.yAxis[0] = { ...option.yAxis[0], type: 'log', min: 'dataMin', max: 'dataMax' };
                 }
-                // tooltip 反解第一子图 series 回原值（本仓库 echarts 无 valueFormatter）
-                option.tooltip = {
-                    trigger: 'axis', axisPointer: { type: 'shadow' },
-                    formatter: makeLogTooltipFormatter(logSeriesIdx)
-                };
             }
 
             if (showDataZoom.value) {
@@ -1728,19 +1719,23 @@ const GridChart = {
         });
 
         // [重构] 2026-08-12 区间收益逻辑移入 useIntervalCompare composable
-        // Grid 的重绘由下方 watch([showDataZoom, intervalCompare, logScale]) 触发，故不传 onZoom
         // [重构] 2026-09-11 A方案：改用 useChart 暴露的实例取值器（去掉 getInstanceByDom），重绘统一走 updateChart
-        const { intervalCompare, intervalStart, intervalEnd } = useIntervalCompare(getInstance);
-        watch([showDataZoom, intervalCompare, logScale], updateChart);
+        // [修复] 2026-09-18 必须传 updateChart 作 onZoom（与 GenericChart 一致）：
+        //   原实现不传、注释误以为"重绘由下方 watch 触发"——但拖拽 dataZoom 只改 intervalStart/intervalEnd，
+        //   二者不在 watch 列表里 ⇒ **拖拽后 % 的基准不更新、区间收益不重算**（实测：拖到 40% 时首点仍 index 0、
+        //   尾部仍是全区间值 42.79，而正确值应为 index 103、22.99）。GenericChart 一直是对的。
+        //   随之从 watch 去掉 intervalCompare（它的重绘已由 composable 的 onZoom 覆盖，避免重复渲染）
+        const { intervalCompare, intervalStart, intervalEnd } = useIntervalCompare(getInstance, updateChart);
+        watch([showDataZoom, logScale], updateChart);
 
         // [新增] 2026-09-11 % 关闭时重置基准诊断去重，便于下次开启再次提醒
         watch(intervalCompare, (val) => { if (!val) lastPctWarnKey = null; });
 
-        // [重构] 2026-09-11 A方案：按钮改用工厂（fs/互斥 %log/滚动轴）
+        // [重构] 2026-09-11 A方案：按钮改用工厂（fs/独立 %log/滚动轴）
         const toolbarButtons = computed(() => {
             const btns = [fsButton(isFullscreen, toggleFullscreen)];
             if (hasIntervalCompare.value) {
-                // [修复] 2026-09-10 百分比与log互斥：开启一个时自动关闭另一个（互斥逻辑收敛在 pctLogButtons）
+                // [调整] 2026-09-18 取消 %/log 互斥：两个按钮各自独立，可同时开启（叠加口径见 buildOption）
                 btns.push(...pctLogButtons(intervalCompare, logScale, '（仅第一图）'));
             }
             btns.push(zoomButton(showDataZoom));
@@ -2205,11 +2200,12 @@ function createNotebookApp() {
 if (typeof module !== 'undefined' && module.exports) {
     module.exports = { CellRenderer, ColorPicker, TocMenu, Toast, createNotebookApp, useChart, ChartFrame,
         // [重构] 2026-09-11 数据层纯函数（便于 node 侧单测对拍）
-        toNumeric, toNumeric1D, intervalReturns, toLog10Value, toLog10Series, fmtOrigValue,
-        logAxisFormatter, makeLogTooltipFormatter, readSliderZoom,
+        // [调整] 2026-09-18 log 归位（只改轴）后，toLog10Value / toLog10Series / fmtOrigValue /
+        //   logAxisFormatter / makeLogTooltipFormatter / toLog10PctSeries 已硬删除，不再导出
+        toNumeric, toNumeric1D, intervalReturns, readSliderZoom,
         calcCumulativeReturns, calcDrawdown, calcExcessReturns,
-        // [新增] 2026-09-11 PerfChart Y 轴 log 尺度：收益率% ↔ log 坐标 互转
-        pctToLogCoord, logCoordToPct, logCoordPctLabel,
+        // [新增] 2026-09-11 PerfChart Y 轴 log 尺度：收益率% ↔ log 坐标 互转（PerfChart 仍为数据变换，待改造）
+        pctToLogCoord, logCoordToPct, logCoordPctLabel, fmtPctValue,
         // [新增] 2026-09-11 % 基准诊断（仅提示，不改变计算结果）
         resolveBaseWarn, baseWarnText, intervalReturnsWithMeta };
 }
