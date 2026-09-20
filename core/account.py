@@ -137,30 +137,11 @@ class ContractSpec:
         return self.margin_ratio
 
 
-def shortable_spec(symbol: str, multiplier: int = 1,
-                   margin_ratio: float = 1.0) -> ContractSpec:
-    """可做空品种的规格工厂 —— 默认值**唯一来源**。
-
-    [新增] 2026-09-17 收敛默认值漂移：
-      此前 account.register_index(margin_ratio=0.10) 与 backtest.register_index(
-      margin_ratio=1.0) 两处默认值不一致 —— 同一个动作走不同入口得到不同杠杆，
-      且 0.10 是 10 倍杠杆、静默生效。此处收敛为单一来源，杜绝再次漂移。
-      由账户类型分流的指数默认规格（futures 型 `_get_contract`）等使用。
-
-    回测口径的参数语义：
-        multiplier=1     → 1 点 = 1 元（不涉及真实合约乘数）
-        margin_ratio=1.0 → 1:1 全额无杠杆（做空探索的 SR/MDD 应与做多策略可比）
-        margin_ratio=0.8 → 贴真实融券保证金比例
-
-    不设置 delisted_date（指数无交割日）→ _remaining_days() 恒返回 None
-    → effective_margin_ratio() 恒用基准费率，分级保证金不参与。
-    """
-    return ContractSpec(
-        symbol=symbol,
-        multiplier=multiplier,
-        margin_ratio=margin_ratio,
-        delisted_date='',
-    )
+# [删除] 2026-09-20 `shortable_spec()`（原 1:1 兜底规格工厂）—— 内联至 `_get_contract` 第四级。
+#   删除理由：唯一调用点三参数恒显式传入 ⇒ 签名默认值从未被消费，"默认值单一来源"
+#   使命已被架空（且 1:1 在 signals/v5 另有硬编码副本，未真正单源）。
+#   迁移：`shortable_spec(sym, m, r)` → `ContractSpec(symbol=sym, multiplier=m, margin_ratio=r)`
+#   （`delisted_date` 省略 = 字段默认值 ''，逐位等价）。
 
 
 @dataclass
@@ -266,6 +247,24 @@ DEFAULT_CREDIT_CONFIG = {
     'warn_line': 1.50,            # 维持担保比例警戒线（低于打印警告）
     'close_line': 1.30,           # 平仓线（低于拒绝新开信用仓；不模拟强平，见 §十一 拍板 4）
 }
+
+# [新增] 2026-09-20 费率默认 —— 与 DEFAULT_CREDIT_CONFIG 对称。
+#   [简化] 2026-09-20（用户裁定：费率/保证金用简化方式传递；品种费率表后续再考虑）：
+#   配置统一为"稀疏覆盖"语义 —— 不传 = 零费基线；给多少算多少，缺失键补默认。
+DEFAULT_FEE_CONFIG = {
+    'commission_rate': 0.0,       # 佣金费率（成交额比例）
+    'stamp_tax_rate': 0.0,        # 印花税率（仅卖出收取）
+    'min_commission': 0.0,        # 单笔最低佣金
+}
+
+
+def _normalize_fee_config(fee_config: Optional[Dict]) -> Dict:
+    """费率配置归一化（[简化] 2026-09-20）：稀疏覆盖。
+
+    None → 全默认；给多少算多少，缺失键补默认；生成新 dict（断外部引用）。
+    ⚠ 简化优先、不做键白名单校验：拼错的键会被忽略并走默认——配置后请核对费率数字。
+    """
+    return {**DEFAULT_FEE_CONFIG, **(fee_config or {})}
 
 
 @dataclass
@@ -688,6 +687,26 @@ class _OrderMixin:
         """
         raise NotImplementedError("_get_stock_position_volume 必须由子类实现")
 
+    def _get_lot_size(self, symbol: str) -> float:
+        """根据品种类型返回默认交易单位（[去重] 2026-09-19：两账户副本逐字相同，上提共享）。
+
+        fee_config.lot_size 显式配置优先，否则自动识别：
+            stock/etf → 100（整手）
+            index     → 1（无约束）
+            future    → 1（1 手 = 1 张）
+            其他       → 0.1（保留一位小数）
+        """
+        if self.fee_config.get('lot_size') is not None:
+            return self.fee_config['lot_size']
+        sec_type = classify_symbol(symbol)
+        if sec_type in ('stock', 'etf'):
+            return 100
+        if sec_type == 'index':
+            return 1
+        if sec_type == 'future':    # [新增] 2026-08-04 期货 1 手 = 1 张
+            return 1
+        return 0.1
+
     def register_contract(self, symbol: str, multiplier: int, margin_ratio: float,
                           price_tick: float = 1.0, exchange: str = '',
                           delisted_date: str = ''):
@@ -772,9 +791,10 @@ class _OrderMixin:
           - 三级：future_config 默认值兜底（无品种数据时统一乘数/保证金率，
                   需配置 default_multiplier 或 default_margin_ratio 才启用；
                   构造后缓存进 _contracts）
-          - [新增] 2026-09-18：futures 型（默认）指数兜底 = shortable_spec 默认规格
-                  （multiplier=1 / margin_ratio=1.0；旋钮 = future_config['default_multiplier'] /
-                  ['default_margin_ratio']），实现"指数零声明即合约口径"
+          - [新增] 2026-09-18（[内联] 2026-09-20 已去工厂）：futures 型（默认）指数兜底 =
+                  直接构造 ContractSpec（multiplier=1 / margin_ratio=1.0；旋钮 =
+                  future_config['default_multiplier'] / ['default_margin_ratio']），
+                  实现"指数零声明即合约口径"
         均未命中抛 ValueError（未注册拒单）。
         """
         spec = self._contracts.get(symbol)
@@ -799,12 +819,18 @@ class _OrderMixin:
             self._contracts[symbol] = spec
             return spec
         # [新增] 2026-09-18 账户类型分流：futures 型下指数默认合约规格（零声明即可用）
+        #   [内联] 2026-09-20（原 shortable_spec 工厂删除）：直接构造 ContractSpec。
         #   比例旋钮 = future_config['default_margin_ratio']（默认 1.0 = 1:1 全额，与做空探索口径一致）
+        #   口径语义：multiplier=1 → 1 点 = 1 元（不涉真实合约乘数）；margin_ratio=1.0 → 1:1 无杠杆
+        #   （做空探索 SR/MDD 与做多可比）/ 0.8 → 贴真实融券保证金；不设 delisted_date
+        #   （指数无交割日）→ _remaining_days() 恒 None，分级保证金不参与。
         if self.account_type == ACCOUNT_FUTURES and self._is_index(symbol):
             ratio = fc.get('default_margin_ratio')
-            spec = shortable_spec(symbol,
-                                  fc.get('default_multiplier') or 1,
-                                  1.0 if ratio is None else ratio)
+            spec = ContractSpec(
+                symbol=symbol,
+                multiplier=fc.get('default_multiplier') or 1,
+                margin_ratio=1.0 if ratio is None else ratio,
+            )
             self._contracts[symbol] = spec
             return spec
         raise ValueError(f"合约 {symbol} 未注册规格且无 future_config 默认值，"
@@ -1923,11 +1949,8 @@ class AccountManager(_OrderMixin):
         self.positions: Dict[Tuple[str, int], Position] = {}
         self.trade_records: List[TradeRecord] = []
         self.snapshots: List[AccountSnapshot] = []
-        self.fee_config = fee_config or {
-            'commission_rate': 0.0,
-            'stamp_tax_rate': 0.0,
-            'min_commission': 0.0,
-        }
+        # [简化] 2026-09-20 稀疏覆盖归一化（原 `fee_config or {全零}` 不处理"只给部分键"）
+        self.fee_config = _normalize_fee_config(fee_config)
         # [新增] 2026-06-23 代码→品种名称映射，由 Engine._drive_timeline 注入
         #   _process_order 创建 TradeRecord 时自动查表填充 symbol_name，策略层无感知
         self._symbol_names: Dict[str, str] = {}
@@ -2367,25 +2390,7 @@ class AccountManager(_OrderMixin):
     # 私有方法
     # ------------------------------------------------------------------------
 
-    def _get_lot_size(self, symbol: str) -> float:
-        """
-        根据品种类型返回默认交易单位
-
-        fee_config.lot_size 显式配置优先，否则自动识别：
-            stock/etf → 100（整手）
-            index     → 1（无约束）
-            其他       → 0.1（保留一位小数）
-        """
-        if self.fee_config.get('lot_size') is not None:
-            return self.fee_config['lot_size']
-        sec_type = classify_symbol(symbol)
-        if sec_type in ('stock', 'etf'):
-            return 100
-        if sec_type == 'index':
-            return 1
-        if sec_type == 'future':    # [新增] 2026-08-04 期货 1 手 = 1 张
-            return 1
-        return 0.1
+    # [去重] 2026-09-19 `_get_lot_size` 已上提 `_OrderMixin`（原此处副本删除）
 
     def _get_price(self, symbol: str) -> float:
         """
@@ -2459,6 +2464,13 @@ class FastAccount(_OrderMixin):
     在 run_fast() 时替换 Engine.account，策略统一用 ctx.account 下单，
     接口完全兼容 AccountManager (order_percent / order_volume / get_position)。
 
+    [定位] 2026-09-19 用户拍板：继承全账户（`_OrderMixin`：下单/路由/资金/期货/两融 = 单一实现源），
+    差异**仅在记录面**：
+      - 记录面：daily_assets 替代 TradeRecord/快照（无 get_orders、无成交级分析）
+      - 价格源：本地缓存（性能必需）· get_account() 2 键（vs full 12 键）
+      - ⚠ 两融为**零成本继承**：不调用 = 零激活（credit_config 全默认、账本恒空、数字零影响）
+    拆独立信用层（_CreditMixin）的方案已评估·不做（概念纯洁收益 < 多一层继承的维护成本）。
+
     fee_config 从 AccountManager 继承，与 full 模式共享同一费源。
     [新增] 2026-08-04 期货支持：核心逻辑复用 _OrderMixin，
       持仓 Position 对象（统一 (symbol, side) 表），账务与 AccountManager 完全一致（NAV = balance + 股票市值 + 期货浮盈）。
@@ -2477,11 +2489,8 @@ class FastAccount(_OrderMixin):
         self.balance = float(cash)
         # [重构] 2026-08-04 深度B：统一持仓表 (symbol, side) → Position（与 AccountManager 一致）
         self.positions: Dict[Tuple[str, int], Position] = {}
-        self.fee_config = fee_config or {
-            'commission_rate': 0.0,
-            'stamp_tax_rate': 0.0,
-            'min_commission': 0.0,
-        }
+        # [简化] 2026-09-20 稀疏覆盖归一化（与 AccountManager 同源单点）
+        self.fee_config = _normalize_fee_config(fee_config)
         self.future_config: Dict = future_config or {}  # [新增] 2026-08-04 方案A：期货统一默认规格
         self.daily_assets: Dict = {}  # {datetime.date: nav}
         self._latest_prices: Dict[str, float] = {}  # [优化] 2026-06-21 缓存 bar 价格，避免 _get_price
@@ -2540,20 +2549,7 @@ class FastAccount(_OrderMixin):
             if close is not None and close > 0:
                 self._latest_prices[b['symbol']] = float(close)
 
-    # ── 交易单位 ──
-
-    def _get_lot_size(self, symbol: str) -> float:
-        """获取交易单位，对齐 AccountManager._get_lot_size"""
-        if self.fee_config.get('lot_size') is not None:
-            return self.fee_config['lot_size']
-        sec_type = classify_symbol(symbol)
-        if sec_type in ('stock', 'etf'):
-            return 100
-        if sec_type == 'index':
-            return 1
-        if sec_type == 'future':    # [新增] 2026-08-04 期货 1 手 = 1 张
-            return 1
-        return 0.1
+    # [去重] 2026-09-19 `_get_lot_size` 已上提 `_OrderMixin`（原此处副本删除）
 
     def init_snapshot(self, date):
         """[修复] 2026-06-21 初始化净值记录，对齐 AccountManager.init_snapshot"""

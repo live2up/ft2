@@ -9,7 +9,7 @@
 > - ✅ **[2026-09-17] 资金校验口径统一** —— 股票买入不再绕过期货保证金，见下方「2026-09-17 变更（资金校验）」
 > - ✅ **[2026-09-18] 下单必传面规范 v3 · 两融无感化+去资格化** —— 见 §17.11 / §17.12
 > - ✅ **[2026-09-18] 账户类型（`stock` 默认 / `futures` 显式，[当晚修订]）+ `register_shortable` 删除** —— **已实施**，见 §17.13 与 §十八
-> - 📐 **[2026-09-17] 标准 Account 契约已定（升级方向）** —— `get_position()` **6 字段** / `get_account()` **9 字段**（基准＝官网手册，按消费端精简），见 §十七；**已实施**：`frozen` → `order_frozen`（§17.5）· 账户层 `market_value`（§17.8）· **`fpnl` 口径对齐掘金**（§17.9，NAV 值逐位不变）
+> - 📐 **[2026-09-17] 标准 Account 契约已定（升级方向）** —— `get_position()` **6 字段** / `get_account()` **9 字段**（基准＝官网手册，按消费端精简），见 §十七；**已实施**：`frozen` → `order_frozen`（§17.5）· 账户层 `market_value`（§17.8）· **`fpnl` 口径对齐掘金**（§17.9，NAV 值逐位不变）；**[2026-09-19] `get_position()` 的 `price`（6 字段中的第 6）评估·不做**（纯回测无必要，见 §17.3）
 > - ⏸ ~~**自动做空识别待拍板**~~ → **[2026-09-18] 被 §十八 取代**（其"Unknown 默认值"前提已被 v3 规范作废；"模型锁定"内核升级为"首单定口径 + 定格"）
 > - ⏸ **两融部分待拍板 4 项**（见 §十一），方案已完整设计，未动代码
 > - 📖 **gm 下单函数体系参考**见 §8.6（2026-09-16 研究补充）
@@ -19,7 +19,7 @@
 > **2026-09-17 变更：`register_index` → `register_shortable`**
 > - **改名理由**：该函数实际可为**任意品种**（指数/个股/ETF）注册合约规格 —— `_has_contract` 只看 symbol 是否已注册、与品种类型无关；原名暗示只支持指数，已造成"该不该用它注册个股"的困惑
 > - **签名收窄**：`(symbol, multiplier=1, margin_ratio=1.0)` —— 只暴露**影响回测结果**的字段；`price_tick` / `exchange`（纯交易规则元数据：回测按市价成交、交易时段由数据 `eob` 驱动）与 `margin_ratio_near`（仅对**有交割日**的期货合约生效，指数不触发）均移除
-> - **默认值统一**：`margin_ratio` 默认 `0.10 → 1.0` —— 此前 `account.register_index(0.10)` 与 `backtest.register_index(1.0)` 不一致，同一动作走不同入口得到不同杠杆且静默生效；规格默认值现收敛到模块级 `shortable_spec()` **单一来源**
+> - **默认值统一**：`margin_ratio` 默认 `0.10 → 1.0` —— 此前 `account.register_index(0.10)` 与 `backtest.register_index(1.0)` 不一致，同一动作走不同入口得到不同杠杆且静默生效；规格默认值**当时**收敛到模块级 `shortable_spec()`（⚠ **[2026-09-20 已删除·内联]**：该函数签名默认值从未被消费——唯一调用点三参数恒显式传入；且"1:1 全额"在 `signals/v5/engine.py::allow_short` 自动声明处另有硬编码副本 ⇒ 函数形式未真正收口。现由 `_get_contract` 第四级直接构造 `ContractSpec`，口径语义移入该处注释）
 > - **迁移**（**旧名已删除、不留别名**）：`account.register_index(...)` → `account.register_shortable(...)`；`bt.register_index(...)` → `bt.register_shortable(...)`
 > - ⚠ 本文档为 2026-09-16 的历史记录，**下文出现的 `register_index` 均为改名前的历史称谓**，按上表对应阅读；§15.4 的"默认值统一"待办已随之完成
 
@@ -394,7 +394,7 @@ interest_accrued: float = 0.0   # 累计利息
 | 2 | `contract_id` 指定合约还款 | 无（按 `(symbol, side)` 汇总） | 中 |
 | 3 | `repay_type`（0=正常 / 1=只还息） | 无 | 低 |
 | 4 | `credit_collateral_in/out` 担保品划转 | 无（单账户内无意义） | 高 |
-| 5 | `credit_get_borrowable_instruments_positions` 券源查询 | 无 | 低 |
+| 5 | `credit_get_borrowable_instruments_positions` 券源查询 | ❌ [2026-09-19] 评估·不做（券源余量=柜台动态数据，实盘概念，回测无此概念） | — |
 | 6 | `df=True` 返回 DataFrame | 无 | 极低 |
 | 7 | `order_duration` / `order_qualifier` | 无 | 低（ft2 本就无） |
 
@@ -970,7 +970,7 @@ grep 全库框架代码：**零处**（`order_target_*` 内部显式 effect 均�
 | 字段 | 状态 | 说明 |
 |---|---|---|
 | `symbol` `side` `volume` `volume_today` `vwap` | 保留 | 现有 5 字段一字不动（`volume_today`/`vwap` 当前无人消费，但 `core/AI.md` 已承诺 + 探针在用 ⇒ 宁留不删） |
-| `price` | **★新增** | 现价 —— **唯一无法由现有字段推出**的量（其余均可自算：`vol×price` / `vol×vwap` / 查合约） |
+| `price` | ❌ **不做**（[2026-09-19] 评估） | 原设计理由 = "唯一不可推导量"；**评估否决**：① 纯回测场景策略在 `on_bar` 手中有 bar 价（一行自算）② 账户层 `market_value`（§17.8）已覆盖聚合口径 ③ gm 回测自身 `price`=0（对齐不可用字段无意义）——用户："我只是做回测，没必要搞得账户管理很复杂" |
 
 > ⚠ **`fpnl` 已从本清单移出**（2026-09-17 用户裁定"看齐掘金"）—— 见 **§17.9**：`fpnl` 在**账户层与持仓层必须同时定义**，否则会出现"同名不同口径 + 不可加总"的歧义（掘金 `Cash.fpnl = sum(Position.fpnl)`，含股票；ft2 账户层现状是**仅期货**）。
 
@@ -1023,12 +1023,12 @@ grep 全库框架代码：**零处**（`order_target_*` 内部显式 effect 均�
 
 ### 17.7 实施清单（方向启动时）
 
-1. ⬜ `Position.to_dict(price=None, multiplier=1)` 加**可选参数** —— 不传输出原 5 字段（**FastAccount 零改动**，天然支持"后对齐"）
-2. ⬜ `AccountManager.get_position()` 注入价格 → 输出 **6 字段**（⚠ `fpnl` 已移入 §17.9，**不在此列**）
+1. ❌ ~~`Position.to_dict(price=None, multiplier=1)` 加可选参数~~ —— [2026-09-19] 评估·不做（见 §17.3）
+2. ❌ ~~`AccountManager.get_position()` 注入价格 → 输出 6 字段~~ —— [2026-09-19] 随 `price` 一并取消
 3. ✅ **`self.frozen` → `self.order_frozen`（已实施 2026-09-17，见 §17.5）**
 4. ✅ **账户层 `market_value`（已实施 2026-09-17，见 §17.8）**
 5. 🟡 契约文档化：`core/AI.md` 的 `available` 公式 / 字段表 / 命名规范 / 结构图已同步 ✅；`get_position()` 字段表待补 ⬜
-6. ⬜ 新探针 `tmp/_account_contract_probe.py` 固化字段 + 恒等式；重跑 3 条既有回归
+6. ❌ ~~新探针 `tmp/_account_contract_probe.py` 固化 6 字段~~ —— [2026-09-19] 随 `price` 取消（现有字段表已由 `core/AI.md` 文档化）
 7. ⬜ **（后续）FastAccount 对齐**：`get_position()` 补同样 1 字段（`price`）；`get_account()` 补 `available`/`used_bail`/`fpnl`/`risk_ratio`/`order_frozen`/`market_value`（当前只返 `{balance, nav}`，与 `core/AI.md` 宣称的字段不符）
 
 ### 17.8 ✅ 已实施：`market_value`（账户层）—— 仓位管理基座
@@ -1071,7 +1071,7 @@ grep 全库框架代码：**零处**（`order_target_*` 内部显式 effect 均�
 **与 §17.3 的联动**：`get_position()` 的 `price` / `fpnl` 与账户层的 `market_value` 构成**仓位管理的最小数据集**（单标的现价、单标的浮盈、账户层市值合计）
 ⇒ **建议三者在「仓位管理」课题中一并设计实施，不要分散做。**
 
-**后续（仓位管理课题）**：账户层 `market_value` ✅ **已就位**；待做 = `get_position()` 的 `price`（§17.3）。
+**后续（仓位管理课题）**：账户层 `market_value` ✅ **已就位**；`get_position()` 的 `price` ❌ [2026-09-19] 评估·不做（回测场景策略自算即可）。
 
 ---
 
@@ -1234,10 +1234,10 @@ ft2:      available = balance(50万) - used_bail(35万) = 15 万
 | `_mixed_account_cash_probe.py` | full + fast 双模式全过 |
 | `_index_short_probe.py` | `nav=1,003,157.89` **逐位一致** ✅ |
 
-**⇒ §17.9 剩余**：`get_position()` 补 `price`（§17.3）· FastAccount 对齐（§17.7 第 7 步）
+**⇒ §17.9 剩余**：~~`get_position()` 补 `price`（§17.3）~~ ❌ [2026-09-19] 取消 · FastAccount 对齐（§17.7 第 7 步，可选项）
 
 #### 建议的分步
-- **第一步（可独立做）**：`get_position()` 只加 `price`（无口径歧义）
+- ~~**第一步**：`get_position()` 只加 `price`~~ —— ❌ [2026-09-19] 取消（纯回测无必要）
 - **第二步（本课题）**：`fpnl` 在账户层与持仓层**同时定义**，一次到位 —— 不留过渡期的同名歧义
 
 ### 17.10 官网 doc 原文锚点表（2026-09-17 定稿 —— 口径争议的唯一证据源）
@@ -1565,7 +1565,8 @@ marginavl = balance − 融券冻结 + Σ(非合约持仓市值×折算率)
 | `run_fast` 补带 `_contracts`（§15.4） | ⏸ 一行改动 | 根治 Engine 层 |
 | `VectorBacktester` 负权重手续费 | ⏸ 已记录 | 纯多头不受影响 |
 | 子账户化（共享池） | ❌ **已评估·不做** | 单账户足够：分线呈现=只读视图 · 比例限制=校验层（§18.7） |
-| **标准 Account 契约实施（§十七）** | 🟡 **部分实施** | ✅ `frozen`→`order_frozen` 改名 + 纳入 `get_account()` 输出（§17.5）；⬜ 待做：`get_position()` 补 `price` + 契约探针 + 之后对齐 FastAccount |
+| FastAccount 两融剥离（拆 `_CreditMixin`） | ❌ **已评估·不做**（2026-09-19） | 保持"继承全账户（含两融）+ 不保留交易记录"模型（用户拍板"直接按这个功能就好了"）：单一实现源、两融零成本继承（不调用=零激活）；差异**仅记录面**（daily_assets / `get_account` 2 键 / 无 `get_orders`） |
+| **标准 Account 契约实施（§十七）** | 🟡 **部分实施（收敛定型）** | ✅ `frozen`→`order_frozen` 改名 + 纳入 `get_account()` 输出（§17.5）；❌ `get_position()` 补 `price` [2026-09-19] 评估·不做（纯回测无必要）；🟡 FastAccount 9 键对齐 = 可选 |
 | **`market_value`（账户层）** | ✅ **已实施**（§17.8） | 输出键 8 → 9，`nav` 恒等式可自证；回归逐位一致 |
-| **账务口径对齐掘金（§17.9）** | 🟡 **`fpnl` 已实施 · `cum_*` 否决** | ✅ `fpnl` 改为 Σ全部持仓（含股票），NAV 路径不动 ⇒ 值**逐位不变**；❌ `cum_*` 否决（回测无出入金）；⬜ 剩余：`get_position()` 补 `price` · FastAccount 对齐 |
+| **账务口径对齐掘金（§17.9）** | 🟡 **`fpnl` 已实施 · `cum_*` 否决** | ✅ `fpnl` 改为 Σ全部持仓（含股票），NAV 路径不动 ⇒ 值**逐位不变**；❌ `cum_*` 否决（回测无出入金）；❌ `get_position()` 补 `price` [2026-09-19] 取消 · 🟡 FastAccount 对齐 = 可选 |
 | 下单路径读快照 `nav`（§17.6 D1） | ⏸ 仅文档化 | 改它会改所有 order_percent 策略手数 |

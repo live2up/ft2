@@ -46,7 +46,7 @@ from typing import Dict, Optional, Any
 from dataclasses import asdict
 
 from .engine import Engine
-from .account import BenchHolder, ACCOUNT_TYPES
+from .account import BenchHolder, ACCOUNT_TYPES, _normalize_fee_config
 from .storage import context
 from .analyzer import AccountAnalyzer
 
@@ -616,7 +616,7 @@ def run_vectorized(assets: Dict[str, pd.DataFrame], dates: pd.DatetimeIndex,
 
     # 调仓日
     rebalance_set = _make_rebalance_set(dates, rebalance)
-    fee = fee_config or {'commission_rate': 0.0, 'stamp_tax_rate': 0.0, 'min_commission': 0.0}
+    fee = _normalize_fee_config(fee_config)   # [简化] 2026-09-20 稀疏覆盖归一化（单点共享）
 
     nav = float(initial_capital)
     daily_nav = {dates[0].date(): round(nav, 2)}

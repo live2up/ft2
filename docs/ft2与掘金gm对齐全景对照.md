@@ -141,7 +141,7 @@ credit_repay_cash_by_selling_share(symbol, volume, price=None, note='') # 卖券
 | `credit_repay_cash_directly(amount, *, repay_type, position_src, contract_id, ...)` | `(symbol, amount, note='')` | ⚠ 模型差异：ft2 台账按 `(symbol, side)`，gm 为账户级还款（可 `contract_id` 定向） |
 | `credit_get_cash(account_id="")` | `credit_get_cash(query_time=None)` | ✅（`account_id` 单账户省略；`query_time` 为计息日期扩展） |
 | `credit_get_contracts / credit_get_borrowable_instruments(`**position_src**`, account_id, df)` | `()` | ✅ 故意省略 |
-| `credit_get_collateral_instruments` / `credit_get_borrowable_instruments_positions` | **未实现** | ⚠ 待定（担保品名单 / 券源余量，回测价值低——可做薄壳或维持不做） |
+| `credit_get_collateral_instruments` / `credit_get_borrowable_instruments_positions` | **不做** | ❌ [2026-09-19] 评估·不做：担保品名单 / 券源余量属券商柜台**动态数据**（实盘概念），回测无此概念（用户："这两个没有意义，不是实盘的操作"） |
 
 **判定依据**：用户原则「**应用接口优先重点参数看齐，内部结构适度看齐**；只保留影响回测结果的字段/参数」——`position_src`/`account_id`/`df` 均不参与回测计算 ⇒ 省略；`close_line`/`pledge_rate` 等影响结果 ⇒ 全额实装。
 
@@ -166,7 +166,7 @@ gm 靠柜台标的池 + 行情数据接口，**无注册概念**。ft2 的注册
 | 对象 | gm | ft2 | 说明 |
 |---|---|---|---|
 | Cash | proto **32** / 网页 **12** | `get_account()` **12 键** | ft2 键：`balance/nav/created_at/available/used_bail/fpnl/risk_ratio/order_frozen/market_value/liability/maintain_ratio/interest_accrued`（`risk_ratio`/`liability`/`maintain_ratio`/`interest_accrued` 为 ft2 扩展或信用扩展；`used_bail` 对齐 proto） |
-| Position | **32** | `get_position()` **5 键** | ft2 键：`symbol/side/volume/volume_today/vwap`；**设计目标 6（+`price`，待实施）** |
+| Position | **32** | `get_position()` **5 键** | ft2 键：`symbol/side/volume/volume_today/vwap`；~~设计目标 6（+`price`）~~ ❌ [2026-09-19] **评估·不做**（纯回测：策略手中有 bar 价；账户层 market_value 已覆盖聚合口径；gm 回测 `price`=0） |
 | Order | Order 全字段 | TradeRecord.to_dict **12 键** | `filled_volume/filled_vwap/filled_amount/filled_commission` 已对齐 |
 
 ---
@@ -177,8 +177,8 @@ gm 靠柜台标的池 + 行情数据接口，**无注册概念**。ft2 的注册
    判据：不参与回测计算（用户原则）或属多账户维度（单账户拍板）。
 2. **引擎层缺口**（不属账户层）：滑点/冲击成本/成交量约束/涨跌停/停牌/前视防护 —— 见 `MEMORY.md` §四业务缺口。
 3. **在途改进**（唯一清单）：
-   - `get_position()` 补 `price`（§17.3 设计 6 键，唯一待实施项）
-   - 两融 2 个查询薄壳（`credit_get_collateral_instruments` / `..._positions`）—— 待定
+   - ~~`get_position()` 补 `price`~~ ❌ [2026-09-19] **评估·不做**（用户："我只是做回测，没必要搞得账户管理很复杂"）——"在途改进"清单现为下述 2 项
+   - ~~两融 2 个查询薄壳（`credit_get_collateral_instruments` / `..._positions`）~~ ❌ [2026-09-19] **评估·不做**（实盘/柜台动态数据，回测无此概念——用户："这两个没有意义，不是实盘的操作"）
    - FastAccount `get_account()` 2 键 → 9 键对齐（§17.7 第 7 步待办）
    - **配置层未接通两融**（2026-09-18 兼容审计发现；[统一参数] 晚修订）：`Engine`/`run_fast` **不透传 `credit_config`**（"Backtester 无 register_credit"一项已随该函数删除消解）
      （fast 重建 FastAccount 时只传 `fee_config`/`future_config`）。**[无感化] 2026-09-18 后影响收窄**：注册本身已非必需
@@ -201,4 +201,7 @@ gm 靠柜台标的池 + 行情数据接口，**无注册概念**。ft2 的注册
 | 2026-09-18 | **账户类型（口径分流 + 去注册；[当晚修订] 默认回 `stock`）**：`account_type='stock'`（**默认**——指数代 ETF 主场景 = 现货语义）/ `'futures'`（显式声明：指数/期货 → 合约口径、免注册 `Sell+Open` 开空）· 个股 → 现货（现金）· 两融走 `credit_*`（与类型正交）；**删除 `register_shortable`**（account + backtest 双端）→ 替代 = 账户类型声明 / `future_config['contracts']`；个股 `Sell+Open`/`Buy+Close` → 明确拒绝；比例旋钮 `future_config['default_margin_ratio']`。探针 **44/44**（+D 默认段）+ 存量全绿（**指数做空族显式声明后数字逐位一致**） |
 | 2026-09-18 | **[统一参数] `register_credit` 删除**（用户："我的两融基本以统一参数为主，覆盖场景没有必要"）：两融参数唯一来源 = 账户级 `credit_config`；`default_pledge_rate` 两档折算率合并为 `pledge_rate`（0.70）；`credit_get_borrowable_instruments` 退化为恒空（保留 gm 函数名）；互斥判定收敛为**台账单源**（`_credit_engaged`）；顺修快照 `available` 的 `_credit_specs` 旧守卫（无感融券同样扣冻结，与实时口径一致）。探针 **38/38** + 存量全绿 |
 | 2026-09-18 | **兼容性审计**（针对此前版本）：零破坏结论 —— 无改名/无删参/新字段纯增量（`getattr` 兜底）· `AccountSnapshot` 尾插默认值 · 构造点全关键字或尾参 · 冻结层（signals/v4·v5、factor/v6、pms/v1）与 skills 零感知 · 7 个引擎/账户级探针全绿。登记 2 项功能缺口（见 §五·3） |
+| 2026-09-19 | **[简化] `get_position()` 补 `price` 评估·不做**（用户："我只是做回测，没必要搞得账户管理很复杂"）：纯回测场景策略在 `on_bar` 手中有 bar 价（一行自算）；账户层 `market_value` 已覆盖聚合口径；gm 回测 `price`=0 ⇒ 对齐无意义。原则：**字段/功能只保留"被消费或影响回测结果"者，不为 gm 形状完整性加复杂度** |
+| 2026-09-19 | **[简化] 两融 2 个查询薄壳评估·不做**（用户："这两个没有意义，不是实盘的操作"）：担保品名单（`credit_get_collateral_instruments`）/ 券源余量（`credit_get_borrowable_instruments_positions`）属券商柜台**动态数据**（实盘概念，由柜台实时维护）⇒ 正式不做；"在途改进"清单收敛为 **2 项**（FastAccount 9 键可选 · `credit_config` 透传） |
+| 2026-09-19 | **[定位定论] FastAccount = 继承全账户（含两融）+ 不保留交易记录**（用户："直接按照这个功能就好了。这样的fast账户也好"）：与 AccountManager 共享 `_OrderMixin`（单一实现源），差异面实测仅 4 项（记录面 · 价格源 · `get_account` 键数 · `_get_lot_size` 重复实现）；拆 `_CreditMixin` 方案**评估·不做**——"删功能是概念收益、非工程简化" |
 | 2026-09-18 | **`position_effect` 语义守卫**（用户要求"显式赋值，不然 Sell 默认变 Sell+Open 不行"）：已注册品种不传 → `ValueError`（不再静默开空）；股票可省略 ⇒ 冻结层/旧脚本零变化。`order_volume/value/percent` 三入口统一走 `_resolve_position_effect()`。探针 `tmp/_position_effect_guard_probe.py` 14/14；两个旧对照探针（`_sigengine_short_fix_probe`·`_short_order_matrix_probe`）升级为"守卫生效"证据。**撤单类函数经用户裁定不做** —— ⚠ **同日稍后被"下单必传面规范 v3"取代**（见下行：守卫退场，约束上移签名级） |
