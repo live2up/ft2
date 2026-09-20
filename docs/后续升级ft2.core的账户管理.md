@@ -120,7 +120,7 @@ _OrderMixin  ← 共享计算层（AccountManager / FastAccount 共用，无 __i
 │                       └── 否 → _process_stock_order (hook)
 │
 └─ 期货层（纯计算/持仓，全部在 mixin）
-    ├─ 合约规格  register_contract / register_index / _get_contract（三级解析）
+    ├─ 合约规格  future_config['contracts'] 声明 / _get_contract（规格解析）
     ├─ 保证金    _calc_margin / _get_used_bail / _get_available_cash（含分级）
     ├─ 手续费    _calc_future_commission（per_lot 按手 / per_value 按额）
     ├─ 合法性    FUTURE_ORDER_MATRIX（8 组合）+ _validate_future_order

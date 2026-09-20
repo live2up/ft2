@@ -32,14 +32,14 @@
 
 1. **两值枚举**：`account_type='stock'`（**默认**）/ `'futures'` —— `stock` = 纯现货（指数也走现货——指数代 ETF 主场景）；`futures` = 指数/期货品种 → 合约口径、个股/ETF → 现货
 2. **指数合约口径 = 显式声明**：`set_account_type('futures')` / `account_type='futures'` 后 `Sell+Open` 直接开空（免注册）；比例旋钮 `future_config['default_margin_ratio']`（默认 1.0 = 1:1 全额）
-3. **删除 `register_shortable`**（account + backtest 双端，含旧名 `register_index`）——迁移：① 指数合约口径显式声明 `futures` 型 ② 自定义规格用初始化 `future_config['contracts']` ③ 单点用 `set_future_config` / `register_contract`
+3. **删除 `register_shortable`**（account + backtest 双端，含旧名 `register_index`）——迁移：① 指数合约口径显式声明 `futures` 型 ② 自定义规格用初始化 `future_config['contracts']` ③ 单点用 `set_future_config` / `bt.register_contract`
 4. **严格拒绝（无静默）**：个股 `Sell+Open`/`Buy+Close` → 拒绝并给出路；`stock` 型遇期货品种 → 拒绝；显式声明（`account_type='futures'` / `future_config`）**优先于**账户类型默认
 5. ✅ **默认 = stock 零行为回归**：未声明 run 的指数 = 现货口径（与 account_type 引入前一致；无新代价）
 6. 验证：账户类型探针 **44/44**（full+fast，含 D 默认段）· 全部存量探针全绿且**指数做空族显式 `futures` 声明后数字逐位一致**
 
 **上轮变更（2026-09-18）—— 两融信用层一次构建（普通 + 期货 + 两融三账务模型并存）：**
 
-1. **账户架构**：不新增账户类 —— ~~`register_credit()` 注册两融标的（`_credit_specs`）~~ **[统一参数] 2026-09-18 晚 已删除**（参数 = 账户级 `credit_config`），与 `_contracts`（期货）分流三种账务模型（现货扣本金 / 合约保证金式 / 信用负债式）；**同 symbol 互斥显式报错**（`register_contract` 查台账 → 拒；`credit_*` 查合约账务 → 拒）
+1. **账户架构**：不新增账户类 —— ~~`register_credit()` 注册两融标的（`_credit_specs`）~~ **[统一参数] 2026-09-18 晚 已删除**（参数 = 账户级 `credit_config`），与 `_contracts`（期货）分流三种账务模型（现货扣本金 / 合约保证金式 / 信用负债式）；**同 symbol 互斥**（`credit_*` 查合约账务 → 拒；[2026-09-21] 运行时注册已删 → 反方向结构性不可达）
 2. **账务内核唯一化**：`_position_nav_parts()` = 全账户权益贡献唯一来源，`nav = balance + Σ nav_add − liability`（融资买入的持仓与普通持仓同分支，杠杆只进负债台账）
 3. **两融 API（函数名对齐 gm credit_*；gm 两融不支持回测 → 无数值对齐对象）**：8 交易（`credit_buying_on_collateral / selling_on_collateral / buying_on_margin / short_selling / repay_cash_directly / repay_share_directly / repay_share_by_buying_share / repay_cash_by_selling_share`）+ 3 查询（`credit_get_cash / credit_get_contracts / credit_get_borrowable_instruments`）
 4. **`get_account()` +3 字段**：`liability`（总负债）· `maintain_ratio`（维持担保比例）· `interest_accrued`（累计利息）—— 未启用信用层时恒 0，**现有路径逐位不变**（smoke + 3 探针验证）
@@ -76,7 +76,7 @@ run() →  AccountManager      run_fast() → FastAccount
 
 **v3.0 更新要点（2026-08-04）——深度 B 重构 + 期货支持 + 对齐掘金 gm：**
 - **持仓模型统一 `(symbol, side) → Position`**：单方向对象，股票 side=Long 恒多头，期货 Long/Short 多空独立；删除 FuturePosition 与 long_vwap/short_vwap 前缀命名
-- **期货交易**：`register_contract()` 注册合约规格（multiplier/margin_ratio/price_tick/exchange/delisted_date + margin_ratio_near 保证金分级），`FUTURE_ORDER_MATRIX` 校验 8 种 (side, position_effect) 组合，开仓验资/平仓盈亏结算（含乘数）、平今/平昨 FIFO
+- **期货交易**：构造期 `future_config['contracts']` 声明合约规格（multiplier/margin_ratio/price_tick/exchange/delisted_date + margin_ratio_near 保证金分级），`FUTURE_ORDER_MATRIX` 校验 8 种 (side, position_effect) 组合，开仓验资/平仓盈亏结算（含乘数）、平今/平昨 FIFO
 - **下单接口对齐 gm（6 个）**：order_volume/value/percent + order_target_volume/value/percent，签名 `(symbol, 数量, side, order_type, position_effect, price)`、枚举数值与 gm 一致、**返回 `List[Dict]` 委托回报（失败返回 `[]`）**；已删除非 gm 的便捷包装（order_target_long/short/target）
 - **order_percent 期货基数 = 账户净值**（对齐 gm"按总资产比例"），超出可用资金由开仓验资拦截
 - **查询接口对齐 gm**：get_position()/get_orders() 返回 `List[Dict]`（空持仓 `[]`），get_account() 返回 dict（balance/nav/available/used_bail/fpnl/risk_ratio，字段对齐掘金 Cash）
@@ -221,8 +221,8 @@ engine = Engine(
         },
     },
 )
-# 解析优先级：register_contract() > contracts[symbol] > default_* 统一兜底
-# 无 future_config 且未 register_contract → 拒单（返回 []）
+# 解析优先级：contracts[symbol] > default_* 统一兜底（[2026-09-21] 运行时注册已删）
+# 无 future_config 且未声明规格 → 拒单（返回 []）
 ```
 
 **精确注册（有品种数据时）**：
@@ -359,7 +359,7 @@ account.order_volume('000300.SH', 100, OrderSide.Buy,  position_effect=PositionE
   值域：全品种 4 枚举值，**股票仅 `Open/Close`**（平今/平昨 → `ValueError`）。**位置陷阱已语法级消灭**：4+ 位置参一律 `TypeError`
   （旧"第 4 位 = order_type"错位写法与"碰巧正确"写法均无静默路径）。
   探针：`tmp/_order_api_spec_probe.py`（12 用例 × full/fast）· 迁移差异细则见 `docs/ft2与掘金gm对齐全景对照.md` §3.1
-- `price_tick` / `exchange` / `margin_ratio_near` 未暴露：前两者是纯交易规则元数据（回测按市价成交、时段由数据 `eob` 驱动），后者只对**有交割日**的期货合约生效（指数无交割日 → 恒用基准费率）；真做期货合约请用 `register_contract()`
+- `price_tick` / `exchange` / `margin_ratio_near` 未暴露：前两者是纯交易规则元数据（回测按市价成交、时段由数据 `eob` 驱动），后者只对**有交割日**的期货合约生效（指数无交割日 → 恒用基准费率）；真做期货合约请用构造期 `future_config['contracts']`（或 `bt.register_contract`）
 
 ### 2.3 两融信用层 — `credit_*`（2026-09-18 新增；[统一参数] 晚：`register_credit` 已删除）
 

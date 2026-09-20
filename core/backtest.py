@@ -155,7 +155,7 @@ class Backtester:
     def register_contract(self, symbol: str, multiplier: int, margin_ratio: float,
                           price_tick: float = 1.0, exchange: str = '',
                           delisted_date: str = '') -> 'Backtester':
-        """注册期货合约规格（对齐 Engine.account.register_contract）。
+        """注册期货合约规格（配置期语法糖 → future_config['contracts']；[2026-09-21] account 层运行时注册已删）。
 
         必须在 run() 之前调用；注册对 full / fast 双模式均生效。
 

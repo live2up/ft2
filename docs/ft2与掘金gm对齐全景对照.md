@@ -156,7 +156,7 @@ credit_repay_cash_by_selling_share(symbol, volume, price=None, note='') # 卖券
 
 ### 3.4 注册 —— ft2 独有（gm 无对应，属柜台概念）
 
-`register_contract`（完整期货规格）· ~~`register_shortable`~~（**2026-09-18 删除** → 账户类型分流：`futures` 型（**显式声明**）指数合约口径、免注册；默认 `stock` = 指数现货——指数代 ETF 主场景；自定义规格用 `future_config['contracts']`）· ~~`register_credit`~~（**2026-09-18 晚 删除** → [统一参数] 参数唯一来源 = 账户级 `credit_config`；[无感化] `credit_*` 调用即声明；无准入/资格开关）。
+~~`register_contract`（account 层）~~（**2026-09-21 删除** → 构造期 `future_config['contracts']` 声明；Backtester 层保留 = 配置期语法糖）· ~~`register_shortable`~~（**2026-09-18 删除** → 账户类型分流：`futures` 型（**显式声明**）指数合约口径、免注册；默认 `stock` = 指数现货——指数代 ETF 主场景；自定义规格用 `future_config['contracts']`）· ~~`register_credit`~~（**2026-09-18 晚 删除** → [统一参数] 参数唯一来源 = 账户级 `credit_config`；[无感化] `credit_*` 调用即声明；无准入/资格开关）。
 gm 靠柜台标的池 + 行情数据接口，**无注册概念**。ft2 的注册表承担"路由分派"（合约账务）+ 规格覆盖；**互斥硬闸** = 合约账务 ⇄ 两融双向拒绝（`_credit_engaged` = 注册表 **或** 台账，三侧 register 显式报错）。
 
 ---

@@ -104,7 +104,7 @@ def _normalize_account_type(account_type: str) -> str:
 class ContractSpec:
     """期货合约规格数据类
 
-    [新增] 2026-08-04 期货支持 — 由策略 on_init 通过 register_contract() 注册。
+    [新增] 2026-08-04 期货支持 — [2026-09-21] 规格经构造期 future_config['contracts'] 声明（运行时注册已删）。
     字段命名对齐掘金官网：multiplier/margin_ratio 见 get_symbols(日度交易信息)，
     price_tick/delisted_date 见 get_symbol_infos(标的基本信息)。
 
@@ -267,6 +267,12 @@ def _normalize_fee_config(fee_config: Optional[Dict]) -> Dict:
     return {**DEFAULT_FEE_CONFIG, **(fee_config or {})}
 
 
+# [新增] 2026-09-21 期货普遍保证金比例 —— 三级 fallback 的具名默认（国内商品/股指常见中枢）。
+#   [定位] 真实期货路径（后缀品种 + future_config['default_multiplier']）未显式给比例时用它；
+#   指数（futures 型）兜底仍为 1.0 = 1:1（做空探索口径不变；旋钮 future_config['default_margin_ratio']）。
+DEFAULT_FUTURE_MARGIN_RATIO = 0.10
+
+
 @dataclass
 class CreditSpec:
     """两融标的规格数据类 — 费率/折算率/保证金比例（gm 查询接口字段的裁剪版）。
@@ -384,7 +390,7 @@ class _OrderMixin:
 
     [期货层] 纯计算/持仓操作集中于此，持仓统一用 Position 对象（(symbol, side) 表）：
 
-      - 合约规格：register_contract / _get_contract
+      - 合约规格：_get_contract（规格来源 = 构造期 future_config['contracts']）
       - 保证金：_calc_margin / _get_used_bail / _get_available_cash（含按到期日分级）
       - 手续费：_calc_future_commission
       - 校验：FUTURE_ORDER_MATRIX / _validate_future_order
@@ -707,43 +713,13 @@ class _OrderMixin:
             return 1
         return 0.1
 
-    def register_contract(self, symbol: str, multiplier: int, margin_ratio: float,
-                          price_tick: float = 1.0, exchange: str = '',
-                          delisted_date: str = ''):
-        """
-        注册期货合约规格。期货下单前必须注册，否则拒绝成交。
-
-        ⚠ [新增] 2026-09-18 双注册互斥：已进入两融账务（信用台账有负债）的标的拒绝再注册
-        合约账务——融券（负债式）与保证金式做空不可混于同一标的。
-
-        参数命名对齐掘金官网：multiplier/margin_ratio(get_symbols)、
-        price_tick/delisted_date(get_symbol_infos)。策略 on_init 中调用：
-
-            context.account.register_contract('RB2510.SHF',
-                multiplier=10, margin_ratio=0.08, price_tick=1.0)
-
-        Args:
-            symbol: 合约代码，如 'RB2510.SHF'
-            multiplier: 合约乘数，如螺纹钢=10、沪深300=300
-            margin_ratio: 保证金比例，如 0.08
-            price_tick: 最小变动价位，默认 1.0
-            exchange: 交易所：SHFE/DCE/CZCE/CFFEX/INE
-            delisted_date: 最后交易日
-        """
-        # [新增] 2026-09-18 双注册互斥（合约口径 ⇄ 两融，同一约束）
-        #   [无感化] 2026-09-18 / [统一参数] 当晚：判定 = "台账已 engage"（拦无感使用后的再注册）
-        if self._credit_engaged(symbol):
-            raise ValueError(
-                f"标的 {symbol} 已进入两融账务（已有信用负债），"
-                f"禁止再注册合约账务——保证金式做空与融券（负债式）不可混于同一标的")
-        self._contracts[symbol] = ContractSpec(
-            symbol=symbol,
-            multiplier=multiplier,
-            margin_ratio=margin_ratio,
-            price_tick=price_tick,
-            exchange=exchange,
-            delisted_date=delisted_date,
-        )
+    # [删除] 2026-09-21 `register_contract()`（account 层运行时注册）—— 收口"运行时零注册"：
+    #   合约规格只能**构造期**声明（future_config['contracts']）；迁移：
+    #     engine.account.register_contract(sym, m, r)
+    #     → Engine(..., future_config={'contracts': {sym: {'multiplier': m, 'margin_ratio': r}}})
+    #   Backtester 保留 `bt.register_contract(...)`（配置期语法糖，run() 前调用）。
+    #   连带删除 `_credit_engaged`（唯一消费者）→ 互斥变**结构性保证**：规格构造期固定 +
+    #   credit 侧 `_has_contract` 守门，"先用两融、再注册合约"不再可达。
 
     def _is_future(self, symbol: str) -> bool:
         """判断是否期货合约（通过品种分类器后缀识别）"""
@@ -786,7 +762,7 @@ class _OrderMixin:
     def _get_contract(self, symbol: str) -> ContractSpec:
         """获取合约规格（[重构] 2026-08-04 方案A 三级解析：注册 > 品种配置 > 统一默认）。
 
-          - 一级：register_contract() 显式注册（有品种数据时最高优先）
+          - 一级：_contracts 缓存（构造期声明在此物化；[2026-09-21] 运行时注册已删）
           - 二级：future_config['contracts'][symbol] 按品种精确配置
           - 三级：future_config 默认值兜底（无品种数据时统一乘数/保证金率，
                   需配置 default_multiplier 或 default_margin_ratio 才启用；
@@ -811,7 +787,7 @@ class _OrderMixin:
             spec = ContractSpec(
                 symbol=symbol,
                 multiplier=fc.get('default_multiplier') or 1,
-                margin_ratio=fc.get('default_margin_ratio', 0.10),
+                margin_ratio=fc.get('default_margin_ratio', DEFAULT_FUTURE_MARGIN_RATIO),
                 margin_ratio_near=fc.get('default_margin_ratio_near'),
                 price_tick=fc.get('default_price_tick', 1.0),
                 exchange=fc.get('default_exchange', ''),
@@ -834,7 +810,7 @@ class _OrderMixin:
             self._contracts[symbol] = spec
             return spec
         raise ValueError(f"合约 {symbol} 未注册规格且无 future_config 默认值，"
-                         f"请调用 register_contract() 或配置 future_config")
+                         f"请在构造期配置 future_config['contracts'] 或 default_*")
 
     def _remaining_days(self, symbol: str) -> Optional[int]:
         """距最后交易日剩余自然日（未配置 delisted_date 返回 None → 恒用基准保证金率）"""
@@ -900,7 +876,7 @@ class _OrderMixin:
     #   [无感化+去资格化] 2026-09-18；[统一参数] 2026-09-18 晚：**删除 `register_credit`**——
     #   按**调用**分流（credit_* 即声明），参数唯一来源 = 账户级 `credit_config`
     #   （用户裁定：两融以统一参数为主，per-symbol 覆盖场景没有必要）；
-    #   契约约束：与合约账务互斥（_credit_engaged）。
+    #   契约约束：与合约账务互斥（credit_* 遇合约账务品种 → `_has_contract` 拒绝）。
     #
     #   权益恒等式（全账户唯一）：nav = balance + Σ nav_add − liability
     #     - 股票 Long（含融资买入的）: nav_add = +现价市值 —— 融资持仓与普通持仓同分支，
@@ -959,14 +935,9 @@ class _OrderMixin:
             sec_margin_ratio=cfg['sec_margin_ratio'],
         )
 
-    def _credit_engaged(self, symbol: str) -> bool:
-        """该标的是否已进入两融账务（**台账已有负债**）—— 合约互斥判定用。
-
-        ⚠ 只用台账判定：拦截"先用两融（无感）、再注册合约账务"的绕过路径（防账务分裂）。
-        反方向（合约先声明、两融函数调用）由 `credit_*` / `register_contract` 各自守卫。
-        """
-        return ((symbol, PositionSide.Long) in self._credit_ledger
-                or (symbol, PositionSide.Short) in self._credit_ledger)
+    # [删除] 2026-09-21 `_credit_engaged`（唯一消费者 = account 层 register_contract，同批删除）。
+    #   互斥现状：合约规格 = 构造期声明 · 两融 = 运行时台账；单向守卫 = `credit_*` 遇合约
+    #   账务品种拒绝（`_has_contract`），反方向已结构性不可达。
 
     # ── 账务内核 ──
 
@@ -1617,7 +1588,7 @@ class _OrderMixin:
         try:
             self._get_contract(symbol)
         except ValueError:
-            return f"合约 {symbol} 未注册规格且无 future_config 默认值，请 register_contract() 或配置 future_config"
+            return f"合约 {symbol} 未注册规格且无 future_config 默认值，请在构造期配置 future_config['contracts'] 或 default_*"
 
         if required is None:  # 开仓无需检查持仓
             return None
@@ -1932,7 +1903,7 @@ class AccountManager(_OrderMixin):
                 default_margin_ratio_near 分级保证金上浮（不配=不分级）
                 default_price_tick / default_exchange
                 contracts: {symbol: {...}} 按品种精确覆盖（优先于默认值）
-                解析优先级：register_contract > contracts[symbol] > 默认值
+                解析优先级：contracts[symbol] > 默认值（[2026-09-21] 运行时注册已删）
             credit_config: [新增] 2026-09-18 两融信用层账户级默认参数（**唯一参数来源**，
                 [统一参数] 2026-09-18 晚；不传=全部默认值；未调用 credit_* 时信用层零激活）：
                 fin_rate/sec_rate（融资/融券年利率）· pledge_rate（担保品折算率，统一）·
@@ -2106,8 +2077,8 @@ class AccountManager(_OrderMixin):
     # 交易操作
     # ------------------------------------------------------------------------
 
-    # [重构] 2026-08-04 下单方法移入 _OrderMixin（register_contract/order_volume/
-    #   order_percent/order_value 单份维护，杜绝两端签名错位）。
+    # [重构] 2026-08-04 下单方法移入 _OrderMixin（order_volume/order_percent/
+    #   order_value 单份维护，杜绝两端签名错位）。
     #   此处仅覆写股票执行层 hook，期货路径由 mixin 统一提供。
 
     def _process_stock_order(self, symbol: str, volume: int, side: int,
