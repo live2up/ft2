@@ -20,7 +20,8 @@ class Engine:
         - 策略通过 context.account 访问（委托到活跃 Engine）
         - 实盘时替换为 RealBroker，接口不变
     """
-    def __init__(self, init_cash=1e6, fee_config=None, future_config=None, account_type='stock'):
+    def __init__(self, init_cash=1e6, fee_config=None, future_config=None,
+                 account_type='stock', credit_config=None):
         self.init_cash = init_cash
         self.timeline = OrderedDict()
         self.cache_count = 100
@@ -29,9 +30,13 @@ class Engine:
         # [新增] 2026-08-04 方案A：期货统一默认规格（future_config 与 fee_config 平级）
         # [新增] 2026-09-18 account_type：账户类型（口径分流；[当晚修订] 默认 'stock'——指数代
         #   ETF 主场景为现货语义；'futures' = 合约口径显式声明，见 docs §18.6）
+        # [新增] 2026-09-21 credit_config：两融统一参数（**唯一参数来源**）—— 补齐 Engine 层
+        #   透传（此前只有 AccountManager 直构能传，Backtester.set_credit_config 无从落地）；
+        #   不传 = 全默认，未调用 credit_* 时信用层零激活 ⇒ 现有路径逐位不变
         self.account = AccountManager(init_cash=init_cash, fee_config=fee_config,
                                       future_config=future_config,
-                                      account_type=account_type)
+                                      account_type=account_type,
+                                      credit_config=credit_config)
         self.fast_account = None  # 每次 run_fast() 时重建
         # [新增] 2026-06-23 代码→品种名称映射，由 add_data(symbol_name=...) 填充
         #   _drive_timeline 启动时注入到 account._symbol_names，analyzer 报告查表显示
@@ -179,7 +184,9 @@ class Engine:
         original_account = self.account
         self.fast_account = FastAccount(self.init_cash, original_account.fee_config,
                                         getattr(original_account, 'future_config', None),
-                                        account_type=getattr(original_account, 'account_type', 'stock'))
+                                        account_type=getattr(original_account, 'account_type', 'stock'),
+                                        # [新增] 2026-09-21 credit_config 透传（fast 模式两融一致）
+                                        credit_config=getattr(original_account, 'credit_config', None))
         self.account = self.fast_account
 
         try:

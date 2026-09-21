@@ -105,8 +105,10 @@ class MyStrategy:
   - 股票路径参数或资金不足 → **抛 `ValueError`**（`Calculated order volume is zero` / `Percent must be between -1 and 1`）
   - 省略/错传 `position_effect`、传 `order_type`、4+ 位置参 → **抛 `TypeError`**（编程错误，须显式修代码）
 - `get_position(sym)` → `List[Dict]` `[{symbol, side, volume, vwap, ...}]`，空仓 `[]`
-- `get_account()` → `{balance, nav, created_at, available, used_bail, fpnl, risk_ratio, order_frozen, market_value}`
-  （`fpnl` = **全部持仓**浮盈，含股票；`market_value` = 股票现价市值；`nav` **不含** `fpnl` 的股票部分，勿用 `balance+market_value+fpnl` 推 nav）
+- `get_account()` → `{balance, nav, created_at, available, used_bail, fpnl, risk_ratio, order_frozen, market_value, liability, maintain_ratio, interest_accrued}`
+  （`fpnl` = **全部持仓**浮盈，含股票；`market_value` = 股票现价市值；`nav` **不含** `fpnl` 的股票部分，勿用 `balance+market_value+fpnl` 推 nav；
+  末 3 键 = 两融信用层（总负债 / 维持担保比例 / 累计利息），未调用 `credit_*` 时恒 0。
+  ⚠ `FastAccount.get_account()` 仅 `{balance, nav}` 两键 —— fast 模式不要读其余字段）
 - 引擎在 `on_bar` 后自动 `mark()` 记净值，**策略无需手动调**
 
 ### 2.4 链式配置全表
@@ -114,8 +116,11 @@ class MyStrategy:
 | 方法 | 作用 |
 |---|---|
 | `set_init_cash(float)` | 初始资金，默认 1e6 |
-| `set_fee_config(dict)` | `{'commission_rate', 'stamp_tax_rate', 'min_commission'}` |
-| `set_future_config(dict)` | 期货统一规格（无品种数据时兜底） |
+| `set_fee_config(dict)` | `{'commission_rate', 'stamp_tax_rate', 'min_commission'}`（稀疏覆盖：给多少算多少，缺失键走零费默认） |
+| `set_future_config(dict)` | 期货统一规格（无品种数据时兜底；`contracts` 可做单品种精确规格） |
+| `set_account_type('stock' 或 'futures')` | 账户口径：默认 `stock` 纯现货；`futures` = 指数/期货走合约口径（`Sell+Open` 免注册开空） |
+| `set_credit_config(dict)` | 两融统一参数（`fin_rate` / `sec_rate` / `pledge_rate` / `fin_margin_ratio` / `sec_margin_ratio`；不调用 `credit_*` 时零激活） |
+| `register_contract(sym, multiplier, margin_ratio)` | 合约规格（配置期语法糖 → `future_config['contracts']`；⚠ 须在 `run()` 前调用，account 层运行时注册已删） |
 | `set_benchmark(label, df, name)` | 基准（full 模式自动注入对比） |
 | `set_freq(str)` | 数据频率，默认 `'1d'` |
 | `add_data(symbol, df, symbol_name)` | 策略品种（首次调用时创建 Engine） |

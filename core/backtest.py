@@ -72,7 +72,8 @@ class Backtester:
 
     三层结构:
       配置层（缓存，任意时刻可改）: init_cash / fee_config / future_config /
-                                   contracts / benchmark / freq
+                                   contracts / account_type / credit_config /
+                                   benchmark / freq
       数据层（缓存，标准化一次）  : assets（策略品种 + 基准）
       执行层（每次重建 Engine）  : run(strategy, start, end, mode)
 
@@ -98,6 +99,7 @@ class Backtester:
         self._fee_config: Optional[dict] = None
         self._future_config: Optional[dict] = None  # 2026-08-04 期货统一默认规格（方案A）
         self._account_type: str = 'stock'           # [新增] 2026-09-18 账户类型（[当晚修订] 默认 stock）
+        self._credit_config: Optional[dict] = None  # [新增] 2026-09-21 两融统一参数（对齐 Engine 的 credit_config）
         self._contracts: Dict[str, dict] = {}       # [新增] 2026-09-16 合约规格登记（register_contract）
         self._bench_label: Optional[str] = None
         self._freq: str = '1d'
@@ -146,6 +148,20 @@ class Backtester:
         if account_type not in ACCOUNT_TYPES:
             raise ValueError(f"account_type 必须为 {ACCOUNT_TYPES} 之一（收到 {account_type!r}）")
         self._account_type = account_type
+        return self
+
+    def set_credit_config(self, credit_config: dict) -> 'Backtester':
+        """设置两融统一参数（[新增] 2026-09-21，对齐 Engine.__init__ 的 credit_config）
+
+        参数**唯一来源** = 账户级配置（per-symbol 的 `register_credit` 已删除）；
+        不传 = 全部默认（fin_rate 5.6% / sec_rate 8.6% / pledge_rate 0.70 /
+        fin_margin_ratio 1.0 / sec_margin_ratio 0.80 / warn_line 1.5 / close_line 1.3）。
+        未调用任何 `credit_*` 时信用层零激活 ⇒ 现有路径逐位不变。
+
+        Example:
+            >>> bt.set_credit_config({'fin_rate': 0.05, 'sec_rate': 0.08})
+        """
+        self._credit_config = credit_config
         return self
 
     # ── 合约规格注册（[新增] 2026-09-16 透传，替代 bt.engine 逃生舱）──
@@ -235,7 +251,8 @@ class Backtester:
 
         [重构] 2026-09-16 方案A：不再创建 Engine（Engine 在 run() 时统一重建），
         因此配置层（set_init_cash / set_fee_config / set_future_config /
-        register_contract / set_account_type / set_freq）**可在 run() 之前任意时刻修改**。
+        register_contract / set_account_type / set_credit_config / set_freq）
+        **可在 run() 之前任意时刻修改**。
 
         封装:
           - DatetimeIndex + eob 列标准化（Engine 注入推迟到 run()）
@@ -290,7 +307,8 @@ class Backtester:
             merged.update(self._contracts)      # register_* 优先于 set_future_config
             fc['contracts'] = merged
         return Engine(init_cash=self._init_cash, fee_config=self._fee_config,
-                      future_config=fc, account_type=self._account_type)
+                      future_config=fc, account_type=self._account_type,
+                      credit_config=self._credit_config)
 
     # ── 执行 (接受任意 Strategy) ──
 

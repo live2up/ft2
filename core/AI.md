@@ -2,12 +2,24 @@
 
 > 回测引擎核心 + HTML 报告（已融合 notebook 模块）
 >
-> **版本：v3.2 | 更新日期：2026-09-18**
+> **版本：v3.3 | 更新日期：2026-09-21**
 >
 > ⭐ **对齐现状（架构 / 算法 / 函数 × gm 的三维全景 + 差异定性 + 复核工具）见
 > `docs/ft2与掘金gm对齐全景对照.md`（唯一索引）**——凡"要不要跟 gm 对齐"的讨论先查它。
 
-**本轮变更（2026-09-18 · 下单必传面规范 v3 —— 破坏性变更，调用方需适配）：**
+**本轮变更（2026-09-21 · 账户层收口 —— 运行时零注册 · 费率稀疏覆盖 · 去重）：**
+
+1. **`register_contract` 删除（account 层）**：合约规格只能**构造期**声明（`future_config['contracts']`）——迁移 `engine.account.register_contract(sym, m, r)` → `Engine(..., future_config={'contracts': {sym: {'multiplier': m, 'margin_ratio': r}}})`。`Backtester.register_contract()` **保留**（配置期语法糖，`run()` 前调用）
+2. **互斥变结构性保证**：连带删除 `_credit_engaged` ⇒ "先用两融（无感）、再注册合约账务"的绕过路径不再可达（规格构造期固定 + credit 侧 `_has_contract` 守门）
+3. **`shortable_spec()` 内联删除**：`_get_contract` 第四级（`futures` 型指数）直接构造 `ContractSpec`；迁移 `shortable_spec(sym, m, r)` → `ContractSpec(symbol=sym, multiplier=m, margin_ratio=r)`
+4. **费率稀疏覆盖**：新增 `DEFAULT_FEE_CONFIG` + `_normalize_fee_config` —— 不传 = 零费基线；给多少算多少、缺失键补默认、断外部引用（**不做键白名单**：拼错的键静默走默认，配置后请核对数字）；三入口接入（AccountManager / FastAccount / VectorBacktester）
+5. **`_get_lot_size` 上提 `_OrderMixin`**：两账户副本逐字相同 → 单点共享
+6. **`DEFAULT_FUTURE_MARGIN_RATIO = 0.10`** 具名常量替换三级 fallback 的硬编码；**`futures` 型指数兜底仍 `1.0` = 1:1**（零数字变化，要杠杆用旋钮 `future_config['default_margin_ratio']`）
+7. 验证：14 项探针全绿（指数做空 nav `+3157.89` 逐位 · account_type 44/44 · credit 38/38 · 规范 24/24 · fee_sparse 6/6 · margin 6/6 · smoke · matrix · percent-close · planA · mixed · fpnl · e2e · excel×2）
+8. **应用端适配（账户参数透传，2026-09-21）**：`SigEngine.backtest / backtest_stateful` 尾部新增 **`engine_kwargs`**（Engine 构造参数原样透传 = `account_type` / `credit_config` / `future_config` 的统一入口；优先级 **显式 `future_config` > `engine_kwargs['future_config']` > 兜底声明**；基准 Engine 同步透传 = 同口径对比）· **`Engine.__init__` 补 `credit_config` 透传**（此前只有 AccountManager 直构能传）· **`Backtester.set_credit_config()`** 新增。因子轮动类入口（factor/v6 · pms/v1）按"多头为主"暂不提供 —— 需要时同法补（1 参数 + N 处构造点）。验证：`tmp/_engine_kwargs_probe.py` 12/12 + 存量 11 探针全绿 + nav 逐位一致
+9. **信号语义简化（[破坏性] 2026-09-21）**：**删除 `allow_short` 开关** —— `SigEngine` 统一三态：`+1` 持多 / `-1` 持空 / `0` 空仓；**连续指标信号（zscore/slope/roc…）由回测入口统一归一化**为 `±1/0`（`np.sign` + `|sig|<1e-12` 容差）—— 调用方无需自己 `sign`，下游（方向判定 / 兜底声明 / note 记录）看到的都是规范化信号。**信号含 `-1` ⇒ 框架自动兜底声明合约口径 1:1**（触发条件由"开关"改为"信号自证"），要自定义规格/杠杆/两融走 `engine_kwargs`。**迁移公式**：原"单边多头"语义 ≡ **`signal.clip(lower=0)`**（负值→0→空仓，正值不变，逐位等价）。影响面：仓库内 `validate/*`、`search/grid` 的 docstring 示例均为比较式（输出 0/1、不含负值）⇒ 不受影响；`stateful_signal` 仍只产出 {0,1}（单边多头），要做空请直接传三态信号
+
+**2026-09-18 变更（下单必传面规范 v3 —— 破坏性变更，调用方需适配）：**
 
 1. **签名规范**：`order_volume/value/percent` → `(symbol, 数量, side, *, position_effect, price=0, note='')`；`order_target_*` → `(symbol, 数量, position_side, *, price=0, note='')` —— **前 3 位位置参数，其余一律关键字传参**
 2. **`position_effect` 必传（keyword-only required）**：全库唯一必传下单参数——省略会产生多义（`Sell+Open`=开空 vs `Sell+Close`=平多）；省略 → 原生 `TypeError`（**刻意不用 ValueError**：调用侧 `except (ValueError, RuntimeError)` 会静默吞掉）
@@ -17,7 +29,7 @@
 6. **位置陷阱语法级消灭**：4+ 位置参一律 `TypeError`（含旧"碰巧正确"写法）——"第 4 位是 order_type"的错位风险不再有任何静默路径
 7. **迁移差异**：ft2→gm 需补 `order_type=OrderType_Limit`；gm→ft2 需删该参数（均响亮报错）。验证：规范探针 24/24 · smoke · 5 存量探针 · 双引擎真实 run 全绿，**纯股票/纯期货数字逐位不变**
 
-**本轮追加（2026-09-18）—— 两融无感化（注册表 → 覆盖表）：**
+**2026-09-18 追加（两融无感化 —— 注册表 → 覆盖表）：**
 
 1. **未注册标的直接可用**：`credit_buying_on_margin` / `credit_short_selling` 不再拒绝未注册标的——规格即时回落账户级 `credit_config`（默认费率/比例 + 全部放行）；调用本身即完整声明
 2. **[统一参数] `register_credit` 已删除（2026-09-18 晚）** —— 用户裁定"两融以统一参数为主，覆盖场景没有必要"：参数唯一来源 = 账户级 `credit_config`（初始化传入或运行时 `ctx.account.credit_config.update(...)`）；`default_pledge_rate` 两档折算率合并为 `pledge_rate`（0.70）。信用层仍**无感**（`credit_*` 调用即声明）；**[去资格化] 不做品种资格管理**（无 marginable/shortable 开关，想限制就在策略层不调用）
@@ -25,7 +37,7 @@
 4. **互斥硬闸保留并升级**：合约账务品种 ⇄ `credit_*` 双向拒绝；`register_shortable/register_contract` 排除判定扩为"注册表 **或** 台账已 engage"（拦"无感用两融后再注册合约"的绕过路径）
 5. 验证：两融探针 **42/42**（场景 D 无感 · D5 互斥台账判定 · B4 互斥闸）· 规范探针 24/24 · smoke · mixed 全绿
 
-**本轮追加 2（2026-09-18）—— 账户类型（口径分流 + `register_shortable` 删除）：**
+**2026-09-18 追加 2（账户类型口径分流 + `register_shortable` 删除）：**
 
 > **[当晚修订] 默认由 `futures` 改回 `stock`** —— 主场景 = 指数代 ETF 回测（现货语义）；
 > 合约口径（指数/期货双向）改为**显式声明**。
@@ -37,7 +49,7 @@
 5. ✅ **默认 = stock 零行为回归**：未声明 run 的指数 = 现货口径（与 account_type 引入前一致；无新代价）
 6. 验证：账户类型探针 **44/44**（full+fast，含 D 默认段）· 全部存量探针全绿且**指数做空族显式 `futures` 声明后数字逐位一致**
 
-**上轮变更（2026-09-18）—— 两融信用层一次构建（普通 + 期货 + 两融三账务模型并存）：**
+**2026-09-18 追加 3（两融信用层一次构建 —— 普通 + 期货 + 两融三账务模型并存）：**
 
 1. **账户架构**：不新增账户类 —— ~~`register_credit()` 注册两融标的（`_credit_specs`）~~ **[统一参数] 2026-09-18 晚 已删除**（参数 = 账户级 `credit_config`），与 `_contracts`（期货）分流三种账务模型（现货扣本金 / 合约保证金式 / 信用负债式）；**同 symbol 互斥**（`credit_*` 查合约账务 → 拒；[2026-09-21] 运行时注册已删 → 反方向结构性不可达）
 2. **账务内核唯一化**：`_position_nav_parts()` = 全账户权益贡献唯一来源，`nav = balance + Σ nav_add − liability`（融资买入的持仓与普通持仓同分支，杠杆只进负债台账）
@@ -77,7 +89,7 @@ run() →  AccountManager      run_fast() → FastAccount
 **v3.0 更新要点（2026-08-04）——深度 B 重构 + 期货支持 + 对齐掘金 gm：**
 - **持仓模型统一 `(symbol, side) → Position`**：单方向对象，股票 side=Long 恒多头，期货 Long/Short 多空独立；删除 FuturePosition 与 long_vwap/short_vwap 前缀命名
 - **期货交易**：构造期 `future_config['contracts']` 声明合约规格（multiplier/margin_ratio/price_tick/exchange/delisted_date + margin_ratio_near 保证金分级），`FUTURE_ORDER_MATRIX` 校验 8 种 (side, position_effect) 组合，开仓验资/平仓盈亏结算（含乘数）、平今/平昨 FIFO
-- **下单接口对齐 gm（6 个）**：order_volume/value/percent + order_target_volume/value/percent，签名 `(symbol, 数量, side, order_type, position_effect, price)`、枚举数值与 gm 一致、**返回 `List[Dict]` 委托回报（失败返回 `[]`）**；已删除非 gm 的便捷包装（order_target_long/short/target）
+- **下单接口对齐 gm（6 个）**：order_volume/value/percent + order_target_volume/value/percent，签名 `(symbol, 数量, side, *, position_effect, price=0)`（⚠ [2026-09-18 规范 v3 修订] 原位置式 `(…, order_type, position_effect, price)` 已作废 —— `order_type` 删除、`position_effect` 必传关键字，详见 §2.2）、枚举数值与 gm 一致、**返回 `List[Dict]` 委托回报（失败返回 `[]`）**；已删除非 gm 的便捷包装（order_target_long/short/target）
 - **order_percent 期货基数 = 账户净值**（对齐 gm"按总资产比例"），超出可用资金由开仓验资拦截
 - **查询接口对齐 gm**：get_position()/get_orders() 返回 `List[Dict]`（空持仓 `[]`），get_account() 返回 dict（balance/nav/available/used_bail/fpnl/risk_ratio，字段对齐掘金 Cash）
 - **字段命名对齐 gm**：`vwap`=加权开仓均价（Position.vwap）、`used_bail`=已用保证金（Cash.used_bail）、`fpnl`=浮动盈亏（Cash.fpnl）、`filled_vwap/filled_amount/filled_commission`（Order 回报）
@@ -108,7 +120,7 @@ run() →  AccountManager      run_fast() → FastAccount
 **v2.5 重构要点：**
 - 新增 `FastAccount` 轻量账户：走 `context.data()` 缓存取价，无快照/TradeRecord
 - `run_fast()` 替换 `self.account` 为 `FastAccount`，策略统一用 `ctx.account` 下单
-- fast/full 下单接口完全一致：`ctx.account.order_percent(symbol, 1.0, OrderSide.Buy)`
+- fast/full 下单接口完全一致：`ctx.account.order_percent(symbol, 1.0, OrderSide.Buy, position_effect=...)`（⚠ [2026-09-18 规范 v3] `position_effect` 已改为必传关键字参数，省略即 `TypeError`）
 - `Engine(fee_config={...})` 构造时传入费率，full/fast 共享同一费源
 - 默认费率改为零 (commission_rate=0, stamp_tax_rate=0, min_commission=0)
 
@@ -124,6 +136,9 @@ from core.account import OrderSide
 engine = Engine(init_cash=1e6)  # 默认零费率
 # 或自定义费率:
 engine = Engine(init_cash=1e6, fee_config={'commission_rate': 0.0003, 'stamp_tax_rate': 0.001, 'min_commission': 5.0})
+# 账户口径 / 两融 / 期货规格（5 个构造参数；[2026-09-21] credit_config 已补齐 Engine 层透传）:
+engine = Engine(init_cash=1e6, account_type='futures', credit_config={'fin_rate': 0.05},
+                future_config={'default_margin_ratio': 0.8})
 context.mode = 'backtest'
 context.subscribe('399317.SZ', '1d', count=300)
 
@@ -188,10 +203,12 @@ def on_bar(self, context, bars):
     # 查询（返回类型对齐 gm：一律 dict / List[Dict]，字段名对齐 gm）
     account.get_position(symbol)  # List[Dict]: [{symbol, side, volume, volume_today, vwap}, ...]
     account.get_orders()          # List[Dict]: 字段对齐 gm Order (order_id/symbol/side/position_effect/volume/price/filled_volume/filled_vwap/filled_amount/filled_commission/created_at)
-    account.get_account()         # {'balance','nav','available','used_bail','fpnl','risk_ratio','order_frozen','market_value'} (字段对齐掘金 Cash；恒等式各项可自证)
+    account.get_account()         # {'balance','nav','available','used_bail','fpnl','risk_ratio','order_frozen','market_value',
+                                  #  'liability','maintain_ratio','interest_accrued'}  ← 后 3 键 = 两融信用层（未调用 credit_* 时恒 0）
+                                  #  (字段对齐掘金 Cash；恒等式各项可自证；⚠ FastAccount 仅 {'balance','nav'} 两键)
 ```
 
-> **字段命名规范（2026-08-04 对齐掘金 myquant.cn；2026-09-17 补 `order_frozen`）**：`balance`=账面资金(Cash.balance)、`vwap`=持仓加权均价(Position.vwap)、`fpnl`=浮动盈亏(Cash.fpnl，f=floating)、`used_bail`=已用保证金(Cash.used_bail)、`order_frozen`=冻结资金(Cash.order_frozen)、`filled_commission`/`filled_amount`=成交手续费/金额(Order 回报)。
+> **字段命名规范（2026-08-04 对齐掘金 myquant.cn；2026-09-17 补 `order_frozen`；2026-09-18 补信用层 3 键）**：`balance`=账面资金(Cash.balance)、`vwap`=持仓加权均价(Position.vwap)、`fpnl`=浮动盈亏(Cash.fpnl，f=floating)、`used_bail`=已用保证金(Cash.used_bail)、`order_frozen`=冻结资金(Cash.order_frozen)、`filled_commission`/`filled_amount`=成交手续费/金额(Order 回报)、`liability`/`maintain_ratio`/`interest_accrued`=总负债/维持担保比例/累计利息(信用层)。
 > **下单签名（规范 v3，2026-09-18）**：前 3 位对齐掘金 `(symbol, 数量, side)`（目标持仓第 3 位用 `position_side`）；**`position_effect` 必传（关键字）**；**不设 `order_type`**（gm 侧必传 ⇒ 迁移时补，属声明差异）；`price` 默认 `0`（gm 逐字同，0/None = 当 bar 价）。
 
 - **AccountManager**: 完整账户，快照聚合 + TradeRecord + FIFO 平仓匹配
@@ -199,7 +216,7 @@ def on_bar(self, context, bars):
 - `run_fast()` 时将 `self.account` 替换为 `FastAccount`，`ctx.account` 透明切换
 - 费用配置：通过 `Engine(fee_config={...})` 构造时传入，full/fast 共享同一费源
 - 默认费率：零费（commission_rate=0, stamp_tax_rate=0, min_commission=0）
-- 交易单位：full 模式自动识别（stock/etf→100，index→1）；fast 模式 _get_lot_size 对齐
+- 交易单位：`_get_lot_size` 单点共享（`_OrderMixin`，2026-09-19 去重）：stock/etf→100，index/future→1，其他→0.1；`fee_config['lot_size']` 显式配置优先
 - `TradeRecord.note`：仅 full 模式，追溯每笔交易触发原因
 - FastAccount 每个 bar 通过 `update_prices(bars)` 缓存 close 价，mark()/get_account()/order_percent 零开销取价
 
@@ -225,16 +242,20 @@ engine = Engine(
 # 无 future_config 且未声明规格 → 拒单（返回 []）
 ```
 
-**精确注册（有品种数据时）**：
+**精确规格（有品种数据时）** —— 合约规格只能**构造期**声明（⚠ [2026-09-21] account 层 `register_contract` 已删除；`Backtester` 侧仍可用 `bt.register_contract(...)`，同为配置期语法糖）：
 
 ```python
 from core.account import PositionSide, PositionEffect, OrderSide
 
-def on_init(self, context):
-    # 合约注册（优先于 future_config；无配置时也可不注册，走统一默认）
-    context.account.register_contract(
-        'RB2510.SHF', multiplier=10, margin_ratio=0.08,
-        price_tick=1.0, exchange='SHFE', delisted_date='2026-10-15')
+engine = Engine(init_cash=1e6, future_config={
+    'contracts': {
+        # 优先于 default_* 兜底；键名同 ContractSpec
+        # (multiplier / margin_ratio / price_tick / exchange / delisted_date / margin_ratio_near)
+        'RB2510.SHF': {'multiplier': 10, 'margin_ratio': 0.08,
+                       'price_tick': 1.0, 'exchange': 'SHFE',
+                       'delisted_date': '2026-10-15'},
+    },
+})
 
 def on_bar(self, context, bars):
     account = context.account

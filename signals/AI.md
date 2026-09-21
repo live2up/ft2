@@ -153,9 +153,21 @@ analyzer = SigEngine.backtest(signal, data, mode='full',
                                start_date='2020-01-01', bench_label='399317.SZ',
                                fee_config=None)    # 默认零费率
 analyzer.to_notebook("策略回测")
+
+# 三态信号（[简化] 2026-09-21 取消 allow_short）：1 持多 / -1 持空 / 0 空仓
+# 连续指标信号（zscore/slope/roc…）由入口**统一归一化**为 ±1/0，无需自己 sign
+analyzer = SigEngine.backtest(signal_3state, data)   # 信号含负值 ⇒ 自动兜底声明合约口径（1:1）
+# 账户口径 / 杠杆 / 两融（[新增] 2026-09-21）— 尾部参数，默认 None ⇒ 零行为变化
+analyzer = SigEngine.backtest(signal_3state, data, engine_kwargs={
+    'account_type': 'futures',                       # 指数/期货走合约口径（免注册开空）
+    'future_config': {'default_margin_ratio': 0.8},  # 杠杆旋钮（默认 1.0 = 1:1）
+    'credit_config': {'fin_rate': 0.05},             # 两融统一参数（配合 credit_* 调用）
+})
 ```
 
 > fast/full 均返回 AccountAnalyzer，接口一致。fast 不生成 TradeRecord/snapshots，交易指标返回 None。`fee_config` 控制费率，None=零费率。传入 dict 自定义，如 `{'commission_rate': 0.0003, 'stamp_tax_rate': 0.001, 'min_commission': 5.0}`。
+> **信号语义（[简化] 2026-09-21）**：**统一三态、无 `allow_short` 开关** —— `1` 持多 / `-1` 持空 / `0` 空仓；**连续指标信号由入口统一归一化**（`np.sign` + `|sig|<1e-12` 容差），调用方无需自己 `sign`。信号含 `-1` ⇒ 框架**自动兜底声明合约口径 1:1**（触发条件 = 信号自证）。原"单边多头"语义 ≡ `signal.clip(lower=0)`。
+> **`engine_kwargs`（2026-09-21）** = Engine 构造参数**原样透传**（`account_type` / `future_config` / `credit_config`）——账户口径与两融的统一入口；优先级 **显式 `future_config` > `engine_kwargs['future_config']` > 兜底声明**（三者只走一条，重名冲突 → 原生 `TypeError`）。`backtest_stateful` 同参。
 
 ### 3. 表达式语法
 
