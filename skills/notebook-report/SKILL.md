@@ -47,7 +47,7 @@ nb.export_html()                   # → output/报告标题.html
 | `nb.table(data, columns=None, title=None, **opts)` | 表格 | `freeze` / `page` / `heatmap` |
 | `nb.chart(type, data, title=None, height='400px', **kw)` | 图表 | type: line/area/bar/scatter/kline/pie/heatmap/perf |
 | `nb.chartg(type, data, height=200, **kw)` | Grid 累加（共享 X 轴堆叠） | 同 chart |
-| `nb.pyecharts(chart, title=None, height='400px')` | pyecharts 原生对象（高级需求） | — |
+| `nb.pyecharts(chart, title=None, height='400px', width='100%')` | pyecharts 原生对象（高级需求） | — |
 | `nb.text(text, color=None)` | 单行文本 | color: red/green/blue/gray 等 |
 | `nb.divider()` | 分隔线（同时是隐式卡片分段点） | — |
 | `nb.code(code, language='python', output=None)` | 代码块 | — |
@@ -83,8 +83,15 @@ heatmap = {'start': 2, 'end': -1, 'axis': 'column'}    # 着色
 
 `axis: 'column'` = 每列独立归一化（最常用）；`'table'` = 全表统一（找最强/最弱因子）。
 
+**`colors` 自定义配色**（热力度 3 色或 2 色渐变）：
+```python
+nb.table(df, heatmap={'start': 2, 'colors': ['#4caf50', '#fff', '#f44336']})  # A 股：绿→白→红
+nb.table(df, heatmap={'start': 1, 'axis': 'table', 'colors': ['#fff', '#ff9800']})  # 全表统一，橙白
+```
+
 > ⚠️ **A 股配色**：收益类涨跌数据用 `colors: ['#4caf50', '#fff', '#f44336']`（**绿→白→红，跌绿涨红**）。
 > ft2 官方 `AI.md` 把 `['#2196f3','#fff','#f44336']` 标注为"A 股风格"，实际不符合红涨绿跌惯例，不要照抄。
+> 自定义配色时 `colors` 列表长度 2 = 双色渐变，3 = 三色（中间为白/中性色）。
 
 ### 3.2 指标卡片 `nb.metrics()`
 
@@ -117,11 +124,24 @@ nb.metrics([{'name':'最大回撤','value':'-12.5%','color':'red'}], columns=4) 
 **常用可选参数**：
 
 ```python
-nb.chart('line', data, title='净值曲线', height='300px',
+nb.chart('line', data, title='净值曲线', height='300px', width='100%',
          series_opts={'is_smooth': True},        # 系列级：平滑、symbol_size
          yaxis_opts={'min_': 0.9},               # 注意 min_ 下划线（避 Python 关键字）
          datazoom_opts=[{'type_':'slider'}])
 ```
+
+| 参数 | 说明 |
+|---|---|
+| `width` | 容器宽度，默认 `'100%'` |
+| `series_opts` | 系列级配置：`is_smooth`（平滑）、`symbol_size` 等 |
+| `yaxis_opts` | Y 轴配置，避关键字用下划线：`min_` / `max_` |
+| `datazoom_opts` | 数据缩放：`[{'type_': 'slider'}]` |
+| `xaxis_opts` / `legend_opts` / `tooltip_opts` | 同理，避关键字用下划线 |
+| `visualmap_opts` | 视觉映射（色带） |
+| `grid_opts` | 网格配置 |
+
+> **前端工具栏**（图表渲染后右上角按钮）：`%` = 区间收益重定基 · `log` = **对数尺度，只改 y 轴不改数据** · `⇄` = dataZoom 滑块 · `⛶` = 全屏。
+> `log` 适用于净值/比值型量（恒正、以 1.0 为平衡点）；**不适用于**收益率/回撤等以 0 为平衡点的差值型量。
 
 ### 3.4 Grid 堆叠 `nb.chartg()`
 
@@ -181,9 +201,10 @@ analyzer.to_notebook("XX 策略回测", header=add_header, footer=add_footer, ba
 一、核心指标          metrics: IC均值 / IC标准差 / IR / IC>0占比
 二、IC 表现            chart bar: IC 序列 | chart heatmap: 月度 IC
 三、分组收益           table: 分组收益（freeze left:1 + heatmap column）
-四、稳健性             WF 分段对比 table | 跨期一致性 chart
-五、明细（collapsed）  全量数据表
+四、明细（collapsed）  全量数据表
 ```
+
+> **可选第五节「稳健性」**：WF 分段对比 table + 跨期一致性 chart，按需手搭（模板未实现）。
 
 **首屏 metrics 必放**：IC 均值、IR、IC>0 占比、样本区间。
 
@@ -245,26 +266,27 @@ with nb.section("三、分方向结果"):
 
 ---
 
-## 六、渲染规则（section 自动聚合）
+## 六、渲染规则（section 自动聚合，v2.3.0 核心机制）
 
-v2.3.0 起，不写 `with nb.section()` 时顶层裸 cell 自动聚合为**隐式卡片**（无标题、不进 TOC），避免视觉浮空。
+**v2.3.0 起，AI 不写 `with nb.section()` 也不会浮空** —— 顶层裸 cell 自动聚合为**隐式卡片**（无标题、不进 TOC、有卡片边框内边距）。但仍有代价：**无小节标题、无折叠交互、无 TOC 导航锚点**。
 
 | 场景 | 行为 |
 |---|---|
-| `with nb.section()` 内 | 正常嵌入该 section |
-| 顶层 + 带 `title` 的 cell | 自成单元素 section |
-| 顶层 + 无 title 裸 cell | 自动聚合进隐式卡片 |
-| `nb.divider()` | 分段点，结束当前卡片 |
-| `nb.html()` | **双重形态**：section 内嵌入；section 外顶层裸、不参与聚合 |
-| 显式 section 产物 | 直接挂顶层，不会被收进隐式卡片 |
+| `with nb.section()` 内 | 正常嵌入该 section（有标题栏/折叠/TOC） |
+| 顶层 + 带 `title` 的 cell（如 `nb.table(data, title='xx')`） | 自成单元素 section |
+| 顶层 + 无 title 裸 cell（markdown/text/table/metrics/chart 等） | **自动聚合进隐式卡片** |
+| `nb.divider()` | 分段点，结束当前隐式卡片，后续裸 cell 开启新卡片 |
+| `nb.html()` | **双重形态**：with 内嵌入 section；section 外顶层裸、不参与聚合 |
+| 显式 `with nb.section()` 产物 | 直接挂顶层，绝不被收进隐式卡片 |
 
-自动切分时机：`divider()` / 带 title 的 cell / 显式 section / `export_html()`。
+**自动切分时机**：`divider()` / 带 `title` 的 cell / 显式 section / `export_html()` / `to_dict()` / `to_json()`。
 
-**仍然推荐显式写 `with nb.section()`** —— 才有标题栏、折叠交互、TOC 导航锚点。
+> ⭐ **推荐始终显式写 `with nb.section()`** —— 才有标题栏、折叠交互、TOC 导航锚点。
+> 隐式卡片仅作为 AI 生成时的兜底保障，不应作为最终报告的排版选择。
 
 ---
 
-## 七、常见坑（Top 8）
+## 七、常见坑（Top 10）
 
 | # | 坑 | 正确做法 |
 |:-:|---|---|
@@ -273,10 +295,11 @@ v2.3.0 起，不写 `with nb.section()` 时顶层裸 cell 自动聚合为**隐�
 | 3 | 图表空白 / JSON.parse 报错 | 数据含 NaN/Inf → 转 `None`（`[None if np.isnan(v) else v ...]`）。框架虽有 `_clean_nan` 兜底，但 series 内建议主动清洗 |
 | 4 | perf 图收益算错 | `perf` 传**原始资产值**（1.0→1.15），不是收益率 |
 | 5 | 表格看不清 | 列数 ≥6 用 `freeze`；数值列 ≥3 用 `heatmap` |
-| 6 | 热力图配色反了 | A 股红涨绿跌：`['#4caf50','#fff','#f44336']` |
+| 6 | 热力图配色反了 | A 股红涨绿跌：`colors: ['#4caf50','#fff','#f44336']` |
 | 7 | chartg 没合并 | 补 `nb.divider()` 或退出 section / export 触发 |
 | 8 | `min` / `type` 参数报错 | pyecharts 避关键字用下划线：`min_` / `max_` / `type_` / `range_start` |
-| 9 | 报 `OpenBLAS error: Memory allocation still failed`，脚本静默退出 | 线程数受限环境（沙箱/容器）专有。加前缀 `OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 python xxx.py` 即可 |
+| 9 | `max_drawdown()` 格式化报 TypeError | 返回**三元组** `(-dd, peak_date, trough_date)`，非纯浮点。正确写法：`mdd = analyzer.max_drawdown(); mdd[0] if mdd else None`（仅 account 层指标此例外） |
+| 10 | 报 `OpenBLAS error: Memory allocation still failed`，脚本静默退出 | 线程数受限环境（沙箱/容器）专有。加前缀 `OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 python xxx.py` 即可 |
 
 ---
 
