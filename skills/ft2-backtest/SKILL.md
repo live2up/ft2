@@ -247,20 +247,52 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 analyzer.to_notebook("exp6 回测", base_dir=os.path.join(HERE, "output"))
 ```
 
-**自动生成的结构**：
+**自动生成的结构**（源码 `_build_sections` 实测；section 顺序固定，header/footer 可选）：
+
+有基准（`set_benchmark` 生效）：
 
 ```
-回测报告
-├── [header 回调内容]
-├── 指标分析 (section)
-│   ├── 基础/交易指标 (table)
-│   └── [有基准时] 策略 vs 基准对比表
-├── 收益走势图 (section)
-│   └── 净值曲线 (chart perf, height=500px, datazoom)
-├── 交易记录 (section)
-│   └── 全部成交明细 (table, page=10)
-└── [footer 回调内容]
+{title}
+├── [header(nb) 回调内容]
+├── 指标分析 · section
+│   ├── table「基础信息」               开始日期 / 结束日期 / 初始资金 / 最终资产
+│   ├── table「策略 vs {基准名} 指标对比」 13 资产指标 + 5 超额行
+│   └── table「交易指标」               6 行（需有成交记录）
+├── 收益走势图 · section
+│   └── chart perf（无标题）            策略 + 基准双 series，height=500px + datazoom
+├── 交易记录 · section（不折叠；需有成交记录）
+│   └── table 9 列，page size=10
+└── [footer(nb) 回调内容]
 ```
+
+无基准（探索期最常见）—— `指标分析` 内换成三块表：
+
+```
+{title}
+├── [header(nb) 回调内容]
+├── 指标分析 · section
+│   ├── table「基础信息」  4 行
+│   ├── table「收益指标」  2 行
+│   ├── table「风险指标」  ≤11 行
+│   └── table「交易指标」  6 行
+├── 收益走势图 · section
+│   └── chart perf（单 series）
+├── 交易记录 · section（不折叠）
+│   └── table 9 列，page size=10
+└── [footer(nb) 回调内容]
+```
+
+**三条布局规则（容易踩）**：
+
+| # | 规则 |
+|:-:|---|
+| 1 | **基础信息始终输出**（2026-09-11 起）—— 加不加基准都有这 4 行；「开始日期」取**第 2 个交易日**（首日是净值基准） |
+| 2 | **有基准 ⇒ 收益/风险指标不单列**，只出现在对比表里（避免同一指标出现两次）；无基准才拆成「收益指标」「风险指标」两块 |
+| 3 | **分组表过滤 `None` / `inf`**（不占行）—— 故风险块常见 10 行而非 11 行；**对比表不过滤**，`None` 显示 `N/A` |
+
+**交易记录表**：`日期 / 标的 / [名称] / 方向 / 价格 / 数量 / 金额 / 手续费 / [备注]`
+（名称列依赖 `add_data(symbol_name=...)`，备注列依赖订单带 `note=`；
+「方向」5 值 = 买入 / 卖出 / 开空 / 平多 / 平空，由 `position_effect × position_side × side` 推导）
 
 **header/footer 扩展（签名为 `fn(nb: Notebook) -> None`）**：
 
@@ -280,12 +312,6 @@ analyzer.to_notebook("策略回测", header=add_header, footer=add_footer)
 > header/footer 内可用完整 Notebook API（`chart`/`table`/`section`/`chartg`），
 > 具体数据格式与参数规范见 **`notebook-report`** skill。
 
-**Excel 输出**（与 notebook 结构对应）：
-```python
-analyzer.to_excel("回测报告", output_dir=".")
-# Sheet1 回测指标(分组) / Sheet2 每日资产 / Sheet3 交易记录
-```
-
 ### 5.4 基准对比
 
 ```python
@@ -299,8 +325,18 @@ analyzer.set_benchmark(bench_an.daily_assets, '国证A指')
 analyzer.to_notebook("策略 vs 基准")
 ```
 
-`set_benchmark` 接受：`Dict[date, float]` 或 `List[Dict][{'date','assets'}]`。
-自动产出：对比表（跳过交易类）、净值叠加图（归一化 1.0）、超额累计曲线、超额指标（超额收益/年化超额/信息比率/跟踪误差/日超额胜率）。
+`set_benchmark(daily_assets, label='基准')` 接受：`Dict[date, float]` 或 `List[Dict][{'date','assets'}]`。
+
+**注入基准后报告发生的变化**：
+
+| 位置 | 变化 |
+|---|---|
+| 指标分析 | 收益/风险指标**并入**「策略 vs {基准} 指标对比」表（多一列基准值）不再单列 —— 见 §5.3 规则 2 |
+| 对比表内容 | 13 个资产指标（**交易类 6 指标自动跳过**，策略/基准不可比）+ **5 个超额行**；超额行的基准列填 `—` |
+| 超额口径 | 超额收益 = 区间算术差；年化超额 = 各自年化后相减；信息比率 = 年化主动收益 / 跟踪误差；跟踪误差 ddof=1；日超额胜率 = 日超额 > 0 占比 |
+| 收益走势图 | perf 图变**双 series**（策略 + 基准），前端自动算收益/回撤/超额 + 区间选择 |
+
+> ⚠️ 超额就是**表格里的 5 行指标**，不存在独立的"超额累计曲线"节；perf 图内的「超额」是前端系列（默认隐藏，点图例打开）。
 
 > 用 `Backtester.set_benchmark()` 时，full 模式**自动**完成上述注入，无需手动。
 

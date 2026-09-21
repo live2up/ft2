@@ -1,6 +1,6 @@
 # signals 模块 AI 助手指南
 
-> **版本：v5 | 更新日期：2026-09-10**
+> **版本：v5 | 更新日期：2026-09-21**
 
 ## 项目定位
 
@@ -168,6 +168,55 @@ analyzer = SigEngine.backtest(signal_3state, data, engine_kwargs={
 > fast/full 均返回 AccountAnalyzer，接口一致。fast 不生成 TradeRecord/snapshots，交易指标返回 None。`fee_config` 控制费率，None=零费率。传入 dict 自定义，如 `{'commission_rate': 0.0003, 'stamp_tax_rate': 0.001, 'min_commission': 5.0}`。
 > **信号语义（[简化] 2026-09-21）**：**统一三态、无 `allow_short` 开关** —— `1` 持多 / `-1` 持空 / `0` 空仓；**连续指标信号由入口统一归一化**（`np.sign` + `|sig|<1e-12` 容差），调用方无需自己 `sign`。信号含 `-1` ⇒ 框架**自动兜底声明合约口径 1:1**（触发条件 = 信号自证）。原"单边多头"语义 ≡ `signal.clip(lower=0)`。
 > **`engine_kwargs`（2026-09-21）** = Engine 构造参数**原样透传**（`account_type` / `future_config` / `credit_config`）——账户口径与两融的统一入口；优先级 **显式 `future_config` > `engine_kwargs['future_config']` > 兜底声明**（三者只走一条，重名冲突 → 原生 `TypeError`）。`backtest_stateful` 同参。
+
+### 2.1 三态信号用法
+
+**信号语义（[简化] 2026-09-21）**：统一三态、无 `allow_short` 开关 ——
+`+1` 持多 / `-1` 持空 / `0` 空仓。连续指标信号（zscore/slope/roc…）由入口
+**统一归一化**为 ±1/0（`np.sign` + `|sig|<1e-12` 容差），调用方无需自己 `sign`。
+
+#### 纯多头（{0, 1}）—— `stateful_signal`
+
+`stateful_signal` 产出天然单边多头信号，**无需 `clip(lower=0)`**：
+
+```python
+from signals.v5 import stateful_signal, SigEngine
+
+# buy_expr 触发 → 持仓；sell_expr 触发或 max_hold 超时 → 回空仓
+signal = stateful_signal(data,
+    buy_expr="rsi(CLOSE,14) < 0.3",
+    sell_expr="rsi(CLOSE,14) > 0.7",
+    max_hold=20)  # 可选：持仓 N 天后自动卖出（None = 永不自卖出）
+analyzer = SigEngine.backtest(signal, data, mode='full')
+```
+
+- `buy_expr` / `sell_expr` 都是 AST 表达式字符串，Python 层做状态机：空仓 → BUY → 持仓 → SELL/超时 → 空仓
+- 产出 `{0: 空仓, 1: 持仓}`，天然单边多头
+- 也可只用 `buy_expr`（`sell_expr=None`），则永不自动卖出
+
+#### 含空头（{-1, 0, 1}）—— 三态信号
+
+信号**含 `-1`** ⇒ 框架**自动兜底声明合约口径 1:1**（`stock` 口径下空头信号会静默失效）：
+
+```python
+# 方式 1：连续指标由入口自动归一化（三态）
+signal = Expression("ts_zscore(CLOSE, 20)").generate(data)  # 连续值 → np.sign → ±1/0
+analyzer = SigEngine.backtest(signal, data, mode='full')
+
+# 方式 2：表达式直接产生负值（入口自动取符号）
+signal = Expression("ts_roc(CLOSE, 5)").generate(data)  # 有正有负有零 → ±1/0
+analyzer = SigEngine.backtest(signal, data, mode='full')
+
+# 方式 3：自定义规格 / 杠杆 / 两融（做空时必须）
+analyzer = SigEngine.backtest(signal, data, mode='full', engine_kwargs={
+    'account_type': 'futures',                       # 指数/期货走合约口径（免注册开空）
+    'future_config': {'default_margin_ratio': 0.8},  # 杠杆旋钮（默认 1.0 = 1:1）
+    'credit_config': {'fin_rate': 0.05},             # 两融统一参数
+})
+```
+
+> **原"单边多头"语义 ≡ `signal.clip(lower=0)`**（负值→0→空仓）。
+> `backtest_stateful` 同参 `engine_kwargs`。
 
 ### 3. 表达式语法
 
