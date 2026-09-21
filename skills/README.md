@@ -79,7 +79,8 @@ export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
 "D:/Programs/mamba/envs/py314/python.exe" notebook-report/references/template_report.py
 ```
 
-运行会在 `references/output/` 生成 HTML（临时产物，勿入库）。
+运行会在**系统临时目录**的 `ft2_skill_output/` 生成 HTML —— **技能包内不落盘**
+（技能目录按镜像同步到用户级，不能夹带运行残留）。
 `OPENBLAS_NUM_THREADS=1` 前缀是必需的 —— 否则可能内存分配失败并**静默 exit 0**。
 
 ## 本仓维护纪律

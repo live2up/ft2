@@ -221,21 +221,19 @@ from utils.search import SeedSpec, SearchReport, EvaluatorSpec, FitnessSpec, \
 
 ---
 
-## 六、AI_tez 场景：描述性目标函数
+## 六、描述性适应度（不依赖未来收益的目标函数）
 
-用户 `AI_tez` 项目的核心创新——**不评价"预测收益的能力"，而评价"描述市场结构的能力"**。
+与 IC / SR 类相反的另一条路——**不评价"预测收益的能力"，而评价"描述市场结构的能力"**：
 
 ```python
-import sys; sys.path.insert(0, r'D:\01-Doc\Quant\AI_tez')
-from shared import load_data, DescriptiveFitness
 from factor.v6 import make_evaluator
 
-data, data_dict = load_data()
-fitness = DescriptiveFitness(data)        # 或 FitnessV2(data, self_ref_penalty=0.5)
+evaluator = make_evaluator(data_dict)
+fitness = MyDescriptiveFitness(data)      # 自行实现 compute(panel) → float
 score = fitness.compute(panel)            # 面板 (T,) 或 (T,1)
 ```
 
-**三维度权重**（`shared/config.py` 可调）：
+**三维度（实现参考）**：
 
 | 维度 | 权重 | 含义 |
 |---|:-:|---|
@@ -243,14 +241,14 @@ score = fitness.compute(panel)            # 面板 (T,) 或 (T,1)
 | 信息量 | 0.2 | 分布熵（归一化，防退化） |
 | 稳定性 | 0.2 | lag-1 自相关（平滑 = 描述市场而非噪声） |
 
-> `fitness_v2.FitnessV2` 把"稳定性"换成了**跨期一致性**（三段区分度 min/mean），并加了
-> ATR 参数校验 + 划分等价去重（`dedup_by_partition`）两道白盒护栏。
+> 进阶变体：把"稳定性"换成**跨期一致性**（三段区分度 min/mean），并加参数校验 +
+> 划分等价去重（`dedup_by_partition`）两道白盒护栏 —— 降低"换个窗口就换结论"的风险。
 
 **关键优势**：不需要未来数据 → 过拟合风险低，产出可解释。
 
-**但有陷阱**（exp1 血泪）：描述性目标 ≠ 免过拟合。
+**但有陷阱**：描述性目标 ≠ 免过拟合。
 GP 会收敛到 `log(log(VOLUME))` 这类**自指平凡解**——直接复现行为矩阵的某一列。
-剔除列无法根治（剔 4 列后冠军仍复现 `amt_rel`）。只能靠**双视角打分 + 自指惩罚 λ + 换区分对象**。
+剔除列无法根治（剔 4 列后冠军仍复现量能列）。只能靠**双视角打分 + 自指惩罚 λ + 换区分对象**。
 
 ---
 
@@ -293,5 +291,4 @@ GP 会收敛到 `log(log(VOLUME))` 这类**自指平凡解**——直接复现�
 - 官方文档：`ft2/factor/AI.md`（v6）、`ft2/utils/gp/AI.md`（正文讲 v5，头部声明 v51 主线，注意滞后）
 - 源码：`factor/v6/{engine,expression,fitness,hardware}.py`、`utils/gp/v51/{engine,config,tree_gen,evaluator}.py`
 - 版本对比：`utils/gp/v51/V51_vs_V5.md`、`utils/gp/v51/升级不兼容.md`
-- AI_tez 实例：`D:\01-Doc\Quant\AI_tez\{AGENTS.md, shared/descriptive.py, shared/fitness_v2.py}`
-- 可跑模板：`references/factor_search.py`
+- 可跑模板：`skills/ft2-factor/references/factor_search.py`

@@ -16,7 +16,7 @@ ft2 `notebook` 模块（v2.3.0）的调用规范。基于 Jinja2 + Vue3 + EChart
 
 ```python
 import sys, os
-sys.path.insert(0, r'D:\01-Doc\Quant\ft2')
+sys.path.insert(0, r'<ft2 根目录>')          # ★ 换成你的 ft2 路径
 
 from notebook import Notebook
 
@@ -139,9 +139,43 @@ nb.divider()   # 触发合并
 
 ---
 
-## 四、章节模板（三套，按报告类型选）
+## 四、章节模板（按报告类型选）
 
-### 模板 A — 因子 / 特征分析报告
+> 分工：**A 走账户分析类**（回测报告有专用输出，**不许手搭**）；
+> **B / C 原生手搭**（因子分析、探索实验没有对应的分析器类）。
+>
+> **py 模板只锚定 A / B 两个规范场景**（`references/template_report.py`，可跑验证）；
+> C 与各类技法（Grid 堆叠、图表选型、渲染规则）**以本文描述为准** ——
+> 技法灵活多变，固化成代码会变成两头维护。
+
+### 模板 A — 回测报告（★ **不要手搭**，走账户分析类）
+
+**回测报告的唯一规范做法 = `AccountAnalyzer.to_notebook()`** —— 章节由框架自动生成
+（基础信息 → 策略 vs 基准对比表〔含 5 个超额指标〕 → 交易指标 / perf 净值图 / 交易记录 9 列）。
+手搭必然缺项、口径也不一致。**本技能只负责扩展点**：
+
+```python
+from core.analyzer import AccountAnalyzer
+
+analyzer = AccountAnalyzer(account=engine.account)        # full 回测，指标最全
+# 或 AccountAnalyzer(daily_assets={date: nav, ...})       # 净值模式，仅资产类指标
+
+def add_header(nb):
+    # ★ 只放策略自述（表达式 / 闸门 / 费率 / 样本区间）
+    #   不要在 header 重复 KPI ——「指标分析」段已自动生成全部指标
+    nb.markdown("## 策略自述\n- 表达式: `ts_roc(CLOSE,20)`\n- 闸门: v34 · 费率: 万3+千1")
+
+def add_footer(nb):
+    with nb.section("归因分析"):
+        nb.markdown("...")
+
+analyzer.to_notebook("XX 策略回测", header=add_header, footer=add_footer, base_dir=OUTPUT_DIR)
+```
+
+> 自动结构（3 个 section + 5 条布局规则）与基准注入效果详见 **skill `ft2-backtest` §5.3 / §5.4**。
+> `notebook/AI.md` 的「典型报告层次参考」是**通用示例**，不是回测报告规范。
+
+### 模板 B — 因子 / 特征分析报告
 
 ```
 一、核心指标          metrics: IC均值 / IC标准差 / IR / IC>0占比
@@ -153,20 +187,7 @@ nb.divider()   # 触发合并
 
 **首屏 metrics 必放**：IC 均值、IR、IC>0 占比、样本区间。
 
-### 模板 B — 回测报告
-
-```
-一、核心指标          metrics: 总收益 / 年化 / 夏普 / 最大回撤 / 卡玛
-二、收益分析          chart perf: 业绩全景（传原始资产值）| chart bar: 月度收益
-三、风险分析          metrics: 风险指标 | chart area: 回撤序列
-                      └ 二级 section: VaR / 波动率
-四、交易分析          metrics: 交易统计 | chart bar: 盈亏分布
-五、交易明细（collapsed=True）  table: 全部成交（page size:20）
-```
-
-**首屏 metrics 必放**：年化、夏普、最大回撤、卡玛。
-
-### 模板 C — 探索实验报告（多轮 Δ 对比，AI_tez 场景）
+### 模板 C — 探索实验报告（多轮 Δ 对比）
 
 ```
 一、本轮总览           metrics: 冠军 / 最佳IC / SR / MDD
@@ -175,6 +196,19 @@ nb.divider()   # 触发合并
 四、归因与负面结论      markdown: 哪些特征贡献、哪些过拟合、哪些被证伪
 五、下一步假设          markdown: H_{n+1} 清单（P0/P1/P2）
 六、原始输出（collapsed） 表格/日志
+```
+
+**「分方向结果」是本场景特有的写法**（循环 + 二级 section，不在 py 模板里，按需照抄）：
+
+```python
+with nb.section("三、分方向结果"):
+    for d in directions:                      # 每个方向一个二级 section
+        with nb.section(d['title']):
+            if d.get('note_md'):
+                nb.markdown(d['note_md'])
+            nb.chart(d['chart_type'], d['data'],
+                     title=d.get('chart_title', d['title']),
+                     height=d.get('height', '300px'))
 ```
 
 > ★ 探索类报告的灵魂是**第二章 Δ 对比表**：必须引用上一轮的具体数字，不许"感觉变好了"。
@@ -246,30 +280,22 @@ v2.3.0 起，不写 `with nb.section()` 时顶层裸 cell 自动聚合为**隐�
 
 ---
 
-## 八、AI_tez 项目约定（用户量化探索场景）
+## 八、内容撰写习惯（结构之外的另一半）
 
-在 `D:\01-Doc\Quant\AI_tez` 下生成报告时的既有惯例：
+结构对了只是一半，另一半是内容。三条通用经验：
 
-```python
-sys.path.insert(0, r'D:\01-Doc\Quant\AI_tez')   # shared 包
-sys.path.insert(0, r'D:\01-Doc\Quant\ft2')
+| 习惯 | 做法 | 为什么 |
+|---|---|---|
+| **解读先于图表** | 每个 section 开头先用 `nb.markdown()` 讲清"这张图在证明什么"，再放图 | 报告是给自己复盘的，**解读比图表本身重要** |
+| **标题带关键数字** | `title=f"{name}（IC={ic:+.3f}）"`、`title="A vs B（Δ=+0.155）"` | 扫一眼就能定位到要看的那张，不用点进去 |
+| **产物分目录** | 报告放 `output/`、中间数据放 `cache/` | 重跑不误删，互不污染 |
 
-from shared import load_data, DescriptiveFitness, FactorExpression
-from notebook import Notebook
-
-nb = Notebook("区分度与衰减 — 数学逻辑可视化")
-nb.base_dir = OUTPUT_DIR        # 各 exp 目录下的 output/
-```
-
-- **章节用中文序号**：`with nb.section("一、区分度是什么")`
-- **markdown 承载解读**：每个 section 开头先用 `nb.markdown()` 讲清"这张图在证明什么"，再放图——用户的报告是给自己复盘看的，解读比图表本身重要
-- **图表标题带关键数字**：`title=f"{name}（d={d:+.3f}）【自指列】"`，扫一眼就能定位
-- **输出目录**：`expN/output/`，与 `cache/` 分开
+> 同理适用于探索记录：一页报告要能回答「**这轮比上轮好在哪、为什么**」，而不只是罗列数字。
 
 ---
 
-## 参考
+## 参考（路径相对 ft2 仓库根）
 
-- 完整 API 与 JSON-LD 结构：`D:\01-Doc\Quant\ft2\notebook\AI.md`（官方 v2.3.0 AI 指南，795 行）
-- 源码：`D:\01-Doc\Quant\ft2\notebook\notebook.py`（Notebook 主类）、`cell.py`（Cell 构建）
-- 真实用例：`D:\01-Doc\Quant\AI_tez\exp1\visual-区分度逻辑.py`、`visual-特征可视化.py`
+- 完整 API 与 JSON-LD 结构：`notebook/AI.md`（官方 AI 指南）
+- 源码：`notebook/notebook.py`（Notebook 主类）、`notebook/cell.py`（Cell 构建）
+- 可跑模板：`skills/notebook-report/references/template_report.py`

@@ -7,6 +7,7 @@ ft2-backtest 参考模板 — 可跑骨架（自包含，合成数据）
 
 运行:
     OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 python backtest_templates.py
+    （HTML 落到系统临时目录 ft2_skill_output/，技能包内不留产物）
 
 通用铁律:
   1. 默认零费率！结论前必须 set_fee_config，否则高频策略虚高
@@ -18,6 +19,7 @@ ft2-backtest 参考模板 — 可跑骨架（自包含，合成数据）
 """
 import os
 import sys
+import tempfile
 
 import numpy as np
 import pandas as pd
@@ -27,8 +29,8 @@ sys.path.insert(0, r'D:\01-Doc\Quant\ft2')
 from core import Backtester, AccountAnalyzer, OrderSide, PositionEffect, BenchHolder  # noqa: E402
 from core.backtest import VectorBacktester  # noqa: E402  ★ 未导出到 core 顶层，必须深层导入
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-OUTPUT_DIR = os.path.join(HERE, 'output')
+# [调整] 2026-09-21 产物移出技能包：技能目录按镜像同步，不能夹带运行残留
+OUTPUT_DIR = os.path.join(tempfile.gettempdir(), 'ft2_skill_output')
 os.makedirs(OUTPUT_DIR, exist_ok=True)
 
 # A 股常见费率
@@ -137,14 +139,14 @@ def template_a_timing(symbol='399317.SZ', name='国证A指'):
     print(f'[A] SR={analyzer.sharpe_ratio():.3f}  年化={analyzer.annualized_return():.2%}  '
           f'MDD={mdd(analyzer):.2%}  胜率={analyzer.win_rate()}')
 
-    # 4. Notebook 报告（带 header/footer 扩展）
+    # 4. Notebook 报告（header 放策略自述，footer 放结论）
+    # [调整] 2026-09-21 header 不再放 KPI —— 与「指标分析」段重复；
+    #   顶部只回答"这是什么策略"，指标由 analyzer 自动生成
     return analyzer.to_notebook(
         "模板A 单标的择时",
-        header=lambda nb: nb.metrics(
-            {'年化': f"{analyzer.annualized_return():.2%}",
-             '夏普': f"{analyzer.sharpe_ratio():.2f}",
-             '最大回撤': f"{mdd(analyzer):.2%}"},
-            title="核心 KPI", columns=3),
+        header=lambda nb: nb.markdown(
+            "## 策略自述\n- 信号: 20 日动量（close / close.shift(20) − 1）\n"
+            "- 执行: 信号 >0 满仓，否则空仓\n- 费率: 万3 + 千1 + 最低 5 元"),
         footer=lambda nb: nb.markdown(
             "## 结论\n- 信号: 20日动量, shift(1) 防前视\n- 含真实费率"),
         base_dir=OUTPUT_DIR)

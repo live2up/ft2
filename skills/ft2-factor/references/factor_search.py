@@ -96,11 +96,10 @@ class ICFitness:
 
 
 class DescriptiveFitnessDemo:
-    """描述性适应度（AI_tez 风格）：不预测收益，评价"描述市场结构的能力"。
+    """描述性适应度：不预测收益，评价"描述市场结构的能力"。
 
     三维度: 区分度 0.6 / 熵 0.2 / 稳定性 0.2
-    真实项目用 AI_tez 的 shared.DescriptiveFitness（带自指惩罚与行为矩阵）；
-    这里给一个最小可跑版本说明接口契约。
+    生产版本通常再加自指惩罚与行为矩阵；这里给一个最小可跑版本说明接口契约。
 
     ★ 维度对齐铁律: 行为矩阵必须与特征同长度——单标的场景 behaviors 是
     (T, 4) 逐日行为，特征是 (T,) 逐日因子值，hi/lo 掩码按"天"切行为分布。
@@ -214,7 +213,7 @@ def template_a_gp_ic():
 
 
 # ══════════════════════════════════════════════════════════════
-# 模板 B — 描述性适应度搜索（AI_tez 风格）
+# 模板 B — 描述性适应度搜索（不依赖未来收益）
 # ══════════════════════════════════════════════════════════════
 def template_b_descriptive():
     data = make_panel(n_days=400, n_symbols=10, seed=7)
@@ -243,7 +242,7 @@ def template_b_descriptive():
                            f'检查 fitness 维度/异常（见 DescriptiveFitnessDemo 文档串）')
     print(f'\n[B] 描述性冠军: {best.expression_str}  fitness={best.fitness:.4f}')
     print('    ⚠ 警惕自指平凡解：若冠军形如 log(log(VOLUME)) 只是复现某行为列，'
-          '需启用自指惩罚或换区分对象（见 AI_tez exp1）')
+          '需启用自指惩罚或换区分对象')
     return engine
 
 

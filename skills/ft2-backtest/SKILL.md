@@ -27,7 +27,7 @@ agent_created: true
 
 ```python
 import sys
-sys.path.insert(0, r'D:\01-Doc\Quant\ft2')
+sys.path.insert(0, r'<ft2 根目录>')          # ★ 换成你的 ft2 路径
 from core import Backtester, AccountAnalyzer, OrderSide, BenchHolder, context
 from core.backtest import VectorBacktester   # ★ 未导出到 core 顶层，必须深层导入
 ```
@@ -298,8 +298,8 @@ analyzer.to_notebook("exp6 回测", base_dir=os.path.join(HERE, "output"))
 
 ```python
 def add_header(nb):
-    nb.metrics({'年化': '18.5%', '夏普': '1.85'}, title="核心 KPI", columns=2)
-    nb.markdown("## 策略参数\n- 特征: `am_sum20`\n- 闸门: v34")
+    # ★ 只放策略自述，不要重复 KPI ——「指标分析」段已自动生成全部指标
+    nb.markdown("## 策略自述\n- 特征: `am_sum20`\n- 闸门: v34 · 费率: 万3+千1")
 
 def add_footer(nb):
     with nb.section("归因分析"):
@@ -360,20 +360,22 @@ analyzer.to_notebook("策略 vs 基准")
 
 ---
 
-## 七、AI_tez 场景：探索结论 → 正式回测
+## 七、场景：探索结论 → 正式回测
 
-用户的 `AI_tez` 探索中，部分结论（如 exp3 日内、exp4 隔日、exp5 各级别）只有裸信号统计，**未走 ft2 全回测**。补全链路：
+探索阶段的**裸信号统计**（涨跌概率、分位胜率…）不等于回测结论 —— 补全链路：
 
 ```python
 import sys, os
-sys.path.insert(0, r'D:\01-Doc\Quant\AI_tez')
-sys.path.insert(0, r'D:\01-Doc\Quant\ft2')
+sys.path.insert(0, r'<ft2 根目录>')          # ★ 换成你的 ft2 路径
 
-from shared import load_data, FactorExpression     # ★ FactorExpression 由 shared 转出
-from core import Backtester, OrderSide
+import numpy as np
+import pandas as pd
+from factor.v6 import FactorExpression
+from core import Backtester, OrderSide, PositionEffect
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-data, data_dict = load_data()
+# data      : OHLCV DataFrame（index=DatetimeIndex）
+# data_dict : {列名: ndarray(T, N)}，因子轮动用 evaluate；单标的也可 evaluate 后取列
 
 # 1. 探索出的特征 → 信号（★ shift(1) 防前视）
 fv = FactorExpression(EXPR).evaluate(data_dict)
@@ -416,9 +418,9 @@ analyzer.to_notebook(f"{EXPR} 回测", base_dir=os.path.join(HERE, 'output'))
 
 ---
 
-## 参考
+## 参考（路径相对 ft2 仓库根）
 
-- 官方文档：`D:\01-Doc\Quant\ft2\core\AI.md`（v3.0，533 行）、`factor\AI.md`（v6，373 行）
+- 官方文档：`core/AI.md`（core）、`factor/AI.md`（factor v6）
 - 源码：`core/engine.py`（Engine）、`core/backtest.py`（Backtester/VectorBacktester）、`core/analyzer.py`（AccountAnalyzer + @metric）
 - 可跑模板：`references/backtest_templates.py`
 - 报告图表规范：skill `notebook-report`
