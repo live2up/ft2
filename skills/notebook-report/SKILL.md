@@ -16,7 +16,7 @@ ft2 `notebook` 模块（v2.3.0）的调用规范。基于 Jinja2 + Vue3 + EChart
 
 ```python
 import sys, os
-sys.path.insert(0, r'<ft2 根目录>')          # ★ 换成你的 ft2 路径
+sys.path.insert(0, r'D:\01-Doc\Quant\ft2')   # ★ ft2 仓库根（固定路径）
 
 from notebook import Notebook
 
@@ -90,7 +90,7 @@ nb.table(df, heatmap={'start': 1, 'axis': 'table', 'colors': ['#fff', '#ff9800']
 ```
 
 > ⚠️ **A 股配色**：收益类涨跌数据用 `colors: ['#4caf50', '#fff', '#f44336']`（**绿→白→红，跌绿涨红**）。
-> ft2 官方 `AI.md` 把 `['#2196f3','#fff','#f44336']` 标注为"A 股风格"，实际不符合红涨绿跌惯例，不要照抄。
+> 组件默认色 `['#2196f3','#fff','#f44336']`（蓝→白→红）**不是 A 股惯例**，涨跌数据勿照抄（`AI.md` 标注已于 2026-09-21 修正）。
 > 自定义配色时 `colors` 列表长度 2 = 双色渐变，3 = 三色（中间为白/中性色）。
 
 ### 3.2 指标卡片 `nb.metrics()`

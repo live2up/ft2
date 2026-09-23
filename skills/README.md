@@ -47,20 +47,21 @@ foreach ($d in 'ft2','ft2-backtest','ft2-factor','notebook-report') {
 | 目录 | 定位 | 内容 |
 |---|---|---|
 | `ft2/` | **L1 导航层** — 先读这个 | 模块路由表、版本状态矩阵、5 条通用铁律、环境坑 |
-| `ft2-backtest/` | L2 — 回测与账户分析 | 三条回测路径选型、19 指标表、`to_notebook`、Walk-Forward |
-| `ft2-factor/` | L2 — 因子/特征探索 | 契约3 两段式、v6 评估硬件、GP v51 全 DI、MCTS v2 |
+| `ft2-backtest/` | L2 — 回测与账户分析 | 四条回测路径选型（含 SigEngine 择时）、19 指标表、`to_notebook`、Walk-Forward |
+| `ft2-factor/` | L2 — 因子/特征探索 | 契约3 两段式 + 契约7 范围声明、v6 评估硬件、GP v51 全 DI、MCTS v2、严谨性检验 |
 | `notebook-report/` | L2 — HTML 报告生成 | Notebook v2.3 API、三类章节模板、图表索引 |
 
 ## 版本状态（以源码为准）
 
 | 模块 | 主线 | 冻结 / 归档 |
 |---|---|---|
-| core | **v3.0** | — |
+| core | **v3.3** | — |
 | factor | **v6** | v5 冻结；v4、v3 已归档（2026-08-25） |
 | signals | **v5** | v4 冻结；v3 已删（2026-09-10） |
 | notebook | **v2.3** | — |
 | utils/gp | **v51** | v5、v6(AURORA) 冻结 |
 | utils/mcts | **v2** | v1 冻结 |
+| utils/validate | **v1** | —（2026-09-21 新建；铁律：禁进 GP/MCTS 适应度路径） |
 
 > ⚠️ 上表可能过期。**冲突时以 `AGENTS.md` 与各模块 `AI.md` 为准**，并回修本技能库。
 
@@ -94,3 +95,4 @@ export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
 
 _2026-09-04 初建（WorkBuddy 会话，4 skill 冒烟通过）_
 _2026-09-11 校对 3 处错误；迁入 ft2 仓库作为维护源_
+_2026-09-21 逐技能评估：ft2-factor 契约7/weights 换代与 utils/validate 收录 · ft2-backtest 补 SigEngine 路径 · 导航表与版本同步_

@@ -9,7 +9,7 @@ agent_created: true
 **定位**：路由，不是百科。判断任务该派给哪个子技能 / 读哪份官方 AI.md，并承接跨模块通用约定。
 拿到具体任务后**转对应子技能**，不要在这里塞 API 细节。
 
-框架根目录：**ft2 仓库根**（下文路径均相对它）
+框架根目录：**`D:\01-Doc\Quant\ft2`**（固定路径，下文均相对它）
 
 ---
 
@@ -19,8 +19,12 @@ agent_created: true
 |---|---|---|
 | 回测 / 账户分析 / 基准对比 / Walk-Forward | **`ft2-backtest`** | `core/AI.md` |
 | 出 HTML 报告 / 图表 / 表格美化 | **`notebook-report`** | `notebook/AI.md` |
-| 因子挖掘 / 特征探索 / GP / MCTS / 适应度 | **`ft2-factor`** | `factor/AI.md` + `utils/gp/AI.md` |
-| 择时信号 / 表达式 DSL / 市场宽度 | 按 ft2-factor 的类比处理 | `signals/AI.md`（**v5 主线**，v4 已冻结） |
+| 因子挖掘 / 特征探索 / 适应度 | **`ft2-factor`** | `factor/AI.md` |
+| GP v51 / MCTS v2 搜索 | **`ft2-factor`** | `utils/gp/AI.md` · `utils/mcts/mcts架构.md` |
+| 择时信号 / 表达式 DSL / 市场宽度 | **`ft2-backtest`**（§三·路径 D 回测入口） | `signals/AI.md`（**v5 主线**，v4 已冻结） |
+| 搜索契约（1-7）/ 接力 / 归档 / 搜索空间声明 | **`ft2-factor`** §五 | `utils/search/规范架构.md` |
+| DSL 原语 / 变量注册 | —（直接查源码） | `utils/ast/v2/functions.py` + `spec.py` |
+| 结论严谨性检验（样本量/多重比较/安慰剂） | —（直接调库） | `utils/validate/AI.md` |
 | 多模块交叉（如 回测→报告） | 按依赖顺序加载多个 | 多篇 |
 
 **依赖方向（单向，别逆着用）**：
@@ -38,7 +42,7 @@ utils/ast(原语) → core(引擎·账户) → factor·signals(评估硬件) →
 
 | 模块 | 主线 | 冻结 | 归档 |
 |---|---|---|---|
-| core | **v3.0** | — | — |
+| core | **v3.3** | — | — |
 | factor | **v6** | v5 | v4、v3（均归档 2026-08-25） |
 | signals | **v5** | v4（兼容重导出壳，仅供历史检验） | v3（2026-09-10 已删） |
 | notebook | **v2.3** | — | — |
@@ -111,8 +115,8 @@ utils/ast(原语) → core(引擎·账户) → factor·signals(评估硬件) →
 | Skill | 状态 | 覆盖 |
 |---|:-:|---|
 | `ft2` | ✅ | 本文件（导航 + 通用约定） |
-| `ft2-backtest` | ✅ | 三条回测路径 + AccountAnalyzer + to_notebook |
+| `ft2-backtest` | ✅ | 四条回测路径（含 SigEngine）+ AccountAnalyzer + to_notebook |
 | `notebook-report` | ✅ | Notebook v2.3 API + 章节模板 + 图表索引 |
-| `ft2-factor` | ✅ | v6 评估硬件 + GP v51 / MCTS v2 + 搜索契约 |
-| `ft2-signals` | 待建 | 择时信号 DSL（用户项目用 factor.v6，优先级低） |
+| `ft2-factor` | ✅ | v6 评估硬件 + GP v51 / MCTS v2 + 契约3/7 + 严谨性检验 |
+| `ft2-signals` | 待建 | 择时信号 DSL（**signals.v5 已是实际主力**；当前回测入口挂在 `ft2-backtest` §三·路径 D） |
 | `ft2-pms` | 待建 | 组合管理（暂不在主线） |

@@ -1,6 +1,6 @@
 ---
 name: ft2-backtest
-description: 用 ft2 框架做回测并输出账户分析报告。当用户要把探索结论/特征/信号正式回测、跑 walk-forward 验证、对比策略与基准、或要求"用 ft2 回测""出回测报告""账户分析""AccountAnalyzer 报告"时使用。覆盖三条回测路径（Backtester 事件驱动 / VectorBacktester 矩阵轮动 / FacEngine 因子轮动）、AccountAnalyzer 全指标、to_notebook 报告输出与 header/footer 扩展。
+description: 用 ft2 框架做回测并输出账户分析报告。当用户要把探索结论/特征/信号正式回测、跑 walk-forward 验证、对比策略与基准、或要求"用 ft2 回测""出回测报告""账户分析""AccountAnalyzer 报告""信号回测"时使用。覆盖四条回测路径（Backtester 事件驱动 / VectorBacktester 矩阵轮动 / FacEngine 因子轮动 / SigEngine 择时信号）、AccountAnalyzer 全指标、to_notebook 报告输出与 header/footer 扩展。
 agent_created: true
 ---
 
@@ -19,17 +19,20 @@ agent_created: true
 | **A. 事件驱动** | `Backtester` + 自定义 Strategy | **单/多标的择时**（信号开平仓、闸门、风控） | 中 | ✅ |
 | **B. 矩阵轮动** | `VectorBacktester.run_panel()` | 因子 Top-N 轮动、批量筛选、GP 初筛 | **最快** | ❌ |
 | **C. 因子轮动** | `FacEngine.backtest()` (factor.v6) | 因子轮动主线，与评估硬件同栈 | 可切三模式 | 视 mode |
+| **D. 择时信号** | `SigEngine.backtest()` / `backtest_stateful()` (signals.v5) | 已有 buy/sell 表达式或 ±1/0 信号，一站式（免写 Strategy） | 中 | ✅ |
 
 **判断口诀**：
-- 有**时序信号**（今天买/明天卖）→ **A**
+- 有**时序信号**（今天买/明天卖）→ 有现成表达式走 **D**；要自定义闸门/风控 → **A**
 - 只有**截面排名**（选 top N 持有）→ **B**（快）或 **C**（正式）
 - 已在 factor.v6 生态（evaluator/fitness）→ **C**
 
 ```python
 import sys
-sys.path.insert(0, r'<ft2 根目录>')          # ★ 换成你的 ft2 路径
+sys.path.insert(0, r'D:\01-Doc\Quant\ft2')   # ★ ft2 仓库根（固定路径）
 from core import Backtester, AccountAnalyzer, OrderSide, BenchHolder, context
 from core.backtest import VectorBacktester   # ★ 未导出到 core 顶层，必须深层导入
+from factor.v6 import FacEngine              # 路径 C
+from signals.v5 import SigEngine             # 路径 D
 ```
 
 > ⚠️ `core/__init__.py` 的 `__all__` 只有 `Backtester`，**没有 `VectorBacktester`**（它在 `core/backtest.py`）。
@@ -53,7 +56,7 @@ from core.backtest import VectorBacktester   # ★ 未导出到 core 顶层，�
 ### 2.2 最小骨架
 
 ```python
-from core import Backtester, OrderSide
+from core import Backtester, OrderSide, PositionEffect
 
 bt = (Backtester()
       .set_init_cash(1_000_000)
@@ -129,7 +132,7 @@ class MyStrategy:
 
 ---
 
-## 三、路径 B — VectorBacktester（矩阵轮动，最快）
+## 三、路径 B / C / D —— 批量轮动与择时直达
 
 ```python
 from core.backtest import VectorBacktester   # ★ 未导出 core 顶层，必须深层导入
@@ -161,6 +164,34 @@ analyzer = FacEngine.backtest(panel, assets, mode='full', top_n=3,
 ```
 
 参数：`panel`(因子排名 DataFrame) / `assets`({code: OHLCV}) 或 `returns` / `top_n` / `rebalance` / `mode` / `initial_capital` / `start_date` / `bench_label` / `buffer` / `fee_config`。
+
+### 路径 D — SigEngine（择时信号，signals.v5 一站式）
+
+```python
+from signals.v5 import SigEngine
+
+FEE = {'commission_rate': 0.0003, 'stamp_tax_rate': 0.001, 'min_commission': 5.0}
+
+# 信号 → 回测（返回 AccountAnalyzer，§五 报告链路直接可用）
+analyzer = SigEngine.backtest(signal, data, symbol='399317.SZ', mode='full',
+                              fee_config=FEE, bench_label='399317.SZ')
+
+# 表达式状态机（一站式）：buy 触发→持多 / sell·超时→空仓
+analyzer = SigEngine.backtest_stateful(data, buy_expr, sell_expr, max_hold=10,
+                                       mode='full', fee_config=FEE)
+```
+
+- **信号语义（2026-09-21 定型）：统一三态、无开关** —— `sig>0` 持多 / `sig<0` 持空 / `=0` 空仓；
+  连续值**入口统一取符号**（`|v|<1e-12` 视为 0）；含负值 ⇒ 自动按 1:1 合约口径兜底声明（仅兜底，可被覆盖）
+- `backtest_stateful` 产出 {0,1} 单边多头（sell→0）——**做空要用三态信号直接调 `backtest`**
+- `engine_kwargs`：Engine 构造参数透传（账户口径/两融，2026-09-21 新增）——
+  `{'account_type': 'futures'}` / `{'credit_config': {...}}`；
+  优先级：显式 `future_config` > `engine_kwargs['future_config']` > 兜底声明
+- ⚠ 兜底 1:1 = **全额占用**：满仓 target 时余量只来自手数取整，取整粒度不足（低价/小面值数据）
+  ⇒ 「保证金 + 手续费」超过可用资金，该次开仓失败（引擎打印「期货开仓失败」、`order_*` 返回 `[]` 不抛错）。
+  要稳定满仓请显式留余量：`engine_kwargs={'future_config': {'contracts': {symbol: {'multiplier': 1, 'margin_ratio': 0.8}}}}`
+- `data` = 单标的 OHLCV DataFrame：index=DatetimeIndex，列名**小写**（`open/high/low/close/volume/amount`；
+  引擎按小写取价，`_prepare_data` 只补 `eob`/`_signal` 与截断 start_date，**不转换列名**）；信号按 index 对齐
 
 ---
 
@@ -342,7 +373,7 @@ analyzer.to_notebook("策略 vs 基准")
 
 ---
 
-## 六、常见坑（Top 8）
+## 六、常见坑（Top 12）
 
 | # | 坑 | 正确做法 |
 |:-:|---|---|
@@ -357,6 +388,7 @@ analyzer.to_notebook("策略 vs 基准")
 | 9 | 信号字典查不到 → 全程空仓（**静默失败**） | `Series.to_dict()` 的 key 是 `Timestamp`，而 `context.now.date()` 是 `date`，两者不等。转：`{pd.Timestamp(d).date(): v for d, v in s.items()}` |
 | 10 | `from core import VectorBacktester` ImportError | 未导出到顶层，用 `from core.backtest import VectorBacktester` |
 | 11 | `max_drawdown()` 格式化报 TypeError | 返回三元组，见 §5.2 说明 |
+| 12 | `SigEngine.backtest(..., allow_short=...)` 报 TypeError | `allow_short` 已于 2026-09-21 删除：信号统一三态（±1/0），原单边多头 ≡ `signal.clip(lower=0)`（见 §三·路径 D） |
 
 ---
 
@@ -366,7 +398,7 @@ analyzer.to_notebook("策略 vs 基准")
 
 ```python
 import sys, os
-sys.path.insert(0, r'<ft2 根目录>')          # ★ 换成你的 ft2 路径
+sys.path.insert(0, r'D:\01-Doc\Quant\ft2')   # ★ ft2 仓库根（固定路径）
 
 import numpy as np
 import pandas as pd
@@ -420,7 +452,7 @@ analyzer.to_notebook(f"{EXPR} 回测", base_dir=os.path.join(HERE, 'output'))
 
 ## 参考（路径相对 ft2 仓库根）
 
-- 官方文档：`core/AI.md`（core）、`factor/AI.md`（factor v6）
+- 官方文档：`core/AI.md`（core）、`factor/AI.md`（factor v6）、`signals/AI.md`（signals v5，路径 D）
 - 源码：`core/engine.py`（Engine）、`core/backtest.py`（Backtester/VectorBacktester）、`core/analyzer.py`（AccountAnalyzer + @metric）
 - 可跑模板：`references/backtest_templates.py`
 - 报告图表规范：skill `notebook-report`

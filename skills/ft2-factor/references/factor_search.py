@@ -1,31 +1,36 @@
 # -*- coding: utf-8 -*-
 """
-ft2-factor 参考模板 — GP v51 / MCTS v2 特征搜索（自包含，合成数据）
+ft2-factor 参考模板 — GP v51 接线（自包含，合成数据）
 ============================================================
-来源: skill ft2-factor | 基于 factor.v6 评估硬件 + utils/gp.v51 + utils/mcts.v2
+来源: skill ft2-factor | 基于 factor.v6 评估硬件 + utils/gp.v51 + utils.search
 
 运行:
     OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 python factor_search.py
 
-契约3 两段式（核心范式）:
-    make_evaluator(data) → evaluator(tree) → 面板 (T,N)
-                                                  ↓
-                              fitness.compute(面板) → float
-                                                  ↓
-                                        GPEngineV51（只做搜索调度）
+py 只固化三类「结构固定」的内容:
+    1. 合成数据夹具      make_panel
+    2. 契约3 接口骨架    FitnessSkeleton —— 只含 compute 签名 + 三条 -999 纪律
+    3. GP v51 接线       完整接线(A) / 最小接线+失败防御(B) / 回测衔接(C)
+
+py 不固化「评分设计」: 目标函数是任务变量，每个探索必须重新决策
+（IC / SR / 描述性 / 事件研究…设计空间见 SKILL.md §六）。
+# [重构] 2026-09-23 移除 ICFitness / DescriptiveFitnessDemo 具体评分实现——
+#   评分属任务方法论，归 SKILL.md §六文字描述；可复用目标函数的归宿是
+#   factor 库（参照 IndustryFitness 的库内地位），勿堆进本模板。
+
+MCTS v2 与 GP 架构对称（同遵契约3，差异仅 action_config），接线见 SKILL.md §四。
 
 铁律:
   1. evaluator 签名是 evaluator(tree)，data 由 make_evaluator 闭包 —— 不是 (data, tree)
   2. TreeGenConfig 必须从 utils.gp.v51.config 深层导入（未导出顶层）
   3. var_weights 是黑名单语义：未列出的变量一律禁用
-  4. fitness 必须返回有限标量，NaN/常数面板会被判 -999
+  4. fitness 必须返回有限标量，NaN/常数面板会被判 -999（纪律详见 FitnessSkeleton）
   5. 搜到的因子要走 ft2-backtest 做 full 回测 + WF，全样本 SR 不可信
 """
 import os
 import sys
 
 import numpy as np
-import pandas as pd
 
 sys.path.insert(0, r'D:\01-Doc\Quant\ft2')
 
@@ -52,128 +57,54 @@ def make_panel(n_days=400, n_symbols=10, seed=42):
     }
 
 
-def _future_returns(data, horizon=5):
-    """未来 N 日收益率（用于 IC 适应度）。"""
-    c = data['CLOSE']
-    fut = np.full_like(c, np.nan)
-    fut[:-horizon] = c[horizon:] / c[:-horizon] - 1
-    return fut
-
-
 # ══════════════════════════════════════════════════════════════
-# 适应度：契约3 第二段 compute(面板) → float
+# 契约3 第二段 — 最小骨架：只固化接口与纪律，评分每任务重写
 # ══════════════════════════════════════════════════════════════
-class ICFitness:
-    """截面 IC 均值适应度（最简单、最常用的因子适应度）。
+class FitnessSkeleton:
+    """契约3 的 fitness 侧最小骨架 —— compute(面板) → float。
 
-    只要实现 compute(面板) -> float，就能注入任意搜索引擎。
+    ★ 这不是可用的目标函数：返回的只是占位统计量（平均截面离散度），
+      作用是让搜索管线跑通。真实评分每任务重新设计（SKILL.md §六）；
+      需要跨任务复用的目标函数应沉淀进 factor 库（参照 IndustryFitness）。
+
+    三条纪律（违反的表象 = 全员 -999 / best() 为 None，静默失败不报错）:
+      1. 有限标量 + 量纲中性 —— NaN/Inf 会被引擎判 -999；评分不消除量纲时
+         GP 会收敛到 abs(AMOUNT) / exp(OPEN) 这类数值爆炸退化解（实测，
+         fitness 高达 1e20）——先标准化再打分
+      2. 退化早退 —— 常数面板 / 样本不足直接 -999，不要硬算
+      3. 维度哨兵 —— 评分依赖的外部矩阵（未来收益/行为）行数必须与面板对齐：
+         曾因把行为矩阵建成 (N,4) 按标的、掩码按天切 → IndexError 被引擎
+         吞成 -999 → best() 返回 None 而非报错，排查了很久（防御见模板 B）
     """
 
-    def __init__(self, future_returns, min_valid=30):
-        self.fut = future_returns
-        self.min_valid = min_valid
+    def __init__(self, expected_len=None):
+        # 与契约3 同构：任务数据（未来收益/行为矩阵）在构造期闭包，compute 只收面板
+        self.expected_len = expected_len
 
     def compute(self, panel):
         fv = np.asarray(panel, dtype=float)
         if fv.ndim == 1:
             fv = fv.reshape(-1, 1)
-        fv = np.nan_to_num(fv, nan=0.0, posinf=0.0, neginf=0.0)
-        if np.nanstd(fv) < 1e-10:          # ★ 常数面板 → 必须返回有限值，不能 NaN
+        fv = np.nan_to_num(fv, nan=0.0, posinf=0.0, neginf=0.0)   # 纪律1 前置消毒
+        if np.nanstd(fv) < 1e-10:                                 # 纪律2 退化早退
             return -999.0
-        ic_series = []
-        for t in range(fv.shape[0]):
-            x, y = fv[t], self.fut[t]
-            m = np.isfinite(x) & np.isfinite(y)
-            if m.sum() < 3:
-                continue
-            sx, sy = np.std(x[m]), np.std(y[m])
-            if sx < 1e-12 or sy < 1e-12:
-                continue
-            ic_series.append(np.corrcoef(x[m], y[m])[0, 1])
-        if len(ic_series) < self.min_valid:
-            return -999.0
-        return float(np.mean(ic_series))
-
-
-class DescriptiveFitnessDemo:
-    """描述性适应度：不预测收益，评价"描述市场结构的能力"。
-
-    三维度: 区分度 0.6 / 熵 0.2 / 稳定性 0.2
-    生产版本通常再加自指惩罚与行为矩阵；这里给一个最小可跑版本说明接口契约。
-
-    ★ 维度对齐铁律: 行为矩阵必须与特征同长度——单标的场景 behaviors 是
-    (T, 4) 逐日行为，特征是 (T,) 逐日因子值，hi/lo 掩码按"天"切行为分布。
-    （本 demo 初版曾把行为矩阵建成 (N, 4) 按标的，掩码按天切 → IndexError
-    被引擎吞成 -999 → best() 返回 None 而非报错，排查了很久。）
-    """
-
-    def __init__(self, data, w_disc=0.6, w_ent=0.2, w_stab=0.2, warmup=20):
-        self.w = (w_disc, w_ent, w_stab)
-        self.behaviors = self._build_behaviors(data, warmup)
-
-    @staticmethod
-    def _build_behaviors(data, warmup=20):
-        """日级行为矩阵 (T, 4)：波动 / 趋势 / 量能变化 / 方向（取第 0 列标的）。"""
-        c = data['CLOSE'][:, 0]
-        v = data['VOLUME'][:, 0]
-        ret = np.diff(c, prepend=c[:1])
-        s = pd.Series(ret)
-        return np.column_stack([
-            s.rolling(warmup).std().to_numpy(),                             # 波动
-            s.rolling(warmup).mean().to_numpy(),                            # 趋势
-            np.log1p(v / pd.Series(v).rolling(warmup).mean().to_numpy()),   # 量能变化
-            np.sign(ret),                                                   # 方向
-        ])
-
-    @staticmethod
-    def _cohen_d(a, b):
-        a, b = a[np.isfinite(a)], b[np.isfinite(b)]
-        if len(a) < 5 or len(b) < 5:
-            return 0.0
-        sa, sb = np.std(a, ddof=1), np.std(b, ddof=1)
-        pooled = np.sqrt(((len(a) - 1) * sa ** 2 + (len(b) - 1) * sb ** 2) / (len(a) + len(b) - 2))
-        return 0.0 if pooled < 1e-12 else (np.mean(a) - np.mean(b)) / pooled
-
-    def compute(self, panel):
-        fv = np.asarray(panel, dtype=float)
-        if fv.ndim == 1:
-            fv = fv.reshape(-1, 1)
-        fv = np.nan_to_num(fv, nan=0.0, posinf=0.0, neginf=0.0)
-        if np.nanstd(fv) < 1e-10:
-            return -999.0
-        # ★ 维度哨兵: 特征长度必须等于行为矩阵行数，不等直接判废
-        if fv.shape[0] != self.behaviors.shape[0]:
-            return -999.0
-        # 取第 0 列做时序特征（单标的场景）
-        f = fv[:, 0]
-        med = np.median(f)
-        hi, lo = f >= med, f < med
-        # 区分度：特征高低段 → 截面行为差异
-        disc = float(np.mean([abs(self._cohen_d(self.behaviors[hi, k], self.behaviors[lo, k]))
-                              for k in range(self.behaviors.shape[1])]))
-        # 熵：分布信息量（防退化）
-        hist, _ = np.histogram(f, bins=20, density=True)
-        p = hist / (hist.sum() + 1e-12)
-        ent = float(-(p[p > 0] * np.log(p[p > 0])).sum() / np.log(20))
-        # 稳定性：lag-1 自相关
-        if len(f) > 2 and np.nanstd(f) > 1e-12:
-            stab = float(np.corrcoef(f[:-1], f[1:])[0, 1])
-        else:
-            stab = 0.0
-        stab = 0.0 if not np.isfinite(stab) else abs(stab)
-        wd, we, ws = self.w
-        return wd * disc + we * ent + ws * stab
+        if self.expected_len is not None and fv.shape[0] != self.expected_len:
+            return -999.0                                         # 纪律3 维度哨兵
+        # TODO(每任务重写): 占位评分 = 标准化后的日截面标准差均值，仅证明管线通。
+        # 换真实目标时保留上面纪律不动，只改这一行（记住量纲中性，见纪律 1）。
+        mu, sd = np.nanmean(fv), np.nanstd(fv)
+        fv = (fv - mu) / (sd + 1e-12)
+        return float(np.nanmean(np.nanstd(fv, axis=1)))
 
 
 # ══════════════════════════════════════════════════════════════
-# 模板 A — 标准 GP 搜索（IC 适应度）
+# 模板 A — GP v51 完整接线（搜索空间声明 + 契约1 种子）
 # ══════════════════════════════════════════════════════════════
-def template_a_gp_ic():
+def template_gp_search():
     data = make_panel()
-    fut = _future_returns(data)
 
     evaluator = make_evaluator(data)                  # ★ data 在此闭包
-    fitness = ICFitness(fut)
+    fitness = FitnessSkeleton()                       # 占位评分，真实任务换成你的目标
 
     # 权重聚焦：★ 6 个变量全写（否则未列的被禁用），AMOUNT/VOLUME 偏置
     tree_config = TreeGenConfig(
@@ -197,10 +128,10 @@ def template_a_gp_ic():
         tree_config=tree_config,
         evo_config=evo,
         seeds=seeds,
-        metric='ic_forward5',                         # 契约2 评分标签: {评分名}_{关键参数}
+        metric='dispersion_demo',                     # 契约2 评分标签: {评分名}_{关键参数}
         random_seed=42,
     )
-    print('[模板A GP 搜索]', engine.summary())
+    print('[模板A GP 完整接线]', engine.summary())
     engine.run(verbose=True)
 
     best = engine.best()
@@ -213,12 +144,13 @@ def template_a_gp_ic():
 
 
 # ══════════════════════════════════════════════════════════════
-# 模板 B — 描述性适应度搜索（不依赖未来收益）
+# 模板 B — 最小接线 + best() 为 None 的防御排查
 # ══════════════════════════════════════════════════════════════
-def template_b_descriptive():
+def template_gp_min():
     data = make_panel(n_days=400, n_symbols=10, seed=7)
     evaluator = make_evaluator(data)
-    fitness = DescriptiveFitnessDemo(data)
+    # 维度哨兵用法演示：实际任务中传未来收益/行为矩阵的行数（构造期闭包）
+    fitness = FitnessSkeleton(expected_len=data['CLOSE'].shape[0])
 
     tree_config = TreeGenConfig(
         var_weights={'CLOSE': 1, 'OPEN': 1, 'HIGH': 1, 'LOW': 1, 'VOLUME': 2, 'AMOUNT': 2},
@@ -228,21 +160,19 @@ def template_b_descriptive():
 
     engine = GPEngineV51(evaluator=evaluator, fitness=fitness,
                          tree_config=tree_config, evo_config=evo,
-                         metric='descriptive', random_seed=42)
+                         metric='dispersion_demo', random_seed=42)
     engine.run(verbose=False)
     best = engine.best()
     if best is None:
         # ★ fitness 内部异常被引擎静默吞成 -999（evaluator.py try/except），
-        #   症状是 best() 返回 None 而不是报错。调试法: 在引擎外对种群个体
-        #   手动跑两段式，让真实异常暴露。
+        #   症状是 best() 返回 None 而不是报错。换自定义评分后若触发本分支:
+        #   在引擎外对种群个体手动跑两段式，让真实异常暴露。
         probe = engine._pop[0]                      # 私有字段，仅调试用
         panel = evaluator(probe.tree)               # 半段1: 表达式 → 面板
         score = fitness.compute(panel)              # 半段2: 真实异常在此抛出
-        raise RuntimeError(f'模板B 全员 -999: 手动复现 compute={score!r}，'
-                           f'检查 fitness 维度/异常（见 DescriptiveFitnessDemo 文档串）')
-    print(f'\n[B] 描述性冠军: {best.expression_str}  fitness={best.fitness:.4f}')
-    print('    ⚠ 警惕自指平凡解：若冠军形如 log(log(VOLUME)) 只是复现某行为列，'
-          '需启用自指惩罚或换区分对象')
+        raise RuntimeError(f'全员 -999: 手动复现 compute={score!r}，'
+                           f'检查 fitness 维度/异常（见 FitnessSkeleton docstring 三条纪律）')
+    print(f'\n[B] 最小接线冠军: {best.expression_str}  fitness={best.fitness:.4f}')
     return engine
 
 
@@ -263,9 +193,9 @@ def template_c_verify(expr_str, data=None):
 
 if __name__ == '__main__':
     print('=' * 64)
-    eng_a = template_a_gp_ic()
+    eng_a = template_gp_search()
     print('=' * 64)
-    template_b_descriptive()
+    template_gp_min()
     print('=' * 64)
     template_c_verify(eng_a.best().expression_str)
     print('=' * 64)
