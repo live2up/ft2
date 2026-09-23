@@ -11,7 +11,7 @@ ft2-backtest 参考模板 — 可跑骨架（自包含，合成数据）
 
 通用铁律:
   1. 默认零费率！结论前必须 set_fee_config，否则高频策略虚高
-  2. 信号必须 shift(1) 防前视
+  2. 信号口径：T 日收盘信号 → T 日收盘调仓（框架当 bar 价成交），信号勿额外 shift(1)——前视风险只在信号计算含未来数据
   3. signal dict 的 key 要转 .date()，否则与 context.now.date() 对不上（silent miss）
   4. 子目录脚本 to_notebook 必须传 base_dir
   5. 结论只引用 full 模式；WF 是唯一尺子
@@ -83,7 +83,7 @@ def _sig_map(series):
 class TimingStrategy:
     """信号择时：sig>0 满仓，否则空仓。
 
-    信号在 __init__ 传入（预先算好并 shift(1)），on_bar 只做执行。
+    信号在 __init__ 传入（预计算：T 日收盘值挂 T 日，框架 T 收盘调仓），on_bar 只做执行。
     """
 
     def __init__(self, sig_map, symbol, note=''):
@@ -118,11 +118,11 @@ class TimingStrategy:
 
 
 def template_a_timing(symbol='399317.SZ', name='国证A指'):
-    """路径 A 完整链路：数据 → 信号(shift) → 回测 → 指标 → notebook 报告。"""
+    """路径 A 完整链路：数据 → 信号(对齐) → 回测 → 指标 → notebook 报告。"""
     df = make_ohlcv()
 
-    # 1. 信号：20 日动量，★ shift(1) 防前视
-    signal = (df['close'] / df['close'].shift(20) - 1).shift(1)
+    # 1. 信号：20 日动量，★ T 日收盘值挂 T 日（框架 T 收盘调仓，无前视，勿额外 shift）
+    signal = df['close'] / df['close'].shift(20) - 1
     sig = _sig_map(signal)
 
     # 2. 回测（带真实费率 + 基准）
@@ -148,7 +148,7 @@ def template_a_timing(symbol='399317.SZ', name='国证A指'):
             "## 策略自述\n- 信号: 20 日动量（close / close.shift(20) − 1）\n"
             "- 执行: 信号 >0 满仓，否则空仓\n- 费率: 万3 + 千1 + 最低 5 元"),
         footer=lambda nb: nb.markdown(
-            "## 结论\n- 信号: 20日动量, shift(1) 防前视\n- 含真实费率"),
+            "## 结论\n- 信号: 20日动量, T 收盘信号 T 收盘调仓（无前视）\n- 含真实费率"),
         base_dir=OUTPUT_DIR)
 
 
@@ -164,9 +164,9 @@ def template_b_rotation(symbols=('A.SZ', 'B.SZ', 'C.SZ', 'D.SZ', 'E.SZ'), top_n=
     for s, df in assets.items():
         vbt.add_data(s, df)
 
-    # panel: index=日期, columns=品种, 值越大越好（20日动量, 已 shift 防前视）
+    # panel: index=日期, columns=品种, 值越大越好（20日动量, T 日收盘值挂 T 调仓日）
     panel = pd.DataFrame(
-        {s: (assets[s]['close'] / assets[s]['close'].shift(20) - 1).shift(1)
+        {s: assets[s]['close'] / assets[s]['close'].shift(20) - 1
          for s in symbols}
     ).dropna()
 
@@ -206,7 +206,7 @@ def template_d_walkforward(symbol='399317.SZ', segments=(('2Y', 504), ('1Y', 252
     用户实测教训: 05-a 冠军 ts_rsq(VOLUME,10) 全样本 1.047 → WF 后 0.567 塌方。
     """
     df = make_ohlcv(1000)
-    signal = (df['close'] / df['close'].shift(20) - 1).shift(1)
+    signal = df['close'] / df['close'].shift(20) - 1
     sig = _sig_map(signal)
 
     rows = []
