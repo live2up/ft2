@@ -409,7 +409,7 @@ v5 从 v4 原样迁移，核心变化仅为 AST 源路径：
 ## 注意事项
 
 - **v5 主力**：`from signals.v5 import Expression, SigEngine`，直连 utils.ast.v2
-- utils/ast/v1 **🔒 冻结**，仅供历史检验，新代码禁止引用
+- utils/ast/v1 已删除（2026-09-25，全库零依赖后移除），新代码一律 `utils.ast.v2`
 - v4 **🔒 冻结**，仅含兼容重导出壳，仅供历史检验
 - v3 已删除（2026-09-10），自研 Parser/FeatureSpace/Pipeline/Scoring/Monitor 均被 v5 替代
 - `evaluate_panel()` 确保索引对齐到 data 尾部
