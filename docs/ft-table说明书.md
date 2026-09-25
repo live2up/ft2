@@ -327,7 +327,7 @@ const MOVE_THRESHOLD = 25;                   // 移动阈值（像素）
 | `end` | `Number` | `-1` | 结束列索引（1-based）<br>• 正数：从左到右第 N 列<br>• 负数：从右到左计算，如 `-2` 表示倒数第 2 列 |
 | `exclude` | `Array` | `[]` | 排除的列索引数组（1-based，支持负数）<br>• `[5, 6]` 排除第 5、6 列<br>• `[-1]` 排除最后一列 |
 | `columns` | `Array` | `null` | 直接指定应用热力图的列名数组（优先级最高）<br>• `['change', 'volume']` 仅对这两列应用 |
-| `colors` | `Array` | `['#2196f3', '#fff', '#f44336']` | 自定义颜色数组<br>• 2 色：`['#e3f2fd', '#1565c0']` 浅蓝→深蓝<br>• 3 色：`['#2196f3', '#fff', '#f44336']` 蓝→白→红（默认，A 股配色） |
+| `colors` | `Array` | `['#2196f3', '#fff', '#f44336']` | 自定义颜色数组<br>• 2 色：`['#e3f2fd', '#1565c0']` 浅蓝→深蓝<br>• 3 色：`['#2196f3', '#fff', '#f44336']` 蓝→白→红（**组件默认色**；⚠ 非 A 股涨跌惯例，涨跌数据请显式用 `['#4caf50', '#fff', '#f44336']` 绿→白→红） |
 | `axis` | `String` | `'column'` | 归一化方式<br>• `'column'`：每列独立归一化（默认）<br>• `'table'`：全表统一归一化 |
 | `excludeRows` | `Array` | `[]` | 排除参与计算的行索引（支持负数）<br>• `[-1]` 排除最后一行（汇总行）<br>• `[0]` 排除第一行<br>• `[-1, -2]` 排除最后两行 |
 
@@ -369,8 +369,12 @@ colors: ['#e3f2fd', '#1565c0']  // 浅蓝→深蓝
 
 **3 色渐变**（低→中→高）：
 ```javascript
-colors: ['#2196f3', '#fff', '#f44336']  // 蓝→白→红（A 股配色：红涨蓝跌）
+colors: ['#2196f3', '#fff', '#f44336']  // 蓝→白→红（组件默认色）
+colors: ['#4caf50', '#fff', '#f44336']  // 绿→白→红（A 股涨跌惯例：红涨绿跌）
 ```
+
+> ⚠️ 组件默认色的红端在"高值"、蓝端在"低值"，**不符合 A 股红涨绿跌惯例**；
+> 涨跌 / 收益类数据请显式改用 `['#4caf50', '#fff', '#f44336']`（绿→白→红）。
 
 ---
 
@@ -500,10 +504,10 @@ export default {
         { field: 'month', title: '月涨跌', width: 90 },
         { field: 'quarter', title: '季涨跌', width: 90 }
       ],
-      // 从第 2 列开始应用热力图，使用 A 股配色（红涨蓝跌）
+      // 从第 2 列开始应用热力图；涨跌数据用 A 股配色（红涨绿跌）
       heatmapConfig: {
         start: 2,
-        colors: ['#2196f3', '#fff', '#f44336']
+        colors: ['#4caf50', '#fff', '#f44336']
       }
     };
   }
@@ -534,9 +538,9 @@ export default {
         // 净值列共享色阶
         { field: 'nav1', title: '净值1', heatmap: { group: 'nav' } },
         { field: 'nav2', title: '净值2', heatmap: { group: 'nav' } },
-        // 收益率列共享色阶，使用 A 股配色
-        { field: 'return1', title: '收益1', heatmap: { group: 'return', colors: ['#2196f3', '#fff', '#f44336'] } },
-        { field: 'return2', title: '收益2', heatmap: { group: 'return', colors: ['#2196f3', '#fff', '#f44336'] } }
+        // 收益率列共享色阶，使用 A 股配色（红涨绿跌）
+        { field: 'return1', title: '收益1', heatmap: { group: 'return', colors: ['#4caf50', '#fff', '#f44336'] } },
+        { field: 'return2', title: '收益2', heatmap: { group: 'return', colors: ['#4caf50', '#fff', '#f44336'] } }
       ]
     };
   }

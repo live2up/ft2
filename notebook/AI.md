@@ -204,17 +204,19 @@ heatmap={
     'axis': 'column' # 'column'=每列独立归一化 / 'table'=全表统一
 }
 
-# 场景1：收益矩阵 → column 模式（每列独立看涨跌）
-heatmap={'start': 2, 'axis': 'column'}
-# 效果：收益%列 红涨绿跌，换手率列 深浅看活跃度，各自独立
+# 场景1：收益矩阵 → column 模式 + A 股涨跌配色（每列独立看涨跌）
+heatmap={'start': 2, 'axis': 'column', 'colors': ['#4caf50', '#fff', '#f44336']}
+# 效果：收益%列 红涨绿跌；非方向列（换手率等）可另配单色深浅
 
 # 场景2：因子暴露 → table 模式（全表统一比较强度）
 heatmap={'start': 1, 'axis': 'table', 'colors': ['#fff', '#ff9800']}
 # 效果：全局按强度着色，发现最强/最弱因子
 
 # 场景3：自定义配色
-heatmap={'start': 2, 'colors': ['#2196f3', '#fff', '#f44336']}  # 蓝→白→红（A股风格）
-heatmap={'start': 2, 'colors': ['#4caf50', '#fff', '#f44336']}  # 绿→白→红
+heatmap={'start': 2, 'colors': ['#4caf50', '#fff', '#f44336']}  # A 股涨跌惯例：绿→白→红（跌绿涨红）
+heatmap={'start': 2, 'colors': ['#fff', '#1565c0']}             # 2 色渐变：浅→深（单调强度）
+# 组件默认色是 ['#2196f3', '#fff', '#f44336']（蓝→白→红）——不是 A 股惯例，涨跌数据勿照抄
+# colors 长度 2 = 双色渐变（低→高）；3 = 三色渐变（低→中→高，中间为白/中性色）
 
 # 何时用 heatmap：
 # ✅ 数据列 ≥ 3 且有数值列（收益率、因子值、权重等）
@@ -657,7 +659,7 @@ nb.export_html()
 |------|--------|---------|------|------|
 | 持仓明细 | `left:2` | `start:3` column | `{size:20}` | 代码+名称固定，盈亏列着色 |
 | 交易记录 | — | — | `{size:20}` | 纯文本为主，不需要冻结 |
-| 行业轮动矩阵 | `left:1` | `start:2,end:-1` column | False | 行业名固定，收益列红涨绿跌 |
+| 行业轮动矩阵 | `left:1` | `start:2,end:-1` column | False | 行业名固定，收益列配 `colors` 绿→白→红（红涨绿跌） |
 | 因子暴露分析 | `left:1` | `start:2` table | False | 全表统一比较，找最强因子 |
 | 选股结果 | `left:2` | `start:3,end:5` column | `{size:20}` | 多列数值指标着色 |
 | 绩效汇总（≤10行） | — | — | False | 行少直接展示，不用分页 |
@@ -665,6 +667,7 @@ nb.export_html()
 **推荐原则：**
 - 标识列（代码/名称/日期）→ freeze 左冻结
 - 数值列 ≥ 3 → heatmap 着色，`axis: 'column'` 最常见
+- 涨跌类数值列 → `colors` 用绿→白→红（红涨绿跌）；强度类用单色深浅
 - 汇总/合计列 → `end: -1` 排除，不参与着色
 - 行数 ≤ 20 → `page: False`，一眼看完
 - freeze + heatmap 组合是最出彩的表格用法
