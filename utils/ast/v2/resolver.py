@@ -26,7 +26,10 @@ import numpy as np
 from typing import Dict, Set, Optional
 
 from .registry import FUNC_REGISTRY
-from .dsl import normalize_data_keys, evaluate, eval_colwise, cross_sectional_rank
+from .dsl import (
+    normalize_data_keys, evaluate, eval_colwise, cross_sectional_rank,
+    _eval_call_args,
+)
 
 # ============================================================
 # 截面函数检测 — 运行时动态查询 FUNC_REGISTRY (支持热注册)
@@ -62,14 +65,29 @@ class CsResolver:
         self._T = 0
         self._N = 0
 
-    def resolve(self, tree: ast.Expression, data: Dict[str, np.ndarray]) -> np.ndarray:
-        """解析 AST 中所有截面函数 → 截面排名 ndarray(T,N)
+    def resolve(self, tree: ast.Expression, data: Dict[str, np.ndarray], *,
+                ranked: bool = True, strict: bool = False) -> np.ndarray:
+        """解析 AST 中所有截面函数 → ndarray
+
+        Args:
+            ranked: True  → 截面排名 (0,1]（外层 cs_rank 剥离，由最终排名替代）
+                    False → 排名前原值（cs_* 变换照常生效；外层 cs_rank 是
+                            表达式的一部分，保留不剥离）
+            strict: True  → 列求值失败立即抛出（带列号，调试用）
+                    False → 失败列置 NaN（批量搜索默认）
+
+        [收口] 2026-09-28 架构收口: 本方法成为 eval_panel 门面（runtime.py）
+          的唯一执行路径。外部消费方一律经 utils.ast.v2.eval_panel 取值，
+          不再直接实例化 CsResolver（signals/v5 · factor/v6 旧直调已迁移）。
+        [修复] 2026-09-28 P2-N19 同源: ranked 参数消除 unranked 2D 求值只能
+          绕行 eval_colwise 的限制——cs_* 表达式此前在该旁路上于 1D 列退化
+          全 NaN（factor/v6.evaluate 的静默陷阱），现 cs_ 变换照常生效。
 
         流程:
           1. 规范化数据 key, 检测维度
-          2. 剥离外层 cs_rank (最终排名替代)
-          3. 无截面函数 → 逐列求值 + 截面排名
-          4. 有截面函数 → 单遍 bottom-up 替换 → 逐列求值 + 截面排名
+          2. 排名模式剥离外层 cs_rank (最终排名替代)
+          3. 无截面函数 → 逐列求值 (+可选截面排名)
+          4. 有截面函数 → 单遍 bottom-up 替换 → 逐列求值 (+可选截面排名)
         """
         data_norm = self._normalize_data(data)
         if self._N == 0:
@@ -81,8 +99,9 @@ class CsResolver:
 
         self._counter = 0
 
-        # Step 0: 剥离外层 cs_rank (resolve 返回值总是截面排名, 外层 cs_rank 冗余)
-        is_outer_cs_rank = _is_outer_cs_rank_call(tree)
+        # Step 0: 剥离外层 cs_rank (仅排名模式——最终排名已覆盖其语义;
+        #         unranked 模式下外层 cs_rank 是表达式的一部分, 保留)
+        is_outer_cs_rank = ranked and _is_outer_cs_rank_call(tree)
         if is_outer_cs_rank:
             work_tree = ast.Expression(body=tree.body.args[0])
         else:
@@ -90,9 +109,9 @@ class CsResolver:
 
         # Step 1: 检测截面函数存在性
         if not _has_any_cs(work_tree):
-            # 路径A: 无截面函数 → 逐列求值 + 截面排名
-            vals = eval_colwise(work_tree, data_norm, self._T, self._N)
-            return cross_sectional_rank(vals)
+            # 路径A: 无截面函数 → 逐列求值 (+可选截面排名)
+            vals = eval_colwise(work_tree, data_norm, self._T, self._N, strict=strict)
+            return cross_sectional_rank(vals) if ranked else vals
 
         # 路径B: 有截面函数 → 单遍 bottom-up 替换
         work_tree_copy = copy.deepcopy(work_tree)
@@ -102,9 +121,9 @@ class CsResolver:
         resolved_tree = transformer.visit(work_tree_copy)
         ast.fix_missing_locations(resolved_tree)
 
-        # 最终: 逐列求值替换后的 AST + 截面排名
-        vals = eval_colwise(resolved_tree, current_data, self._T, self._N)
-        return cross_sectional_rank(vals)
+        # 最终: 逐列求值替换后的 AST + 可选截面排名
+        vals = eval_colwise(resolved_tree, current_data, self._T, self._N, strict=strict)
+        return cross_sectional_rank(vals) if ranked else vals
 
     def _normalize_data(self, data: Dict[str, np.ndarray]) -> Dict[str, np.ndarray]:
         """[重构] 2026-06-22 复用 utils/ast normalize_data_keys"""
@@ -137,7 +156,11 @@ class CsResolver:
         # 应用截面变换 — 统一从注册表获取 (cs_rank/cs_zscore/cs_scale/...)
         fn = FUNC_REGISTRY.get(func_name)
         if fn is not None:
-            result = np.asarray(fn(inner_vals), dtype=float)
+            # [修复] 2026-09-28 P1-N1: 透传额外实参 (std/scale/use_std/q)。
+            #   此前只传面板, registry 声明的 param_ranges 被静默丢弃
+            #   → GP 生成的 cs_winsorize(X, 3.91) 实际按默认 4.0 评估, 搜索空间失真。
+            extra_args, extra_kwargs = _eval_call_args(node, data, skip=1)
+            result = np.asarray(fn(inner_vals, *extra_args, **extra_kwargs), dtype=float)
         else:
             result = inner_vals
 

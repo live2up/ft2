@@ -111,6 +111,10 @@ class FunctionSpec:
 
 FUNC_REGISTRY: Dict[str, FunctionSpec] = {}
 FUNC_CATEGORIES: Dict[str, List[str]] = {}
+# [修复] 2026-09-28 P2-N6: 宏命名空间字典前置定义——register() 现需对它做
+#   增量同步, 而下方 90 个内置 register 调用执行于原定义位置(~L466)之前。
+#   语义说明见文件后部「宏编译命名空间」段。
+_MACRO_NAMESPACE: Dict[str, Any] = {}
 # ══════════════════════════════════════════════════════════════════════════
 # [重构] 2026-09-14 分类体系: 技术来源分类 → 8 个场景分类 + 1 隔离标记
 # ══════════════════════════════════════════════════════════════════════════
@@ -278,10 +282,21 @@ def register(name: str, impl, category: str, *,
         data_vars=data_vars, description=desc,
         macro_body=macro_body,
     )
+    # [修复] 2026-09-28 P2-N4: 覆盖注册先清旧分类——同名函数此前可同时挂在
+    #   两个分类下（GP 权重池双名额 = 变相加权；LLM 语法出口重复列出）
+    for _names in FUNC_CATEGORIES.values():
+        if name_lower in _names:
+            _names.remove(name_lower)
     if category not in FUNC_CATEGORIES:
         FUNC_CATEGORIES[category] = []
     if name_lower not in FUNC_CATEGORIES[category]:
         FUNC_CATEGORIES[category].append(name_lower)
+    # [修复] 2026-09-28 P2-N6: 增量同步宏命名空间——旧实现仅首个宏注册时
+    #   快照一次, 此后热注册的原语对宏体不可见（宏编译通过、调用期 NameError,
+    #   错误延迟到运行期）。命名空间未初始化时跳过（下次 _get_macro_namespace
+    #   会从 FUNC_REGISTRY 全量快照, 自然包含本条目）。
+    if _MACRO_NAMESPACE:
+        _MACRO_NAMESPACE[name_lower] = func
 
 
 # ============================================================
@@ -463,7 +478,8 @@ def _register_builtin_macros() -> None:
 #   禁止: 在阶段2 (GP 运行中) 动态注册新宏 → 会触发写竞态
 #   本约定由使用方保证, 不加运行时 assert (避免过度工程化)。
 
-_MACRO_NAMESPACE: Dict[str, Any] = {}
+# [修复] 2026-09-28 P2-N6: 字典本体已前置定义至 FUNC_REGISTRY 旁(L114 附近),
+#   因 register() 的增量同步运行于 90 个内置注册调用期间, 早于本段。
 
 
 def _get_macro_namespace() -> Dict[str, Any]:
@@ -836,12 +852,18 @@ def register_macro(
 
 
 def unregister_function(name: str) -> bool:
-    """注销自定义函数，返回是否成功。"""
+    """注销自定义函数，返回是否成功。
+
+    [修复] 2026-09-28 P2-N4/P2-N6:
+      · 清理全部分类（原 break 只清一个, 覆盖注册过的函数会留幽灵条目,
+        LLM 语法出口会列出已注销函数 → LLM 生成即被 parse 拒绝）
+      · 同步清理宏命名空间（原残留导致已注销函数在宏体内"借尸还魂"）
+    """
     name_lower = name.lower()
     removed = FUNC_REGISTRY.pop(name_lower, None) is not None
     if removed:
         for cat_names in FUNC_CATEGORIES.values():
             if name_lower in cat_names:
                 cat_names.remove(name_lower)
-                break
+        _MACRO_NAMESPACE.pop(name_lower, None)
     return removed

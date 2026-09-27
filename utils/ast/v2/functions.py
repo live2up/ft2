@@ -1223,8 +1223,16 @@ def ts_zscore(x, d):
     return _ts_zscore_core(np.asarray(x, float), int(d))
 
 def ts_autocorr(x, lag, d):
-    """[新增] 2026-07-10 滚动自相关系数: x 与其 lag 期延迟值的 Pearson 相关系数"""
-    return _ts_autocorr_core(np.asarray(x, float), int(lag), _validate_window(d, 'ts_autocorr'))
+    """[新增] 2026-07-10 滚动自相关系数: x 与其 lag 期延迟值的 Pearson 相关系数
+    [修复] 2026-09-28 P2-N5: lag 未校验——lag=0 时 x 与自身相关恒返回 1.0
+      (虚假"完美自相关"), 手写/LLM 路径无 param_pool 设防, 必须显式拒绝"""
+    lag = int(lag)
+    if lag < 1:
+        raise ValueError(
+            f"延迟参数 lag={lag} 无效, 必须 >= 1 (函数: ts_autocorr; "
+            f"lag=0 即与自身相关, 恒返回 1)"
+        )
+    return _ts_autocorr_core(np.asarray(x, float), lag, _validate_window(d, 'ts_autocorr'))
 
 def ts_step(x, d):
     """[新增] 2026-07-10 窗口内符号持续性: 是否所有值都 >= 0 (从未翻转为负)"""

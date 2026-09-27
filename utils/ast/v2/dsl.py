@@ -126,13 +126,31 @@ FORBIDDEN_NODE_TYPES = frozenset(_FORBIDDEN_TYPES)
 # 运算符映射
 # ============================================================
 
+def _safe_div(a, b):
+    """安全除法: 分母 |b|<=1e-10 或 NaN → NaN
+
+    [修复] 2026-09-28 P1-N2: 旧实现 np.where(np.abs(b) > 1e-10, a / b, 0.0)
+      对 NaN 分母输出 0.0——停牌日 (VOLUME/AMOUNT=NaN) 的比率因子被伪装成
+      0 参与截面排名, 与第一轮 P0-1 假信号同源。现对齐 WQ101: 缺失/未定义
+      一律传播 NaN; 除零同样 → NaN (0 不是合法商, 0.0 填充属静默算错)。
+      与 functions.ts_roc 的 a / np.where(np.abs(b) > 1e-10, b, np.nan) 同构。
+    """
+    return a / np.where(np.abs(b) > 1e-10, b, np.nan)
+
+
+def _safe_mod(a, b):
+    """安全取模: 分母 |b|<=1e-10 或 NaN → NaN (errstate 抑制 both-branch 求值警告)"""
+    with np.errstate(invalid='ignore', divide='ignore'):
+        return np.where(np.abs(b) > 1e-10, a % b, np.nan)
+
+
 BINOP_MAP = {
     ast.Add:      operator.add,
     ast.Sub:      operator.sub,
     ast.Mult:     operator.mul,
-    ast.Div:      lambda a, b: np.where(np.abs(b) > 1e-10, a / b, 0.0),
-    ast.FloorDiv: lambda a, b: np.floor(np.where(np.abs(b) > 1e-10, a / b, 0.0)),
-    ast.Mod:      lambda a, b: np.where(np.abs(b) > 1e-10, a % b, 0.0),
+    ast.Div:      _safe_div,
+    ast.FloorDiv: lambda a, b: np.floor(_safe_div(a, b)),
+    ast.Mod:      _safe_mod,
     ast.Pow:      lambda a, b: np.power(np.clip(a, -1e6, 1e6), np.clip(b, -10, 10)),
 }
 
@@ -275,6 +293,24 @@ def _unwrap_scalar(val: np.ndarray):
         return int(v)
     return v
 
+def _eval_call_args(node: ast.Call, data: Dict[str, np.ndarray],
+                    skip: int = 0):
+    """求值函数调用的实参 (位置 + 关键字), 标量自动解包为 Python 原生类型。
+
+    [新增] 2026-09-28 P1-N1: 抽出"实参求值 + 标量解包"规则, 供 CsResolver 的
+      cs_* 派发复用。resolver 此前手写副本只传首个数据参, args[1:] 与 keywords
+      被静默丢弃 → registry 声明的 param_ranges (cs_winsorize.std / cs_scale.scale)
+      在 resolver 路径失效, GP 搜索空间与评估空间不一致。
+
+    Args:
+        skip: 跳过的前导位置参数个数 (cs_* 首参为已单独按 2D 面板求值的输入)。
+    """
+    args = [_unwrap_scalar(_eval_node(a, data)) for a in node.args[skip:]]
+    kwargs = {kw.arg: _unwrap_scalar(_eval_node(kw.value, data))
+              for kw in node.keywords}
+    return args, kwargs
+
+
 def evaluate(tree: ast.Expression, 
              data: Dict[str, np.ndarray]) -> np.ndarray:
     """
@@ -383,17 +419,8 @@ def _eval_node(node: ast.AST, data: Dict[str, np.ndarray]) -> np.ndarray:
             raise DSLSecurityError(f"未注册的函数: {func_name}")
         
         func = FUNC_REGISTRY[func_name]
-        # 位置参数（自动解包标量数组为 Python 原生类型）
-        args = []
-        for arg_node in node.args:
-            val = _eval_node(arg_node, data)
-            args.append(_unwrap_scalar(val))
-        # 关键字参数
-        kwargs = {}
-        for kw in node.keywords:
-            val = _eval_node(kw.value, data)
-            kwargs[kw.arg] = _unwrap_scalar(val)
-        
+        args, kwargs = _eval_call_args(node, data)
+
         return func(*args, **kwargs)
     
     raise DSLSecurityError(f"未处理的节点类型: {type(node).__name__}")

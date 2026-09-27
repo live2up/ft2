@@ -2,30 +2,34 @@
 utils/ast — 公共 AST 基础设施 (signals 和 factor 模块共享)
 
 ═══════════════════════════════════════════════════════════════
-架构 (5 个实质文件):
+架构 (6 个实质文件 + 描述表):
 
-  1. 语法层  (dsl.py)        → 定义"能写什么"
+  0. 门面    (runtime.py)     → 消费方唯一入口
+     eval_panel()          — 维度分流 / NaN 政策 / cs_ 派发 / 截面排名 收口
+                             ([新增] 2026-09-28 架构收口, 消费方禁 reach-in)
+
+  1. 语法层  (dsl.py)        → 定义"能写什么" + 1D 求值底层
      parse_expression()    — Python AST 解析 (白名单/黑名单安全校验)
-     evaluate()            — 递归求值 AST 节点
-     eval_colwise()        — 面板逐列求值 (2D 安全)
-     cross_sectional_rank()— 截面排名 0~1
+     evaluate()            — 递归求值 AST 节点 (单品种 1D 公开底层)
+     eval_colwise()        — 面板逐列求值 (2D 安全; 经门面使用)
+     cross_sectional_rank()— 截面排名 0~1 (经门面使用)
      normalize_data_keys() — 数据键 ALL_CAPS 规范化
 
-  2. 原语+变量层  (functions.py)  → 定义"能算什么"+"能引用什么"
-     FUNC_REGISTRY          — 90 函数（8 场景分类 + diagnostic 隔离标记）
-                              ([新增] 2026-09-14 granger_f 因果检验 → diagnostic 隔离;
-                               [删除] 2026-09-14 清理 4 个旧名别名, 条目 94 → 90;
-                               [重构] 2026-09-14 分类体系: 技术来源分类 → 8 场景分类,
-                                      迁移对照见 registry.py 顶部注释)
-     FunctionSpec           — 函数元数据 (category/data_args/param_pool/param_ranges)
-     ParamRange             — 参数值域约束 (dtype/min/max/pool)
-     FUNC_CATEGORIES        — 按分类索引（8 场景分类 + diagnostic）
+  2. 原语+变量层  (registry.py + functions.py + descriptions.py)
+     registry.py           — FunctionSpec/FUNC_REGISTRY/register/宏引擎/变量表
+                             ([重构] 2026-07-15 方案E 融合注册/宏/变量层)
+     functions.py          — numba 纯计算实现 (~90 原语)
+     descriptions.py       — 原语描述集中表 (100% 覆盖, register 内兜底合并)
+     FUNC_REGISTRY         — 90 函数（8 场景分类 + diagnostic 隔离标记）
+     FunctionSpec          — 函数元数据 (category/data_args/param_pool/param_ranges)
+     ParamRange            — 参数值域约束 (dtype/min/max/pool)
+     FUNC_CATEGORIES       — 按分类索引（8 场景分类 + diagnostic）
     CATEGORY_TITLES/NOTES  — 分类中文标题/说明（唯一来源，供手册与 LLM 语法出口）
-     VALID_VAR_PREFIXES     — 70+ 合法变量前缀
-     VAR_CATEGORIES         — 按类别索引
+     VALID_VAR_PREFIXES    — 70 合法变量前缀
+     VAR_CATEGORIES        — 按类别索引
 
-  3. 编排层  (resolver.py)   → 截面函数嵌套解算
-     CsResolver.resolve()   — 单遍 bottom-up AST 变换
+  3. 编排层  (resolver.py)   → 截面函数嵌套解算 (eval_panel 的内部策略)
+     CsResolver.resolve()  — 单遍 bottom-up AST 变换 (ranked/strict 可调)
      自动发现 cs_* 前缀函数, 处理任意深度嵌套/组合
 
   4. 规格层  (spec.py)       → AST 构建+表达式基类
@@ -35,10 +39,7 @@ utils/ast — 公共 AST 基础设施 (signals 和 factor 模块共享)
      describe_expression()  — 表达式结构化描述 (供 LLM)
      grammar_spec_for_llm() — 语法规格 (供 LLM prompt)
 
-  兼容层: variables.py (内容已并入 functions.py, 仅 re-export)
-  宏定义层: macros.py (引擎逻辑) + functions.py 模块十二 (内置宏注册)
-
-  依赖方向: 语法 ← 原语+变量 ← 编排 ← 规格
+  依赖方向: 语法 ← 原语+变量 ← 编排 ← 规格; 门面(runtime)在编排之上
 ═══════════════════════════════════════════════════════════════
 
 命名约定 (对齐 WQ101 行业标准):
@@ -48,8 +49,13 @@ utils/ast — 公共 AST 基础设施 (signals 和 factor 模块共享)
   统计:   样本 ddof=1         ts_std, ts_skew, cs_zscore
 
 [重构] 2026-06-22 从 signals/v4 和 factor/v4 提取到 utils 公共层
-[重构] 2026-07-08 合并 variables.py→functions.py, expr_base.py→spec.py, 删除 registry.py
+[重构] 2026-07-08 合并 variables.py→functions.py, expr_base.py→spec.py
+[收口] 2026-09-28 新增 runtime.eval_panel 门面; signals/v5·factor/v6 求值
+        路径迁移至门面, CsResolver 降级为内部策略 (P2-N19/N20 同步修复)
 """
+
+# ── 门面 (runtime.py) — 消费方唯一求值入口 ──
+from .runtime import eval_panel
 
 # ── 语法层 (dsl.py) ──
 from .dsl import (
@@ -100,6 +106,9 @@ from .spec import (
 )
 
 __all__ = [
+    # runtime — 门面 (消费方唯一求值入口)
+    'eval_panel',
+
     # dsl — 语法层
     'parse_expression', 'evaluate', 'validate_expression',
     'get_variables', 'get_functions',

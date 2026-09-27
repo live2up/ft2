@@ -10,7 +10,8 @@ from typing import Dict, List
 
 from utils.ast.v2.spec import AstExpression
 from utils.ast.v2.dsl import evaluate
-from utils.ast.v2 import CsResolver, normalize_data_keys
+# [收口] 2026-09-28 求值路径迁移至 eval_panel 门面；CsResolver 降级为门面内部策略
+from utils.ast.v2 import normalize_data_keys, eval_panel
 
 
 class Expression(AstExpression):
@@ -77,52 +78,46 @@ class Expression(AstExpression):
 
         return panel
 
-    def rank_panel(self, assets: Dict[str, pd.DataFrame],
-                   align: str = 'inner') -> pd.DataFrame:
-        """
-        多品种批量求值 + 截面排名（一步到位）
+    def rank_panel(self, assets: Dict[str, pd.DataFrame]) -> pd.DataFrame:
+        """多品种批量求值 + 截面排名（一步到位）
 
         Returns:
-            DataFrame(index=日期, columns=品种代码)，值为 0~1 截面百分位排名
+            DataFrame(index=公共日期, columns=品种代码)，值为 (0,1] 截面排名
+
+        [收口] 2026-09-28 P2-N19: 旧双分支（无 cs_ → scipy rankdata average +
+        逐列 dropna 交集；有 cs_ → CsResolver min + 保留 NaN）合并为
+        eval_panel 单一路径——同一 API 不再因表达式是否含 cs_ 而改变排名口径
+        与输出行数。行为变化（审核建议项，版本切点 2026-09-28）：
+          ① 并列值排名口径 average → min（对齐 _cs_rank_core / WQ）
+          ② 对齐保留 NaN（冷启动行不再被整行剔除，输出行数 = 公共日期数）
+          ③ align 参数硬删除（旧 'inner' 逐列 dropna 语义取消；全库 grep
+             确认无调用方传该参数，factor/v5/llm.quick_rank_panel 调的是
+             factor/v5 自家 rank_panel，不受影响）
         """
-        if self._has_cs:
-            return self._rank_panel_via_csresolver(assets, align)
-
-        panel = self.evaluate_panel(assets, align=align)
-        from scipy.stats import rankdata
-        ranked = panel.copy()
-        for i in range(len(panel)):
-            row = panel.iloc[i].values
-            valid = ~np.isnan(row)
-            if valid.sum() > 0:
-                rk = rankdata(row[valid]) / valid.sum()
-                ranked.iloc[i, valid] = rk
-        return ranked
-
-    def _rank_panel_via_csresolver(self, assets: Dict[str, pd.DataFrame],
-                                    align: str = 'inner') -> pd.DataFrame:
-        """委托 CsResolver 正确处理截面函数 (需要完整2D面板)"""
         symbols = list(assets.keys())
 
         common_dates = assets[symbols[0]].index
         for sym in symbols[1:]:
             common_dates = common_dates.intersection(assets[sym].index)
         dates = sorted(common_dates)
+        idx = {sym: assets[sym].index.get_indexer(dates) for sym in symbols}
+
+        # 每品种构建数据字典（与 generate 同源，含 RETURNS/VWAP 等派生变量——
+        # 旧 cs 分支只查原始列，引用派生变量时整列 NaN，一并修复）
+        dicts = {sym: _build_data_dict(assets[sym], self.variables)
+                 for sym in symbols}
 
         panel_data = {}
         for var in self.variables:
             var_upper = var.upper()
             mat = np.full((len(dates), len(symbols)), np.nan)
             for j, sym in enumerate(symbols):
-                df = assets[sym]
-                col_map = {c.upper().strip(): c for c in df.columns}
-                col_name = col_map.get(var_upper, col_map.get(var_upper.lower()))
-                if col_name:
-                    mat[:, j] = df[col_name].reindex(dates).values.astype(float)
+                arr = dicts[sym].get(var_upper)
+                if arr is not None:
+                    mat[:, j] = np.asarray(arr, dtype=float)[idx[sym]]
             panel_data[var_upper] = mat
 
-        ranked = CsResolver().resolve(self._tree, panel_data)
-
+        ranked = eval_panel(self._tree, panel_data, ranked=True)
         return pd.DataFrame(ranked, index=dates, columns=symbols)
 
 

@@ -8,8 +8,8 @@ FactorExpression 是 AstExpression 的因子子类，在基类的解析+自省�
 增加 2D 面板 → ndarray(T,N) 的求值能力。
 
 职责:
-  - evaluate(data_dict)         → 逐列求值 ndarray(T,N)
-  - evaluate_ranked(data_dict)  → 截面排名 0~1  (委托 CsResolver)
+  - evaluate(data_dict)         → 原值 ndarray（cs_* 变换生效，未排名）
+  - evaluate_ranked(data_dict)  → 截面排名 0~1  (经 eval_panel 门面)
 
 对应的内部类 _ExpressionFromAST 是 GP 引擎使用的轻量包装器，
 接收已有 AST 树跳过 parse 步骤直接求值。
@@ -25,7 +25,9 @@ import ast
 import numpy as np
 from typing import Dict
 
-from utils.ast.v2 import AstExpression, CsResolver, normalize_data_keys, evaluate, eval_colwise
+# [收口] 2026-09-28 求值路径迁移至 eval_panel 门面（utils/ast/v2/runtime.py）：
+#   CsResolver/eval_colwise 降级为门面内部策略，消费方不再直接 import。
+from utils.ast.v2 import AstExpression, eval_panel
 
 
 class _ExpressionFromAST:
@@ -44,19 +46,13 @@ class _ExpressionFromAST:
         self.name = name
 
     def evaluate(self, data: Dict[str, np.ndarray]) -> np.ndarray:
-        """逐列求值 1D 或 2D 数据 → ndarray"""
-        data_norm = normalize_data_keys(data)
-        T, N = None, None
-        for v in data_norm.values():
-            if isinstance(v, np.ndarray) and v.ndim == 2:
-                T, N = v.shape
-                break
+        """直接求值 AST 树 → 1D 或 2D 原值
 
-        if N is None:
-            result = evaluate(self._tree, data_norm)
-            return np.nan_to_num(result, nan=0.0, posinf=0.0, neginf=0.0)
-
-        return eval_colwise(self._tree, data_norm, T, N)
+        [收口] 2026-09-28 改经 eval_panel 门面。
+        [修复] 2026-09-28 P2-N20: 1D 路径对齐 2D 口径——保留 NaN（缺失），
+          不再 nan_to_num 伪装 0（与自身 2D 路径矛盾的残留，审核建议项）。
+        """
+        return eval_panel(self._tree, data, ranked=False)
 
 
 class FactorExpression(AstExpression):
@@ -77,43 +73,23 @@ class FactorExpression(AstExpression):
     """
 
     def evaluate(self, data: Dict[str, np.ndarray]) -> np.ndarray:
-        """求值为 (T, N) ndarray（逐列求值，时序函数 1D 安全）
+        """求值 → 1D 数组或 (T, N) 面板（原值，未排名）
 
-        注意: 含截面函数的表达式请使用 evaluate_ranked()。
-        evaluate() 逐列求值, 截面函数收到 1D 数组会退化。
+        [收口] 2026-09-28 改经 eval_panel 门面，两处行为修正：
+          · 含 cs_* 的表达式不再需要绕行 evaluate_ranked——cs_ 变换在
+            unranked 模式下照常生效（旧版逐列退化全 NaN + 运行时警告，
+            陷阱已消除，警告随之删除）
+          · 1D 路径保留 NaN（P2-N20），不再 nan_to_num 伪装 0
         """
-        # 运行时警告: 含截面函数的表达式走错入口
-        if self._has_cs:
-            import warnings
-            warnings.warn(
-                f"FactorExpression.evaluate(): 表达式含截面函数, "
-                f"逐列求值会导致截面函数退化。请使用 evaluate_ranked()。"
-                f"\n  表达式: {self.expr_str[:80]}"
-            )
-        # 规范化数据
-        data_norm = normalize_data_keys(data)
-        T, N = None, None
-        for v in data_norm.values():
-            if isinstance(v, np.ndarray) and v.ndim == 2:
-                T, N = v.shape
-                break
-
-        # 1D
-        if N is None:
-            result = evaluate(self._tree, data_norm)
-            return np.nan_to_num(result, nan=0.0, posinf=0.0, neginf=0.0)
-
-        # 2D: 逐列求值
-        return eval_colwise(self._tree, data_norm, T, N)
+        return eval_panel(self._tree, data, ranked=False)
 
     def evaluate_ranked(self, data: Dict[str, np.ndarray]) -> np.ndarray:
         """截面排名求值 → 0~1 排名矩阵
 
-        委托给 CsResolver 单遍 bottom-up 解析器。
-        支持注册表中所有截面函数 (cs_rank/cs_zscore/cs_scale/...) 的嵌套/组合。
+        经 eval_panel 门面（ranked=True），支持注册表中所有截面函数
+        (cs_rank/cs_zscore/cs_scale/...) 的嵌套/组合。
 
         Returns:
             ndarray(T,N), 每行截面排名(pct, 0~1), 值越大排名越高
         """
-        data_norm = normalize_data_keys(data)
-        return CsResolver().resolve(self._tree, data_norm)
+        return eval_panel(self._tree, data, ranked=True)

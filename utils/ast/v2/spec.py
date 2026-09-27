@@ -349,7 +349,7 @@ AST_GRAMMAR_SPEC = """
 - `and` → 逐元素 minimum (两者都 >0 才为 1)
 - `or`  → 逐元素 maximum (任一 >0 即为 1)
 - `not` → 逐元素取反 (0→1, >0→0)
-- `/`   → 安全除法 (分母 ≈0 返回 0)
+- `/`   → 安全除法 (分母 ≈0 或缺失 → NaN, 对齐 WQ101)
 - `a if cond else b` → 逐元素选择
 
 ### 函数清单（按**搜索场景分类**；分类名即 `category_weights` / `weights` 的键）
