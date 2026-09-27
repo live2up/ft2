@@ -46,7 +46,7 @@ from typing import Dict, Optional, Any
 from dataclasses import asdict
 
 from .engine import Engine
-from .account import BenchHolder, ACCOUNT_TYPES, _normalize_fee_config
+from .account import BenchHolder, ACCOUNT_TYPES, _normalize_fee_config, _stock_fee
 from .storage import context
 from .analyzer import AccountAnalyzer
 
@@ -663,10 +663,13 @@ def run_vectorized(assets: Dict[str, pd.DataFrame], dates: pd.DatetimeIndex,
                 buy_val = sum((w - current_weights.get(c, 0.0)) * nav
                               for c, w in new_weights.items() if w > current_weights.get(c, 0.0))
                 if sell_val > 0:
-                    nav -= max(sell_val * fee['commission_rate'], fee['min_commission'])
-                    nav -= sell_val * fee['stamp_tax_rate']
+                    # [收口] 2026-09-27 走 account._stock_fee 唯一实现（round_digits=None 保持本路径历史不 round 口径）
+                    commission, stamp_tax = _stock_fee(sell_val, True, fee, round_digits=None)
+                    nav -= commission
+                    nav -= stamp_tax
                 if buy_val > 0:
-                    nav -= max(buy_val * fee['commission_rate'], fee['min_commission'])
+                    commission, _ = _stock_fee(buy_val, False, fee, round_digits=None)
+                    nav -= commission
 
             current_weights = new_weights
 

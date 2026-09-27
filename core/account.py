@@ -267,6 +267,36 @@ def _normalize_fee_config(fee_config: Optional[Dict]) -> Dict:
     return {**DEFAULT_FEE_CONFIG, **(fee_config or {})}
 
 
+def _stock_fee(amount: float, is_sell: bool, fee_config: Dict,
+               round_digits: Optional[int] = 2) -> Tuple[float, float]:
+    """股票/两融成交费**唯一实现**：佣金 + 印花税（[收口] 2026-09-27）。
+
+    收口前该公式在 6 处逐字重复（order_percent 预算 / _process_order ×2 / _credit_trade_fee /
+    _calc_future_commission 回退 / backtest.run_vectorized），"改一处忘五处"风险高。
+
+    返回 (commission, stamp_tax)。口径：
+      - 佣金 = max(round(成交额 × commission_rate, round_digits), min_commission)
+      - 印花 = round(成交额 × stamp_tax_rate, round_digits)，仅卖出；买入恒 0
+
+    Args:
+        amount: 成交额（**不含乘数**：期货回退分支亦传 price×volume，与历史一致）
+        is_sell: 是否卖出（决定是否计印花税）
+        fee_config: 已由 `_normalize_fee_config` 归一（键齐全）
+        round_digits: 2 = 账户层口径（逐项 round，与历史逐位一致）；
+                      None = 向量化路径口径（不 round，保持 run_vectorized 历史数值不变）
+    """
+    commission = amount * fee_config['commission_rate']
+    if round_digits is not None:
+        commission = round(commission, round_digits)
+    commission = max(commission, fee_config['min_commission'])
+    stamp_tax = 0.0
+    if is_sell:
+        stamp_tax = amount * fee_config['stamp_tax_rate']
+        if round_digits is not None:
+            stamp_tax = round(stamp_tax, round_digits)
+    return commission, stamp_tax
+
+
 # [新增] 2026-09-21 期货普遍保证金比例 —— 三级 fallback 的具名默认（国内商品/股指常见中枢）。
 #   [定位] 真实期货路径（后缀品种 + future_config['default_multiplier']）未显式给比例时用它；
 #   指数（futures 型）兜底仍为 1.0 = 1:1（做空探索口径不变；旋钮 future_config['default_margin_ratio']）。
@@ -614,10 +644,7 @@ class _OrderMixin:
         lot_size = self._get_lot_size(symbol)  # 品种自动识别交易单位
 
         if side == OrderSide.Buy:
-            commission = max(
-                round(order_amount * self.fee_config['commission_rate'], 2),
-                self.fee_config['min_commission']
-            )
+            commission, _ = _stock_fee(order_amount, False, self.fee_config)
             available_amount = order_amount - commission
             volume = int(available_amount / price)
             volume = int(volume / lot_size) * lot_size     # 对齐交易单位
@@ -728,7 +755,8 @@ class _OrderMixin:
     def _is_index(self, symbol: str) -> bool:
         """判断是否指数品种（通过品种分类器识别）
 
-        [新增] 2026-09-18 账户类型分流：futures 型（默认）下指数默认合约口径。
+        [新增] 2026-09-18 账户类型分流：futures 型下指数默认合约口径。
+        [修正] 2026-09-27 删去"（默认）"——默认账户类型自 2026-09-18 晚已改回 'stock'。
         """
         return classify_symbol(symbol) == 'index'
 
@@ -742,7 +770,7 @@ class _OrderMixin:
           修复后：future_config['contracts'] 的品种自动走合约路径，且因 run_fast 会把
           future_config 透传给新建的 FastAccount，full / fast 双模式行为一致。
         [新增] 2026-09-18 账户类型分流（docs §18.6）：
-          - futures 型（默认）：指数 = 合约口径（第 0 笔起，零注册/零声明）
+          - futures 型（显式声明）：指数 = 合约口径（第 0 笔起，零注册/零声明）
           - stock 型：指数走现货（复现旧行为）；期货品种由入口闸拒绝
           - 显式声明（_contracts / future_config['contracts']）在任何类型下都生效
         """
@@ -767,7 +795,7 @@ class _OrderMixin:
           - 三级：future_config 默认值兜底（无品种数据时统一乘数/保证金率，
                   需配置 default_multiplier 或 default_margin_ratio 才启用；
                   构造后缓存进 _contracts）
-          - [新增] 2026-09-18（[内联] 2026-09-20 已去工厂）：futures 型（默认）指数兜底 =
+          - [新增] 2026-09-18（[内联] 2026-09-20 已去工厂）：futures 型指数兜底 =
                   直接构造 ContractSpec（multiplier=1 / margin_ratio=1.0；旋钮 =
                   future_config['default_multiplier'] / ['default_margin_ratio']），
                   实现"指数零声明即合约口径"
@@ -906,11 +934,7 @@ class _OrderMixin:
 
         与股票路径同一 fee_config 费源；融券卖出按卖出收印花税（与普通卖出一致）。
         """
-        commission = max(
-            round(price * volume * self.fee_config['commission_rate'], 2),
-            self.fee_config['min_commission']
-        )
-        stamp_tax = round(price * volume * self.fee_config['stamp_tax_rate'], 2) if is_sell else 0.0
+        commission, stamp_tax = _stock_fee(price * volume, is_sell, self.fee_config)
         return round(commission + stamp_tax, 2)
 
     # ── 注册与解析 ──
@@ -1521,10 +1545,8 @@ class _OrderMixin:
         ps = self.fee_config.get('per_symbol', {}).get(symbol)
         if ps is None:
             # 无合约级配置 → 走默认（按成交金额，兼容旧配置）
-            return max(
-                round(price * volume * self.fee_config['commission_rate'], 2),
-                self.fee_config['min_commission']
-            )
+            commission, _ = _stock_fee(price * volume, False, self.fee_config)
+            return commission
 
         mode = ps.get('commission_mode', 'per_value')
         is_open = position_effect == PositionEffect.Open
@@ -1888,8 +1910,8 @@ class AccountManager(_OrderMixin):
         init_cash: float = 1e6,
         fee_config: Dict = None,
         future_config: Dict = None,
-        credit_config: Dict = None,
         account_type: str = 'stock',
+        credit_config: Dict = None,
     ):
         """
         初始化账户管理器
@@ -1904,15 +1926,15 @@ class AccountManager(_OrderMixin):
                 default_price_tick / default_exchange
                 contracts: {symbol: {...}} 按品种精确覆盖（优先于默认值）
                 解析优先级：contracts[symbol] > 默认值（[2026-09-21] 运行时注册已删）
-            credit_config: [新增] 2026-09-18 两融信用层账户级默认参数（**唯一参数来源**，
-                [统一参数] 2026-09-18 晚；不传=全部默认值；未调用 credit_* 时信用层零激活）：
-                fin_rate/sec_rate（融资/融券年利率）· pledge_rate（担保品折算率，统一）·
-                fin_margin_ratio/sec_margin_ratio（融资/融券保证金比例）· warn_line/close_line（风控线）
             account_type: [新增] 2026-09-18 账户类型（口径分流，docs §18.6）：
                 'stock'（默认，[2026-09-18 晚修订]）：纯现货（指数也走现货——指数代 ETF 主场景）；
                     期货品种拒绝（要期货口径请显式声明 'futures'）
                 'futures'：指数/期货品种 → 合约口径（保证金、双向、无印花）；
                     个股/ETF → 现货（现金）。指数比例旋钮 = future_config['default_margin_ratio']（默认 1.0）
+            credit_config: [新增] 2026-09-18 两融信用层账户级默认参数（**唯一参数来源**，
+                [统一参数] 2026-09-18 晚；不传=全部默认值；未调用 credit_* 时信用层零激活）：
+                fin_rate/sec_rate（融资/融券年利率）· pledge_rate（担保品折算率，统一）·
+                fin_margin_ratio/sec_margin_ratio（融资/融券保证金比例）· warn_line/close_line（风控线）
         """
         self.account_type = _normalize_account_type(account_type)
         self.balance = round(init_cash, 2)
@@ -2120,11 +2142,7 @@ class AccountManager(_OrderMixin):
         Returns:
             int: 实际成交数量，0表示未成交
         """
-        commission = max(
-            round(price * volume * self.fee_config['commission_rate'], 2),
-            self.fee_config['min_commission']
-        )
-        stamp_tax = round(price * volume * self.fee_config['stamp_tax_rate'], 2) if side == OrderSide.Sell else 0
+        commission, stamp_tax = _stock_fee(price * volume, side == OrderSide.Sell, self.fee_config)
         total_fee = round(commission + stamp_tax, 2)
 
         key = (symbol, PositionSide.Long)   # [重构] 2026-08-04 股票恒多头
@@ -2455,7 +2473,7 @@ class FastAccount(_OrderMixin):
                   '30m', '1800s', '60m', '3600s', '1d']
 
     def __init__(self, cash: float = 1e6, fee_config: Dict = None, future_config: Dict = None,
-                credit_config: Dict = None, account_type: str = 'stock'):
+                account_type: str = 'stock', credit_config: Dict = None):
         self.account_type = _normalize_account_type(account_type)
         self.balance = float(cash)
         # [重构] 2026-08-04 深度B：统一持仓表 (symbol, side) → Position（与 AccountManager 一致）
@@ -2592,13 +2610,7 @@ class FastAccount(_OrderMixin):
         与 AccountManager._process_order 的区别：不生成 TradeRecord，不触发快照。
         [重构] 2026-08-04 深度B：股票持仓用 Position 对象（(symbol, Long) 表）。
         """
-        fee = self.fee_config
-
-        commission = max(
-            round(price * volume * fee['commission_rate'], 2),
-            fee['min_commission']
-        )
-        stamp_tax = round(price * volume * fee['stamp_tax_rate'], 2) if side == OrderSide.Sell else 0
+        commission, stamp_tax = _stock_fee(price * volume, side == OrderSide.Sell, self.fee_config)
         total_fee = round(commission + stamp_tax, 2)
 
         key = (symbol, PositionSide.Long)
