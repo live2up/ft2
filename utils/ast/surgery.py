@@ -4,7 +4,7 @@ utils/ast/surgery.py — AST 手术层（版本无关的树编辑工具）
 
 定位:
   对 Python ast.Expression 树做"局部手术"（子树替换/化简/签名/提取）。
-  与 utils/ast/v1,v2,v21 的"语言定义"（解析/求值/注册表）正交:
+  与 utils/ast/v2 的"语言定义"（解析/求值/注册表）正交:
     - 语言定义 = 表达式是什么意思、值是多少（跟版本走）
     - 手术层   = 怎么改一棵树（跟版本无关，只依赖 stdlib ast + copy）
 
@@ -35,7 +35,7 @@ utils/ast/surgery.py — AST 手术层（版本无关的树编辑工具）
   [收敛] 2026-08-07 从 utils/gp/v5/ast_utils.py + utils/mcts/v2/ast_utils.py 合并为唯一真源。
   原两份拷贝核心手术函数逻辑一致（GP 版为基），本文件统一提供后删除原拷贝。
   - _walk_nodes/_ast_depth 内联实现，语义对齐 utils.ast.v2.dsl.walk_nodes/ast_depth
-    （不依赖 v2.dsl，保证对 v1/v2/v21 版本无关；不含 Expression 容器、不重复根节点）
+    （不依赖 v2.dsl，保持对语言定义层零依赖；不含 Expression 容器、不重复根节点）
   - _canonicalize_key 保留 GP 版 memo+lock 缓存参数（MCTS 单线程调用传 None 即无缓存）
   - _extract_subtrees 为 GP Motif 库专属（MCTS 暂不需要，但收敛后可用）
 """

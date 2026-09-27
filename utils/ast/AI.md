@@ -8,22 +8,9 @@
 |------|------|------|
 | **`v2/`** | ✅ **权威版本，统一使用** | GP v51、MCTS v2、factor v5/v6 全部 `from utils.ast.v2 import ...` |
 | `v1/` | ❌ **已删除（2026-09-25）** | 全库零代码依赖后移除；旧 v1 表达式按 `v2/registry.py` 迁移表改名（ts_logret→logret、ts_reg_*→reg_*、safe_max/min→max/min）|
-| `archive/v21/` | ❌ **已归档** | v2 的编译加速实验变体，见下方说明 |
+| `archive/v21/` | ❌ **已删除** | v2 的编译加速实验变体，评估后未采用；源码 2026-09-15 移除（`aae8b93`），残留缓存 2026-09-27 清理。无迁移项（全项目零引用） |
 
-### v21 为什么已归档（2026-09-05）
-
-`v21/` 是 v2 的一个**编译加速实验分支**，核心差异（v21/__init__.py 自述）：
-
-1. `eval_colwise()` 预编译表达式、逐列直接调用 `compiled_fn`，省去每列 14us 的 `ast.unparse` 开销（面板级 1.1-1.4x 加速）
-2. 新增 `compile_expression()` 公开 API，供 GP 引擎外层编译一次、内层 O(1) 调用
-
-**未采用并归档的原因**：
-
-- **收益有限**：仅面板级 `eval_colwise` 有 1.1-1.4x 加速；单次 `evaluate()` 无收益（ast.unparse 开销 14us > 编译收益 ~4us）
-- **增加复杂度**：引入 eval / eval_colwise / compile 三条求值路径，与 v2 的双路径相比维护成本更高
-- **全项目零引用**：GP v51、MCTS v2、factor v5/v6 均未迁移到 v21，仍是 `utils.ast.v2`
-
-> **结论**：新代码一律用 `utils.ast.v2`，不要 import `utils.ast.v21`。若未来确需编译加速，应把 `compile_expression` 直接合入 v2，而非维护 v21 平行分支。
+> **v21 留痕（2026-09-15 删除）**：曾为 v2 的编译加速实验分支——`eval_colwise()` 预编译省去每列 `ast.unparse` 开销（面板级 1.1-1.4x 加速）、`compile_expression()` 供外层编译一次内层 O(1) 调用。未采用原因：收益有限（单次 `evaluate()` 无收益）+ eval/eval_colwise/compile 三条求值路径维护成本高。**若未来确需编译加速，把 `compile_expression` 直接合入 v2，不另起平行分支。**
 
 ## 架构
 

@@ -21,7 +21,7 @@ utils/ast/constraints.py — 分级约束系统（版本无关的树合法性检
 
 归属原则:
   约束器纯逻辑版本无关（只依赖 AST 结构），放本文件；
-  依赖注册表的（TypeConstraint 的类型签名）通过 get_spec 注入，不内置 import v1/v2/v21。
+  依赖注册表的（TypeConstraint 的类型签名）通过 get_spec 注入，不内置 import v2。
 
 范围语义（[新增] 2026-09-14，契约7 — 见 utils/search/规范架构.md §8）:
   本文件同时承载"搜索边界的声明与解析"（文件末尾「范围语义」段）：
