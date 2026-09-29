@@ -86,15 +86,8 @@ r2 = SigEngine.backtest_stateful(
 print(f"    SR={r2.sharpe_ratio():.3f}  CAGR={r2.annualized_return()*100:.1f}%  MDD={r2.max_drawdown()[0]*100:.1f}%")
 print("    ✅ SigEngine.backtest_stateful() 正常")
 
-# 8. 跨模块一致性检查
-print("\n[8] v4 vs v5 跨模块一致性")
-from signals.v4 import Expression as ExprV4, SigEngine as EngineV4, stateful_signal as stfV4
-expr_v4 = ExprV4("ts_roc(CLOSE, 5) > 0")
-expr_v5 = Expression("ts_roc(CLOSE, 5) > 0")
-assert expr_v4.variables == expr_v5.variables
-assert expr_v4.functions == expr_v5.functions
-assert expr_v4.complexity == expr_v5.complexity
-print("    ✅ Expression 解析结果一致")
+# [删除] 2026-09-29: 原 [8] "v4 vs v5 跨模块一致性" 对比段随 signals/v4 归档移除
+#   (v4 import 断链于 2026-07-16 `utils.ast.dsl`; 2026-09-29 用户拍板归档, git 历史可追溯)
 
 print("\n" + "=" * 60)
 print("signals/v5 冒烟测试全部通过 ✅")

@@ -42,7 +42,7 @@ v5:  Python ast.parse() → utils.ast.v2 88 原语实时计算 → 连续/0/1信
              (Engine/Account/Analyzer)
 ```
 
-重要：**v5 直连 `utils.ast.v2`，无中间兼容层**。`signals/v4/` 的 `ast_dsl.py` 和 `registry.py` 仅为 v4→v2 的桥接壳，已归档不再更新。
+重要：**v5 直连 `utils.ast.v2`，无中间兼容层**。`signals/v4/`（v4→v2 桥接壳）已于 **2026-09-29 归档删除**（import 断链于 2026-07-16，全库零活跃调用方；git 历史可追溯）。
 
 新代码推荐：`from utils.ast.v2 import register_function, register_variable`
 或 `from signals.v5 import Expression, SigEngine`（一站式）
@@ -371,7 +371,7 @@ unregister_variable('MY_VAR')
 
 > **注意**: 部分函数跨类别（如 `persist` 既是信号也属时序），总计 **88 个唯一函数**。
 > 权威原语定义在 `utils/ast/v2/registry.py` (FUNC_REGISTRY)。
-> `signals/v4/registry.py` 仅为 v4→v2 的桥接壳（已归档）。新增原语请用 `register_function()` 注册到
+> `signals/v4/` 桥接壳已于 2026-09-29 归档删除。新增原语请用 `register_function()` 注册到
 > `utils/ast.v2`。
 
 ---
@@ -393,7 +393,7 @@ LLM 生成 → ast.parse → 白名单校验 → 回测 → 报告，全链路�
 
 v5 从 v4 原样迁移，核心变化仅为 AST 源路径：
 
-| 维度 | v4 (归档) | v5 (主力) |
+| 维度 | v4 (已删除) | v5 (主力) |
 |------|-----------|-----------|
 | AST 源 | `utils.ast` (v1→v2 桥接) | `utils.ast.v2` (直连) |
 | 表达式基类 | `utils.ast.AstExpression` | `utils.ast.v2.spec.AstExpression` |

@@ -347,14 +347,14 @@ results = quick_ic_batch(exprs, panel_data, returns)
 
 - **v6 主线**：`from factor.v6 import make_evaluator, IndustryFitness, FacEngine`
 - v5 冻结，接口仍可用（`from factor.v5 import FactorExpression, FacEngine, FactorLibrary, GPEngine`），新探索统一用 v6 + utils/gp/v51 / utils/mcts/v2
-- v4 保留，接口与 v5 一致，仍兼容
-- FactorExpression 是 signals.v4 Expression 的薄包装层，语法完全一致
-- FacEngine 与 signals.v4 FacEngine 架构对齐，新增 vector 纯矩阵模式
+- v4 已删除（2026-08-25 归档，git 历史可追溯）
+- FactorExpression 曾基于 signals.v4 Expression（v4 已于 2026-09-29 归档删除）；v6 直连 utils.ast.v2，语法完全一致
+- FacEngine 与 signals/v4 FacEngine 架构对齐（v4 已归档），新增 vector 纯矩阵模式
 - fast 模式内部走 `core.Engine.run_fast()` + `FastAccount`，不生成快照/交易记录
 - full 模式走 `core.Engine.run()` + `AccountManager`，完整快照+交易记录
 - 截面排名推荐使用 `evaluate_ranked()` 或 `Expression.rank_panel()`
 - 72 原语覆盖 WorldQuant 时序算子的 96%，截面 100%
-- 扩展新原语：`signals.v4.register_function()` 注册 → 因子模块即用
+- 扩展新原语：`utils.ast.v2.register_function()` 注册 → 因子模块即用（原写 signals.v4，该层已于 2026-09-29 归档删除）
 - 知识库指标键频率后缀：`sharpe_ratio_d`（日度）、`sharpe_ratio_w`（周度）、`sharpe_ratio_m`（月度）
 - GP 引擎核心算法在 `utils/gp/v5/`，factor/v5/gp_engine.py 仅为包装层
 - GP 内部参数调优：`_mutate_param` 权重 40%，自动探索窗口/常数最优值，无需外部网格
