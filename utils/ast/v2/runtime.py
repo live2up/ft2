@@ -33,6 +33,10 @@ def eval_panel(tree: ast.Expression, data: Dict[str, np.ndarray], *,
     Args:
         tree:   parse_expression() 返回的 AST
         data:   {变量名: ndarray}；含 2D (T,N) 面板 → 面板路径，全 1D → 直接求值
+                维度语义: 任一 2D 数组即定 (T,N)（取首个 2D 数组的形状）；
+                混合 dict 中 1D 数组不切列、逐列原样共享——市场级/索引级变量
+                与单品种全 1D 数据均可混用（[修复] 2026-09-30 契约补记：
+                该语义原只活在 dsl.eval_colwise 代码里，未写入文档）
         ranked: True  → 2D 输出截面排名 (0,1]（外层 cs_rank 由最终排名替代）
                 False → 输出排名前原值（cs_* 变换照常生效——旧版 evaluate()
                         遇 cs_ 逐列退化全 NaN 的陷阱由此消除）

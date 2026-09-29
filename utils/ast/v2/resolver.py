@@ -55,9 +55,12 @@ class CsResolver:
     遍历实现单遍处理。所有截面函数通过注册表 CS_FUNCTIONS 管理。
 
     Usage:
-        >>> from utils.ast import CsResolver
-        >>> resolver = CsResolver()
-        >>> ranked = resolver.resolve(tree, data)  # → ndarray(T,N) 0~1
+        [收口] 2026-09-30 本类降级为 eval_panel 门面的内部策略，外部不再直接
+        实例化（原示例 `from utils.ast import CsResolver` 的顶层路径已随
+        契约面收口失效）。消费方一律经:
+
+        >>> from utils.ast.v2 import eval_panel
+        >>> ranked = eval_panel(tree, data, ranked=True)  # → ndarray(T,N) 0~1
     """
 
     def __init__(self):
