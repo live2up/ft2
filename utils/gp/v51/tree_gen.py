@@ -11,8 +11,8 @@ import random
 import logging
 from typing import Dict, Optional
 
-from utils.ast.v2.dsl import ast_depth, walk_nodes
-from utils.ast.v2.spec import make_var, make_const, make_compare, make_boolop, make_ifexp, make_unaryop
+from utils.ast.v2 import ast_depth, walk_nodes
+from utils.ast.v2 import make_var, make_const, make_compare, make_boolop, make_ifexp, make_unaryop
 from .config import (
     GP_VARIABLES, GP_CONSTANTS,
     TreeGenConfig, get_full_default_weights,
@@ -63,7 +63,7 @@ def _random_terminal(cfg: TreeGenConfig) -> ast.AST:
 
 def _get_func_spec(func_name: str):
     """从 FUNC_REGISTRY 惰性查询 FunctionSpec。"""
-    from utils.ast.v2.registry import FUNC_REGISTRY
+    from utils.ast.v2 import FUNC_REGISTRY
     return FUNC_REGISTRY.get(func_name.lower())
 
 

@@ -16,7 +16,7 @@ import ast
 import random
 import logging
 
-from utils.ast.v2.dsl import parse_expression, ast_depth, ast_node_count
+from utils.ast.v2 import parse_expression, ast_depth, ast_node_count
 from utils.ast.surgery import _canonicalize_key, _expr_str
 
 logger = logging.getLogger(__name__)
@@ -59,7 +59,7 @@ _SEARCHABLE_GROUPS: tuple = (
 
 def _get_funcs_by_group(group_name: str) -> list:
     """从 FUNC_CATEGORIES 获取指定分类下的函数名列表。"""
-    from utils.ast.v2.registry import FUNC_CATEGORIES
+    from utils.ast.v2 import FUNC_CATEGORIES
     return sorted(set(FUNC_CATEGORIES.get(group_name, [])))
 
 
@@ -226,7 +226,7 @@ class TreeGenConfig:
         if not self.var_weights:
             self.var_weights = default_pool('var_weights')
 
-        from utils.ast.v2.registry import FUNC_REGISTRY, is_valid_variable
+        from utils.ast.v2 import FUNC_REGISTRY, is_valid_variable
 
         unknown = sorted((set(self.ts_weights) | set(self.math_weights))
                          - set(FUNC_REGISTRY))

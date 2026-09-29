@@ -37,7 +37,7 @@ def get_functions_by_category(*categories: str) -> Set[str]:
       类名全部作废，迁移对照见 utils/ast/v2/registry.py 顶部注释。
     """
     try:
-        from utils.ast.v2.registry import FUNC_CATEGORIES, FUNC_REGISTRY
+        from utils.ast.v2 import FUNC_CATEGORIES, FUNC_REGISTRY
         funcs = set()
         for cat in categories:
             funcs.update(FUNC_CATEGORIES.get(cat, []))
@@ -65,7 +65,7 @@ def get_functions_except(*exclude_categories: str) -> Set[str]:
       get_functions_except('volatility')  → 所有非波动类的场景函数
     """
     try:
-        from utils.ast.v2.registry import FUNC_CATEGORIES
+        from utils.ast.v2 import FUNC_CATEGORIES
         exclude = set()
         for cat in exclude_categories:
             exclude.update(FUNC_CATEGORIES.get(cat, []))

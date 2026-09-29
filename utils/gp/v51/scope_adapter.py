@@ -60,7 +60,7 @@ def legacy_to_scope_spec(*, ts_weights: Optional[Mapping[str, float]],
 
     if func_allowlist or explicit_pool:
         # ── 扁平式：显式点名 ──
-        from utils.ast.v2.registry import FUNC_REGISTRY
+        from utils.ast.v2 import FUNC_REGISTRY
         if func_allowlist:
             allowed = {str(f).lower() for f in func_allowlist}
             items = {f: w for f, w in items.items() if f in allowed}
@@ -73,7 +73,7 @@ def legacy_to_scope_spec(*, ts_weights: Optional[Mapping[str, float]],
     # [历史包袱] 兜底 category='math' 为旧技术分类名的 fallback；
     #   2026-09-14 分类换代后注册表已使用 8 场景分类，此 fallback 不可达
     #   （池内函数均来自注册表，必带合法场景分类）。
-    from utils.ast.v2.registry import FUNC_REGISTRY
+    from utils.ast.v2 import FUNC_REGISTRY
     cat_sum: Dict[str, float] = {}
     for f, w in items.items():
         spec = FUNC_REGISTRY.get(f)

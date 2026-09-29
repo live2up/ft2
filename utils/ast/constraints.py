@@ -528,7 +528,7 @@ def default_manager(
       cm.set_level(ConstraintLevel.SEMANTIC)
 
       # 类型层（签名数据源注入后启用）
-      from utils.ast.v2.registry import FUNC_REGISTRY
+      from utils.ast.v2 import FUNC_REGISTRY
       cm2 = default_manager(ConstraintLevel.TYPED, get_spec=FUNC_REGISTRY.get)
 
       # 放风：纯自由搜索
@@ -785,8 +785,10 @@ def _load_registry_sources():
     [设计] 保持本模块"模块级零引擎依赖"：默认惰性取 v2 注册表，
     也可由调用方通过 resolve_scope 的参数注入其它注册表（测试/多版本并存）。
     """
-    from utils.ast.v2.registry import (FUNC_REGISTRY, FUNC_CATEGORIES,
-                                       VALID_FUNC_CATEGORIES)
+    # [收口] 2026-09-29 消费端 import 统一经 utils.ast.v2 顶层（版本边界契约面；
+    #   子模块路径属内部实现，未来切 v3 只改顶层路径）
+    from utils.ast.v2 import (FUNC_REGISTRY, FUNC_CATEGORIES,
+                              VALID_FUNC_CATEGORIES)
     return FUNC_REGISTRY, FUNC_CATEGORIES, VALID_FUNC_CATEGORIES
 
 
@@ -1080,7 +1082,7 @@ def variables_scope(obj: Any) -> Optional[PrimitiveScope]:
             raise ScopeError("；".join(errors))
         return None
     out = PrimitiveScope({k.upper(): w for k, w in m.items()})
-    from utils.ast.v2.registry import is_valid_variable
+    from utils.ast.v2 import is_valid_variable
     bad = sorted(v for v in out.items if not is_valid_variable(str(v)))
     if bad:
         errors.append(f"未注册变量: {bad}（variables 声明）")

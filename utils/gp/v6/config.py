@@ -20,7 +20,7 @@ import logging
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
 
-from utils.ast.v2.dsl import parse_expression, ast_depth, ast_node_count
+from utils.ast.v2 import parse_expression, ast_depth, ast_node_count
 
 logger = logging.getLogger(__name__)
 
@@ -120,7 +120,7 @@ def _filter_funcs_by_var_scope(ts_weights: dict, math_weights: dict,
     if not var_allowlist:
         return ts_weights, math_weights
 
-    from utils.ast.v2.registry import FUNC_REGISTRY
+    from utils.ast.v2 import FUNC_REGISTRY
 
     def _in_scope(func_name: str) -> bool:
         spec = FUNC_REGISTRY.get(func_name)
@@ -175,7 +175,7 @@ def _fill_weights(user_weights, default_keys, fill_value=0):
 
 def _get_funcs_by_group(group_name: str) -> list:
     """从 FUNC_CATEGORIES 获取指定 group_weights 大类下的函数名列表。"""
-    from utils.ast.v2.registry import FUNC_CATEGORIES
+    from utils.ast.v2 import FUNC_CATEGORIES
     return sorted(set(FUNC_CATEGORIES.get(group_name, [])))
 
 

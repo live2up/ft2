@@ -8,8 +8,8 @@ import copy
 import random
 import logging
 
-from utils.ast.v2.dsl import ast_depth, walk_nodes
-from utils.ast.v2.spec import make_var, make_const, make_compare, make_boolop, make_ifexp, make_unaryop
+from utils.ast.v2 import ast_depth, walk_nodes
+from utils.ast.v2 import make_var, make_const, make_compare, make_boolop, make_ifexp, make_unaryop
 from .config import (
     GP_VARIABLES, GP_CONSTANTS,
     TreeGenConfig, get_full_default_weights, _filter_funcs_by_var_scope,
@@ -60,7 +60,7 @@ def _random_terminal(cfg: TreeGenConfig) -> ast.AST:
 
 def _get_func_spec(func_name: str):
     """从 FUNC_REGISTRY 惰性查询 FunctionSpec。"""
-    from utils.ast.v2.registry import FUNC_REGISTRY
+    from utils.ast.v2 import FUNC_REGISTRY
     return FUNC_REGISTRY.get(func_name.lower())
 
 
@@ -85,11 +85,11 @@ def _random_call(cfg: TreeGenConfig, depth: int, weight_key: str) -> ast.Call:
                 func_names, func_weights = zip(*filtered)
         func_name = rng.choices(func_names, weights=func_weights, k=1)[0]
     elif cfg.func_allowlist:
-        from utils.ast.v2.registry import FUNC_REGISTRY
+        from utils.ast.v2 import FUNC_REGISTRY
         available = [f for f in cfg.func_allowlist if f in FUNC_REGISTRY]
         func_name = rng.choice(available) if available else rng.choice(list(FUNC_REGISTRY.keys()))
     else:
-        from utils.ast.v2.registry import FUNC_REGISTRY
+        from utils.ast.v2 import FUNC_REGISTRY
         func_name = rng.choice(list(FUNC_REGISTRY.keys()))
 
     spec = _get_func_spec(func_name)

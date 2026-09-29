@@ -15,7 +15,7 @@ import os
 from typing import Dict, List, Optional, Callable
 from dataclasses import fields as dataclass_fields
 
-from utils.ast.v2.dsl import parse_expression, ast_depth, ast_node_count
+from utils.ast.v2 import parse_expression, ast_depth, ast_node_count
 from .config import (
     GP_VARIABLES,
     TreeGenConfig, Individual, GenerationSnapshot,
@@ -337,7 +337,7 @@ class GPEngine:
             return "unknown"
         import re
         from collections import Counter
-        from utils.ast.v2.registry import FUNC_REGISTRY
+        from utils.ast.v2 import FUNC_REGISTRY
         funcs = set(re.findall(r'([a-z_]+)\(', expr_str))
         math_sig = '+'.join(sorted(
             f for f in funcs

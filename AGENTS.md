@@ -64,8 +64,8 @@ from utils.search import (
 )
 from utils.search import orchestrator  # relay() GP↔MCTS 互喂种子
 
-# ── DSL 基础设施 ──
-from utils.ast import register_function, register_variable, evaluate_node
+# ── DSL 基础设施（消费端一律经 utils.ast.v2 顶层 — 版本边界契约面） ──
+from utils.ast.v2 import register_function, register_variable, evaluate
 
 # ── Notebook 报告 ──
 from notebook import Notebook
@@ -187,6 +187,18 @@ from signals.v5.expression import stateful_signal
 from signals.v5.engine import SigEngine
 from factor.v6.expression import FactorExpression
 from utils.gp.v51.engine import GPEngineV51
+```
+
+**版本边界（2026-09-29 定）**：AST 引擎消费端**一律经 `utils.ast.v2` 顶层**导入——`v2/__init__.py` 是版本契约面，`v2/<子模块>`（dsl / spec / registry / resolver / …）属内部实现，随版本变动。
+唯一例外：需触碰**私有件**（`_persist` / `_MACRO_NAMESPACE` 等顶层不导出者）的内部测试，可走子模块路径。
+
+```python
+# 好 — 顶层版本契约面（未来切 v3 只改此处一处）
+from utils.ast.v2 import parse_expression, FUNC_REGISTRY, register_function
+
+# 坏 — 子模块深路径（内部实现的物理布局）
+from utils.ast.v2.dsl import parse_expression
+from utils.ast.v2.registry import FUNC_REGISTRY
 ```
 
 ### 6. 调用链不超过 2 层

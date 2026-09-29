@@ -284,7 +284,7 @@ def test_p1_n3_same_name_variables_listed():
     # 函数名 (调用位置) 仍被排除
     assert get_variables(parse_expression('ts_roc(CLOSE, 20)')) == ['CLOSE']
     # 全量枚举: 所有与函数同名的大写变量逐一可见
-    from utils.ast.v2.registry import VALID_VAR_PREFIXES, FUNC_REGISTRY
+    from utils.ast.v2 import VALID_VAR_PREFIXES, FUNC_REGISTRY
     same_names = [p for p in VALID_VAR_PREFIXES if p.lower() in FUNC_REGISTRY]
     assert len(same_names) >= 17, same_names
     for p in same_names:
@@ -315,7 +315,7 @@ def test_p2_n8_persist_nan_aligned_ts_step():
 # ============================================================
 
 def test_p3_n15_empty_cs_call_rejected():
-    from utils.ast.v2.dsl import DSLSecurityError
+    from utils.ast.v2 import DSLSecurityError
     p = {'CLOSE': _PANEL.copy()}
     # 外层零参数 (ranked=True 不再误判为可剥离)
     try:

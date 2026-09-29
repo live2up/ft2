@@ -8,8 +8,8 @@ import pandas as pd
 import numpy as np
 from typing import Dict, List
 
-from utils.ast.v2.spec import AstExpression
-from utils.ast.v2.dsl import evaluate
+from utils.ast.v2 import AstExpression
+from utils.ast.v2 import evaluate
 # [收口] 2026-09-28 求值路径迁移至 eval_panel 门面；CsResolver 降级为门面内部策略
 from utils.ast.v2 import normalize_data_keys, eval_panel
 

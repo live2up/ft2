@@ -25,7 +25,7 @@ import ast as ast_module
 import numpy as np
 
 from .config import Individual, TreeGenConfig
-from utils.ast.v2.dsl import ast_depth, ast_node_count
+from utils.ast.v2 import ast_depth, ast_node_count
 from utils.ast.surgery import (_collect_replaceable, _replace_subtree,
                                 _simplify_ast, _expr_str)
 

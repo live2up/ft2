@@ -150,7 +150,7 @@ def evaluate_individual(evaluator, fitness, individual,
     # parsimony 惩罚（复用 Individual.node_count，未计则现场算）
     node_count = getattr(individual, 'node_count', 0) or 0
     if node_count <= 0:
-        from utils.ast.v2.dsl import ast_node_count
+        from utils.ast.v2 import ast_node_count
         node_count = ast_node_count(individual.tree)
     penalty = parsimony_penalty * node_count
     return float(score * (1.0 - penalty))

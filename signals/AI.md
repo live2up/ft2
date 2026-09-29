@@ -79,14 +79,14 @@ utils/ast/v2/
 └── functions.py  实现 — 纯 numba 计算细节（不需读）
 ```
 
-权威原语清单：`from utils.ast.v2.registry import FUNC_REGISTRY`
+权威原语清单：`from utils.ast.v2 import FUNC_REGISTRY`（消费端一律经顶层版本契约面）
 
 ## 目录结构
 
 ```
 signals/
 ├── v5/                     # 主力 ← 直连 utils.ast.v2
-│   ├── expression.py       # Expression (继承 utils.ast.v2.spec.AstExpression)
+│   ├── expression.py       # Expression (继承 utils.ast.v2.AstExpression)
 │   ├── engine.py           # SigEngine (从 v4 原样迁移)
 │   ├── registry.py         # 便捷重导出 → utils.ast.v2
 │   ├── market_breadth.py   # 市场宽度特征
@@ -396,8 +396,8 @@ v5 从 v4 原样迁移，核心变化仅为 AST 源路径：
 | 维度 | v4 (已删除) | v5 (主力) |
 |------|-----------|-----------|
 | AST 源 | `utils.ast` (v1→v2 桥接) | `utils.ast.v2` (直连) |
-| 表达式基类 | `utils.ast.AstExpression` | `utils.ast.v2.spec.AstExpression` |
-| 评估函数 | `utils.ast.dsl.evaluate` | `utils.ast.v2.dsl.evaluate` |
+| 表达式基类 | `utils.ast.AstExpression` | `utils.ast.v2.AstExpression`（顶层）|
+| 评估函数 | `utils.ast.dsl.evaluate` | `utils.ast.v2.evaluate`（顶层）|
 | 注册表 | `utils.ast` | `utils.ast.v2` |
 | 搜索核心 | `utils.gp.v4` | `utils.gp.v5` |
 | 导入方式 | `from signals.v4 import ...` | `from signals.v5 import ...` |

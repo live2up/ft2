@@ -44,7 +44,7 @@ def _get_func_arity(func_name: str) -> Optional[Tuple[int, int]]:
         - 首元素是 tuple/list    → len(首元素)
     """
     try:
-        from utils.ast.v2.registry import FUNC_REGISTRY
+        from utils.ast.v2 import FUNC_REGISTRY
     except ImportError:
         return None
 
@@ -71,7 +71,7 @@ def _get_param_candidates(func_name: str, config: ActionConfig) -> list:
     这确保 ts_delay 只用 [1,5,10,20]，不会拿到 60；ts_kurt 只用 [20,60]，不会拿 5。
     """
     try:
-        from utils.ast.v2.registry import FUNC_REGISTRY
+        from utils.ast.v2 import FUNC_REGISTRY
         spec = FUNC_REGISTRY.get(func_name.lower())
         if spec and spec.param_pool:
             return spec.param_pool

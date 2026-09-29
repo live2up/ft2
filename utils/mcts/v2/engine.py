@@ -30,7 +30,7 @@ from .config import EngineConfig, ActionConfig
 from utils.ast.signature import SubtreeHasher, FrequentSubtreeMonitor
 from .cache import SimpleFitnessCache
 from utils.ast.surgery import _canonicalize_key, _expr_str
-from utils.ast.v2.dsl import ast_node_count
+from utils.ast.v2 import ast_node_count
 from utils.ast.constraints import ConstraintManager
 from utils.search import SearchReport, SeedSpec, ExpressionRecord
 from .selection import SelectionStrategy, BayesianUCB
