@@ -3,11 +3,15 @@
 覆盖:
   P1-N1  CsResolver._resolve_node 丢弃 cs_* 额外参数 (std/scale/use_std/q)
   P1-N2  除法族 NaN/除零分母 → NaN (停牌日比率因子伪装 0 已修复)
+  P1-N3  同名大写变量不再漏列 (函数名按调用位置排除, 原按名全局排除误伤 17 个)
   P2-N5  ts_autocorr lag=0 显式拒绝 (原恒返回 1 虚假自相关)
   P2-N4  register 覆盖清旧分类 / unregister 清全部分类
   P2-N6  宏命名空间增量同步 + 注销清理
+  P2-N8  persist NaN 语义对齐 ts_step (窗口 NaN 忽略/冷启动与全 NaN → NaN)
   P2-N20 eval_panel 1D 路径保留 NaN (factor nan_to_num 残留已收口)
   P2-N19 截面排名唯一口径 min 竞争排名 (signals rank_panel 双分裂已收口)
+  P3-N15 cs_* 零参数明确 DSLSecurityError (原 fall-through 到 IndexError)
+  路径B  嵌套 cs_* 的 strict 透传 (调试模式内层失败不再静默 NaN)
   收口   eval_panel 门面: 维度分流 / NaN 政策 / cs_ 派发 / 排名口径
 
 设计:
@@ -267,6 +271,83 @@ def test_p2_n6_macro_namespace_sync():
         unregister_macro('p2n6_macro')
         unregister_function('p2n6_prim')
     assert 'p2n6_macro' not in list_macros()
+
+
+# ============================================================
+# P1-N3: 同名变量不再漏列 (函数名按调用位置排除)
+# ============================================================
+
+def test_p1_n3_same_name_variables_listed():
+    from utils.ast.v2 import get_variables
+    got = get_variables(parse_expression('rsi(CLOSE, 14) + RSI + ATR'))
+    assert got == ['ATR', 'CLOSE', 'RSI'], got
+    # 函数名 (调用位置) 仍被排除
+    assert get_variables(parse_expression('ts_roc(CLOSE, 20)')) == ['CLOSE']
+    # 全量枚举: 所有与函数同名的大写变量逐一可见
+    from utils.ast.v2.registry import VALID_VAR_PREFIXES, FUNC_REGISTRY
+    same_names = [p for p in VALID_VAR_PREFIXES if p.lower() in FUNC_REGISTRY]
+    assert len(same_names) >= 17, same_names
+    for p in same_names:
+        assert get_variables(parse_expression(p)) == [p], p
+
+
+# ============================================================
+# P2-N8: persist NaN 语义对齐 ts_step
+# ============================================================
+
+def test_p2_n8_persist_nan_aligned_ts_step():
+    from utils.ast.v2.functions import _persist, _ts_step_core
+    x = np.array([1.0, np.nan, 1.0, 1.0, -1.0])
+    p = _persist(x, 3)
+    s = _ts_step_core(x, 3)
+    # 冷启动前 2 期 NaN (原 full_like(0.0) 伪装 0)
+    assert np.isnan(p[:2]).all(), p
+    # 窗口内 NaN 忽略: i=2 [1,nan,1] → 1; i=3 [nan,1,1] → 1; i=4 含 -1 → 0
+    assert p[2] == 1.0 and p[3] == 1.0 and p[4] == 0.0, p
+    # 与 ts_step 输出完全一致 (同输入同立场)
+    np.testing.assert_array_equal(p, s)
+    # 全 NaN 窗口 → NaN
+    assert np.isnan(_persist(np.full(5, np.nan), 3)).all()
+
+
+# ============================================================
+# P3-N15: cs_* 零参数明确报错 (原 IndexError 崩溃)
+# ============================================================
+
+def test_p3_n15_empty_cs_call_rejected():
+    from utils.ast.v2.dsl import DSLSecurityError
+    p = {'CLOSE': _PANEL.copy()}
+    # 外层零参数 (ranked=True 不再误判为可剥离)
+    try:
+        eval_panel(parse_expression('cs_rank()'), p, ranked=True)
+        raise AssertionError('cs_rank() 应抛 DSLSecurityError')
+    except DSLSecurityError:
+        pass
+    # 嵌套位置同样报错 (路径B)
+    try:
+        eval_panel(parse_expression('cs_rank() + 1'), p, ranked=False)
+        raise AssertionError('cs_rank() + 1 应抛 DSLSecurityError')
+    except DSLSecurityError:
+        pass
+    # 护栏: 正常带参 cs_rank 仍照常剥离
+    assert eval_panel(parse_expression('cs_rank(CLOSE)'), p, ranked=True).shape == _PANEL.shape
+
+
+# ============================================================
+# 路径B: strict 透传 (嵌套 cs_* 内层失败可见)
+# ============================================================
+
+def test_path_b_strict_propagates():
+    p = {'CLOSE': _PANEL.copy()}
+    bad = parse_expression('cs_zscore(ts_mean(REL_FOO, 5))')
+    # strict=False (生产): 静默 NaN, 不中断批量
+    assert np.isnan(eval_panel(bad, p, ranked=True)).all()
+    # strict=True (调试): 内层失败经 RuntimeError 链可见 (原恒静默)
+    try:
+        eval_panel(bad, p, ranked=True, strict=True)
+        raise AssertionError('strict=True 应抛内层求值失败')
+    except RuntimeError as e:
+        assert '第' in str(e), str(e)
 
 
 def main() -> int:

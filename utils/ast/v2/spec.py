@@ -24,8 +24,10 @@ import ast
 import operator
 from typing import Optional, List, Union
 
+from . import registry as _reg   # [修复] 2026-09-29 P3-N16: 动态计数经模块属性访问 (热注册重绑安全)
 from .registry import FUNC_REGISTRY, is_valid_variable, SAFE_CONSTANTS
-from .dsl import parse_expression, get_variables, get_functions, ast_node_count
+from .dsl import (parse_expression, get_variables, get_functions, ast_node_count,
+                  ast_depth)   # [修复] 2026-09-29 P3-N11: 统一深度实现
 from .resolver import _has_any_cs, _is_outer_cs_rank_call
 
 
@@ -267,7 +269,7 @@ def describe_expression(tree: ast.Expression) -> dict:
     from .registry import get_func_category
     func_categories = {f: get_func_category(f) for f in functions}
 
-    depth = _ast_depth(tree.body)
+    depth = ast_depth(tree.body)   # [修复] 2026-09-29 P3-N11
     nodes = sum(1 for _ in ast.walk(tree.body))
 
     structure = _classify_structure(tree.body)
@@ -281,14 +283,6 @@ def describe_expression(tree: ast.Expression) -> dict:
         'complexity': {'depth': depth, 'nodes': nodes},
         'structure': structure,
     }
-
-
-def _ast_depth(node: ast.AST) -> int:
-    """计算 AST 最大深度"""
-    children = list(ast.iter_child_nodes(node))
-    if not children:
-        return 1
-    return 1 + max(_ast_depth(c) for c in children)
 
 
 def _classify_structure(node: ast.AST) -> str:
@@ -430,7 +424,8 @@ def grammar_spec_compact() -> str:
             lines.append(f"  {cat}: {', '.join(names)}")
 
     lines.append("")
-    lines.append("## Variables (70+ prefixes)")
+    # [修复] 2026-09-29 P3-N16: 动态计数 (原硬编码 "70+ prefixes", 实测 63)
+    lines.append(f"## Variables ({len(_reg.VALID_VAR_PREFIXES)} prefixes)")
     for cat, prefixes in VAR_CATEGORIES.items():
         lines.append(f"  {cat}: {', '.join(prefixes)}")
 

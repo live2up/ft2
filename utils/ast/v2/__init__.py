@@ -25,7 +25,8 @@ utils/ast — 公共 AST 基础设施 (signals 和 factor 模块共享)
      ParamRange            — 参数值域约束 (dtype/min/max/pool)
      FUNC_CATEGORIES       — 按分类索引（8 场景分类 + diagnostic）
     CATEGORY_TITLES/NOTES  — 分类中文标题/说明（唯一来源，供手册与 LLM 语法出口）
-     VALID_VAR_PREFIXES    — 70 合法变量前缀
+     VALID_VAR_PREFIXES    — 合法变量前缀白名单（数量以 registry 实测为准，不写死）
+                            [修复] 2026-09-29 P3-N16: 原写 "70", 实测 63
      VAR_CATEGORIES        — 按类别索引
 
   3. 编排层  (resolver.py)   → 截面函数嵌套解算 (eval_panel 的内部策略)

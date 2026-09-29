@@ -26,10 +26,11 @@ import operator
 import numpy as np
 from typing import Dict, Any, Union
 
-from .registry import (
-    FUNC_REGISTRY, SAFE_CONSTANTS,
-    is_valid_variable, VALID_VAR_PREFIXES,
-)
+# [修复] 2026-09-29 P3-N12: VALID_VAR_PREFIXES 改为经模块属性访问。
+#   registry.register_variable/_sync_var_backward_compat 会 global 重绑该列表,
+#   值导入 (from ... import) 持有旧对象 → 热注册变量后本模块报错信息里的前缀表过期。
+from . import registry as _reg
+from .registry import FUNC_REGISTRY, SAFE_CONSTANTS, is_valid_variable
 
 # ============================================================
 # 数据键规范化 — 应用端统一入口 (ALL_CAPS 约定)
@@ -220,7 +221,7 @@ def _check_node_safety(node: ast.AST):
         if not is_valid_variable(name):
             raise DSLSecurityError(
                 f"未注册的变量: '{name}'。"
-                f"变量名必须匹配前缀: {VALID_VAR_PREFIXES}"
+                f"变量名必须匹配前缀: {_reg.VALID_VAR_PREFIXES}"
             )
     
     # 递归检查子节点
@@ -232,20 +233,15 @@ def _check_complexity(node: ast.AST, max_depth: int = 30, max_nodes: int = 500):
     """检查表达式复杂度
     [修正] 2026-06-25 max_depth 15→30, max_nodes 200→500.
     原限制 15 深度不足以支撑分层组合(多组 cs_rank 嵌套+算术)."""
-    depth = _ast_depth(node)
+    # [修复] 2026-09-29 P3-N11: 统一到本模块唯一公共实现 ast_depth (原 _ast_depth
+    #   三份等价副本, 另两份在 spec.py:286 与 mcts/v1/ast_utils.py, 前者已同步删除)
+    depth = ast_depth(node)
     if depth > max_depth:
         raise DSLSecurityError(f"表达式深度 {depth} 超过上限 {max_depth}")
     
     node_count = sum(1 for _ in ast.walk(node))
     if node_count > max_nodes:
         raise DSLSecurityError(f"表达式节点数 {node_count} 超过上限 {max_nodes}")
-
-
-def _ast_depth(node: ast.AST) -> int:
-    """计算 AST 最大深度"""
-    if not list(ast.iter_child_nodes(node)):
-        return 1
-    return 1 + max(_ast_depth(child) for child in ast.iter_child_nodes(node))
 
 
 def parse_expression(expr_str: str, 
@@ -433,15 +429,23 @@ def _eval_node(node: ast.AST, data: Dict[str, np.ndarray]) -> np.ndarray:
 def get_variables(tree: ast.Expression) -> list:
     """提取表达式中引用的所有变量名
 
-    排除安全常量 (True/False/None/pi/e) 和已注册函数名
-    (避免 vol_ratio/atr 等同名变量被误判)。
+    排除安全常量 (True/False/None/pi/e)；函数名按**调用位置**排除
+    (仅排除处于 Call.func 的 Name), 不按名字全局排除。
+
+    [修复] 2026-09-29 P1-N3: 旧实现 `name.lower() in FUNC_REGISTRY` 按名全局
+      排除, 误伤 17 个与函数同名的大写变量 (RSI/ATR/ADX/MACD/EMA/VAR/HV 等,
+      枚举见 审核报告.md P1-N3) → variables 漏列 → signals 数据注入漏列·
+      validate_expression 漏报·factor 端 eval_colwise(strict=False) 整列静默 NaN。
+      修复: 先收集 Call.func 位置的 Name 集合, 仅排除函数位置的 Name。
     """
+    func_names = {n.func.id for n in ast.walk(tree.body)
+                  if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)}
     vars_set = set()
     for node in ast.walk(tree.body):
         if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
             name = node.id
-            if name in SAFE_CONSTANTS or name.lower() in FUNC_REGISTRY:
-                continue  # 跳过常量和函数名
+            if name in SAFE_CONSTANTS or name in func_names:
+                continue  # 跳过安全常量和调用位置上的函数名
             if is_valid_variable(name):
                 vars_set.add(name.upper())
     return sorted(vars_set)

@@ -38,8 +38,8 @@ utils/ast/functions.py — 原语层 (公共基础设施)
       输入: x, y      (单变量 x, 双变量 x,y)
       可选: 有默认值   (如 cs_scale(x, scale=1.0))
 
-    WQ101 兼容别名 (注册为短名, 等价于 ts_* 版本):
-      corr  → ts_corr,  roc  → ts_roc,  kurt → ts_kurt
+    [删除] 2026-09-29 P2-N7: 旧 WQ101 短名别名段 (corr/roc/kurt) 同步移除。
+            该批别名已于 2026-09-14 硬删除 (见本头 L10-12), 正文描述随之过期。
 
   ◆ 变量 vs 函数同名 (设计如此, 互补而非冲突):
       函数: rsi(CLOSE, 14)     → 实时算, 参数灵活
@@ -58,7 +58,8 @@ utils/ast/functions.py — 原语层 (公共基础设施)
   - 1D 数组输入, 1D 数组输出 (由上层逐列调用实现 2D 面板)
 
 ═══════════════════════════════════════════════════════════════
-现有函数清单 (94 个 FUNC_REGISTRY 条目, 按分类)
+现有函数清单 (按分类; 条目总数以 FUNC_REGISTRY 实测为准, 不写死数字)
+    [修复] 2026-09-29 P2-N7: 原写 "94 个", 实测 90, 与头 L8 自相矛盾
 
   ┌─ 内部工具 (3)
   │  _rolling / _expanding / _persist
@@ -74,8 +75,9 @@ utils/ast/functions.py — 原语层 (公共基础设施)
   │  分布形状:  skew / kurt / argmax / argmin
   │  x~t趋势:   slope / resid / rsq / intercept / predict
   │  自回归:    ar_resid
-  │  [y~x回归]  ts_reg_slope / ts_reg_intercept / ts_reg_resid
-  │             ts_reg_predict / ts_reg_rsq (均调用 ts_regression)
+  │  [y~x回归]  reg_slope / reg_intercept / reg_resid
+  │             reg_predict / reg_rsq (均调用 regression 双变量内核)
+  │             [修复] 2026-09-29 P2-N7: 原列 ts_reg_* 为幽灵名 (实测不在注册表)
 
   ├─ 扩张 expanding_ (4)
   │  expanding_mean / expanding_median / expanding_std / expanding_percentile
@@ -202,7 +204,10 @@ def _rolling(x: np.ndarray, window: int, func, *a, **kw):
 def _expanding(x: np.ndarray, func, min_p: int = 20, *a, **kw):
     """扩展窗口计算，自动跳过 NaN（与 v3 _expanding_mean 语义一致）
 
-    [修复] 2026-06-22 加 2D 防护"""
+    [修复] 2026-06-22 加 2D 防护
+    [修正] 2026-09-29 P3-N14: min_p 实为「输出起始位置」——前 min_p-1 期
+      不输出; 此后只要有 >=1 个有效值即输出 (此前 descriptions 旧述为
+      "最少样本数", 语义不符: 有效值不足 min_p 个时依然会输出)。"""
     x = np.asarray(x, dtype=float)
     if x.ndim != 1:
         raise ValueError(
@@ -219,18 +224,28 @@ def _expanding(x: np.ndarray, func, min_p: int = 20, *a, **kw):
 
 
 def _persist(x: np.ndarray, n: int) -> np.ndarray:
-    """[修复] 2026-06-22 加 2D 防护"""
+    """[修复] 2026-06-22 加 2D 防护
+    [修复] 2026-09-29 P2-N8: NaN 语义对齐 ts_step —— 窗口内 NaN 忽略,
+      冷启动期与全 NaN 窗口输出 NaN (原为 0.0)。
+      旧实现 `s = x > 0` (NaN > 0 = False) 使停牌日在 `persist(...) > 0`
+      阈值判断中伪装成"持续性中断"的 0.0 有效信号, 与 _ts_step_core 的
+      NaN 忽略语义相反; 冷启动期亦由 full_like(0.0) 伪装。
+      属"静默算错 → 正确"修复: 含 persist 的历史表达式在停牌数据上的
+      数值会变, 版本切点 2026-09-29。
+    """
     x = np.asarray(x, dtype=float)
     if x.ndim != 1:
         raise ValueError(
             f"_persist 只接受 1D 数组, 收到 {x.ndim}D shape={x.shape}。"
             f"2D 面板需逐列调用。"
         )
-    r = np.full_like(x, 0.0)
-    s = x > 0
+    r = np.full(len(x), np.nan)
     for i in range(n - 1, len(x)):
-        if np.all(s[i - n + 1 : i + 1]):
-            r[i] = 1.0
+        win = x[i - n + 1 : i + 1]
+        valid = win[~np.isnan(win)]
+        if valid.size == 0:
+            continue  # 全 NaN 窗口 → NaN (对齐 ts_step)
+        r[i] = 1.0 if np.all(valid > 0) else 0.0
     return r
 
 
@@ -1412,7 +1427,10 @@ def cs_rank(x):
 
 def cs_zscore(x):
     """[重构] 2026-07-06 numba @njit 加速 (2D)
-    [修复] 2026-07-17 P2-5: 1D 输入统一 raise, 截面函数需 2D 面板"""
+    [修复] 2026-07-17 P2-5: 1D 输入统一 raise, 截面函数需 2D 面板
+    [文档] 2026-09-29 P3-N13: 行内 std≈0 输出 0.0, 与 ts_zscore 的 std≈0
+      → NaN 不同——属设计选择: 截面上"全同值"是合法状态 (如全市场齐平),
+      而非数据缺失; 手册立场见 descriptions.py 对应条目。"""
     x = np.asarray(x, float)
     if x.ndim == 1:
         raise ValueError("cs_zscore 需 2D 面板, 收到 1D. 截面函数需完整跨品种数据.")
@@ -1565,6 +1583,11 @@ def safe_min(x, y):    return np.minimum(x, y)
 # 所有模式输出为连续信号线，引擎层按 >0 做多 / <0 做空 解释。
 
 def persist(x, n=3):
+    """信号持续性: 最近 n 期是否连续同向 (>0)。输出 0/1。
+
+    [修复] 2026-09-29 P2-N8: 窗口内 NaN 忽略; 冷启动期与全 NaN 窗口
+      输出 NaN (对齐 ts_step; 旧版返回 0.0 伪装"持续性中断")。
+    """
     return _persist(x, n)
 
 
@@ -1615,7 +1638,11 @@ def _wilder_smooth(x: np.ndarray, period: int) -> np.ndarray:
 
 
 def _feature_ema(x: np.ndarray, period: int = 20) -> np.ndarray:
-    """EMA: 递归计算, talib 对齐. k=2/(p+1), 初始值=SMA."""
+    """EMA: 递归计算, talib 对齐. k=2/(p+1), 初始值=SMA.
+
+    [文档] 2026-09-29 P3-N18: 前导 NaN 永久污染——初始 SMA 含 NaN 时整段
+      递归输出 NaN (talib 同语义); 与 ts_mean 的 nan-aware 跳过行为相反。
+      两种"均线"对停牌起始数据的处理不同, 属已知语义差异 (手册已提示)。"""
     x = np.asarray(x, float)
     n = len(x)
     k = 2.0 / (period + 1)
@@ -1700,7 +1727,9 @@ def _feature_dema(close: np.ndarray, period: int = 20) -> np.ndarray:
 def _feature_hv(close: np.ndarray, period: int = 20) -> np.ndarray:
     """历史波动率: 日收益率年化标准差 x100.
     [修复] 2026-07-09 np.std→nanstd, 对齐 WQ 规范: 窗口内 NaN(停牌)应跳过, 用剩余有效值计算;
-           与 ts_std(numba nan-aware core) 行为一致, 不再因单日停牌丢弃整段波动率."""
+           与 ts_std(numba nan-aware core) 行为一致, 不再因单日停牌丢弃整段波动率.
+    [已知遗留] 2026-09-29 P3-N17: rets[0]=0 占位 (无前一日收益) 进入首个窗口,
+      使首窗波动率轻微低估; 影响极小, 保留占位以维持与 RETURNS 序列的对齐."""
     c = np.asarray(close, float)
     rets = np.diff(c) / np.where(c[:-1] > 0, c[:-1], 1)
     rets = np.insert(rets, 0, 0)

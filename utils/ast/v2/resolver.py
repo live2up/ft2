@@ -28,7 +28,7 @@ from typing import Dict, Set, Optional
 from .registry import FUNC_REGISTRY
 from .dsl import (
     normalize_data_keys, evaluate, eval_colwise, cross_sectional_rank,
-    _eval_call_args,
+    _eval_call_args, DSLSecurityError,
 )
 
 # ============================================================
@@ -64,6 +64,11 @@ class CsResolver:
         self._counter = 0
         self._T = 0
         self._N = 0
+        # [修复] 2026-09-29 路径B strict 透传: resolve(strict=True) 时内层
+        #   eval_colwise (_resolve_node) 此前恒 strict=False → 嵌套 cs_* 表达式
+        #   在内层求值失败时静默 NaN, 调试模式失效。默认 False 兼容直调场景
+        #   (regression_test 的 _inject 直接调 _resolve_node)。
+        self._strict = False
 
     def resolve(self, tree: ast.Expression, data: Dict[str, np.ndarray], *,
                 ranked: bool = True, strict: bool = False) -> np.ndarray:
@@ -98,6 +103,7 @@ class CsResolver:
             return np.where(np.isinf(result), np.nan, result)
 
         self._counter = 0
+        self._strict = strict   # [修复] 2026-09-29 路径B strict 透传 (见 __init__ 注释)
 
         # Step 0: 剥离外层 cs_rank (仅排名模式——最终排名已覆盖其语义;
         #         unranked 模式下外层 cs_rank 是表达式的一部分, 保留)
@@ -151,7 +157,9 @@ class CsResolver:
         inner_tree = ast.Expression(body=node.args[0])
 
         # 逐列求值内部表达式 (时序函数需要 1D)
-        inner_vals = eval_colwise(inner_tree, data, self._T, self._N)
+        # [修复] 2026-09-29 路径B: 透传 resolve 的 strict (原恒 False)
+        inner_vals = eval_colwise(inner_tree, data, self._T, self._N,
+                                  strict=self._strict)
 
         # 应用截面变换 — 统一从注册表获取 (cs_rank/cs_zscore/cs_scale/...)
         fn = FUNC_REGISTRY.get(func_name)
@@ -196,9 +204,16 @@ class _CSVisitor(ast.NodeTransformer):
 
         # 2. 检查当前节点是否为截面函数
         if not (isinstance(node.func, ast.Name)
-                and _is_cs_function(node.func.id)
-                and node.args):
+                and _is_cs_function(node.func.id)):
             return node
+
+        # 2.5 [修复] 2026-09-29 P3-N15: cs_* 零参数 → 明确 DSLSecurityError。
+        #   原实现 fall-through 到求值期, `cs_rank()` 触发 IndexError 崩溃
+        #   (parse 层不拦——cs_* 是合法函数名, 缺参属调用形态错误)。
+        if not node.args:
+            raise DSLSecurityError(
+                f"{node.func.id}() 缺少参数: 截面函数至少需要 1 个数据参数"
+            )
 
         # 3. 安全检查: args 子树中是否还有未处理的截面函数
         if _has_any_cs_in_expr(node.args[0]):
@@ -215,11 +230,17 @@ class _CSVisitor(ast.NodeTransformer):
 # ============================================================
 
 def _is_outer_cs_rank_call(tree: ast.Expression) -> bool:
-    """检测最外层是否为 cs_rank 调用"""
+    """检测最外层是否为 cs_rank 调用
+
+    [修复] 2026-09-29 P3-N15: 加 args 非空检查——cs_rank() 无参时若判定为
+      外层剥离目标, resolve 会 body.args[0] → IndexError; 现返回 False,
+      交由 _CSVisitor 抛明确 DSLSecurityError。
+    """
     body = tree.body
     return (isinstance(body, ast.Call)
             and isinstance(body.func, ast.Name)
-            and body.func.id == 'cs_rank')
+            and body.func.id == 'cs_rank'
+            and bool(body.args))
 
 
 def _has_any_cs(tree: ast.Expression) -> bool:
