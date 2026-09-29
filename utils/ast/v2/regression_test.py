@@ -356,7 +356,8 @@ def test_path_b_strict_propagates():
 # 契约面守卫 (2026-09-30 收口): __all__ 精确等于白名单
 # ============================================================
 
-# [新增] 2026-09-30 契约面白名单 (= 文件头迁移表执行后的结果, 27 个承诺面名字)
+# [新增] 2026-09-30 契约面白名单 (= 文件头迁移表执行后的结果, 28 个承诺面名字;
+#   VALID_FUNC_CATEGORIES 经 constraints.py 契约7 实证消费, 留面)
 _CONTRACT_WHITELIST = {
     # 求值
     'eval_panel', 'evaluate', 'normalize_data_keys',

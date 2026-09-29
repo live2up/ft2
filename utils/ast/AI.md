@@ -62,7 +62,7 @@ register_variable('MY_VAR', category='自定义', is_prefix=False)
 
 # 注销
 unregister_function('my_fn')
-unregister_macro('beta')
+unregister_macro('beta')   # 宏管理族走子模块: from utils.ast.v2.registry import unregister_macro
 ```
 
 `category` = **搜索场景分类**（`VALID_FUNC_CATEGORIES`，8 类 + 隔离标记；中文标题见 `CATEGORY_TITLES`）：
@@ -118,6 +118,9 @@ RSI CCI MACD MFI ULTOSC ROC
 ## 宏系统
 
 ```python
+# 宏管理族已移出契约面 (2026-09-30), 走子模块:
+from utils.ast.v2.registry import is_macro, list_macros, macro_to_str
+
 is_macro('beta')      # → True
 list_macros()         # → {'beta': FunctionSpec, ...}
 macro_to_str('beta')  # → "beta(x,y,d) = ts_cov(x,y,d) / (ts_std(y,d)**2)"
@@ -125,17 +128,16 @@ macro_to_str('beta')  # → "beta(x,y,d) = ts_cov(x,y,d) / (ts_std(y,d)**2)"
 
 **内置宏**: beta
 
-## 常用 API (dsl.py / spec.py)
+## 常用 API (经 utils.ast.v2 顶层导入)
 
 | 功能 | 用法 |
 |------|------|
+| **面板求值（主入口）** | `eval_panel(tree, data)` → 1D/2D 自动分流; `ranked=True` 截面排名 (0,1]; `strict=True` 列失败即抛 |
+| 1D 求值 | `evaluate(tree, {'CLOSE': arr})` （单品种 1D 公开底层） |
+| 表达式对象 | `AstExpression("expr")` → `.variables` / `.functions` / `.complexity`; **`AstExpression.from_tree(tree)`** 直接从 AST 构造（GP/MCTS 用, 跳过 parse） |
 | 解析 | `tree = parse_expression("ts_roc(CLOSE,20) > 0")` |
-| 求值 | `result = evaluate(tree, {'CLOSE': arr})` |
-| 校验 | `validate_expression("...", available_vars=[...])` → `{valid, errors, missing_vars}` |
-| 面板 | `eval_colwise(tree, data, T, N)` |
-| 截面排名 | `cross_sectional_rank(vals_2d)` |
-| 基类 | `AstExpression("expr")` → `.variables`, `.functions`, `.complexity` |
-| 遍历 | `walk_nodes(tree)` |
+| 遍历 | `walk_nodes(tree)` / `ast_depth(tree)` / `ast_node_count(tree)` |
+| 内部件 | 走子模块: `from utils.ast.v2.dsl import validate_expression, eval_colwise, cross_sectional_rank` |
 
 ## 变量匹配
 
@@ -151,4 +153,4 @@ macro_to_str('beta')  # → "beta(x,y,d) = ts_cov(x,y,d) / (ts_std(y,d)**2)"
 - `ts_roc(x,d)`: x[t-d]≈0 → NaN
 - `ts_corr`/`ts_skew`/`ts_kurt`: std≈0 → NaN
 - `ts_resid`/`ts_slope`/`ts_rsq`: window<3 或当前 NaN → NaN
-- `eval_colwise`: inf→NaN, 保留 NaN
+- `eval_panel`（内部经 `eval_colwise`）: inf→NaN, 保留 NaN

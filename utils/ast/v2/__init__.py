@@ -69,7 +69,8 @@ utils/ast — 公共 AST 基础设施 (signals 和 factor 模块共享)
 
 ═══════════════════════════════════════════════════════════════════════
 [收口] 2026-09-30 契约面收口 (守卫 test_contract_surface_exact 固化):
-  28 个名字移出 __all__ (= 退到内部实现, **功能无损**, 子模块路径仍可取):
+  29 个名字移出 __all__ (= 退到内部实现, **功能无损**, 子模块路径仍可取):
+  (VALID_FUNC_CATEGORIES 经实证消费 — constraints.py 契约7 — 留在契约面, 不在移出之列)
 
   · 内部件 (runtime.py:13 早已定"外部不再直接 import", 本次对齐):
       eval_colwise / cross_sectional_rank / CsResolver
@@ -81,7 +82,7 @@ utils/ast — 公共 AST 基础设施 (signals 和 factor 模块共享)
       validate_expression / normalize_expression / normalize_ast
       describe_expression
       grammar_spec_for_llm / AST_GRAMMAR_SPEC  (LLM 实证消费 grammar_spec_compact)
-      is_macro / list_macros / macro_to_str / unregister_macro
+      register_macro / is_macro / list_macros / macro_to_str / unregister_macro
       CATEGORY_TITLES / CATEGORY_NOTES / get_func_category / get_var_category
       VAR_CATEGORIES
       FunctionSpec / ParamRange / VarSpec  (经 FUNC_REGISTRY 取对象, 鸭子类型)
@@ -106,8 +107,10 @@ from .dsl import (
 # ── 注册层 (registry.py) ──
 # [重构] 2026-07-15 方案E: 统一 register 入口, 融合 _common/macros/functions 模块9-11
 # [收口] 2026-09-30 移出零消费装饰件: 元数据类型(FunctionSpec/ParamRange/VarSpec) /
-#   分类查询(VALID_FUNC_CATEGORIES/CATEGORY_*) / 宏管理族(register_macro/is_macro/
-#   list_macros/macro_to_str/unregister_macro) —— 需要时走 .registry 子模块
+#   分类元数据(CATEGORY_TITLES/CATEGORY_NOTES/get_*_category/VAR_CATEGORIES) /
+#   宏管理族(register_macro/is_macro/list_macros/macro_to_str/unregister_macro)
+#   —— 需要时走 .registry 子模块。VALID_FUNC_CATEGORIES 经 constraints.py
+#   消费, 留在契约面。
 from .registry import (
     FUNC_REGISTRY, FUNC_CATEGORIES, SAFE_CONSTANTS,
     VALID_VAR_PREFIXES, VALID_FUNC_CATEGORIES, is_valid_variable,

@@ -59,11 +59,19 @@ class AstExpression:
     def from_tree(cls, tree: ast.Expression, name: str = None) -> 'AstExpression':
         """[新增] 2026-09-30 tree 入口 — 跳过 parse, 直接从已解析 AST 构造
 
-        取代各消费方自建的 `_*FromAST` 平行包装类（factor/v6._ExpressionFromAST /
-        factor/v5._ExpressionFromAST / signals/v5._SignalFromAST 三者结构相同、
-        各自零共享）。子类无需额外包装类即可求值：
+        主线消费方 factor/v6._ExpressionFromAST 由此硬删除（2026-09-30，迁移表见
+        factor/v6/expression.py）。子类无需额外包装类即可求值：
 
             FactorExpression.from_tree(tree).evaluate(data)   # 与旧包装器逐位等价
+
+        [修复] 2026-09-30 措辞收窄: factor/v5._ExpressionFromAST 与
+          signals/v5._SignalFromAST 保留不删——前者属冻结层，后者承载信号域
+          "NaN→0 表示无信号"政策（与因子端保留 NaN 相反），均非本入口的可替代对象。
+
+        [新增] 2026-09-30 子类约定（重要）: 本入口经 cls.__new__ 绕过 __init__，
+          只执行 _init_from_tree 的公共初始化。子类若在 __init__ 中附加自有状态，
+          from_tree 构造的对象将缺失该状态。约定: 求值类子类保持零 __init__
+          附加状态（现状 FactorExpression 即是）；需要状态的子类须自行覆写 from_tree。
 
         Args:
             tree: parse_expression() 返回的 AST（或 GP/MCTS 生成的等价树）
