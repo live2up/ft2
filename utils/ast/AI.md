@@ -17,10 +17,15 @@
 | 文件 | AI 关注度 | 职责 |
 |------|-----------|------|
 | **`registry.py`** | **★ 核心** | **函数表/变量表/宏表** + `register()` / 热注册 / 宏编译 |
-| `dsl.py` | ★ 常用 | parse / evaluate / validate / 安全校验 / 截面排名 |
-| `spec.py` | ★ 常用 | AstExpression 基类 / AST 构建器 / 语法规格 |
-| `resolver.py` | ☆ 按需 | CsResolver 截面嵌套解算 |
+| **`runtime.py`** | **★ 核心** | **`eval_panel` 门面 —— 消费方唯一求值入口**（维度分流/NaN 政策/cs_ 派发/排名口径）|
+| `dsl.py` | ★ 常用 | parse / evaluate(1D) / 安全校验 / 结构工具（`eval_colwise`·`cross_sectional_rank` = 内部件）|
+| `spec.py` | ★ 常用 | AstExpression 基类（含 `from_tree` 入口）/ AST 构建器 / 语法规格 |
+| `resolver.py` | ☆ 不需读 | CsResolver 截面嵌套解算 —— **eval_panel 的内部策略，外部不再 import** |
 | `functions.py` | ☆ 不需读 | 纯 numba 实现细节 |
+
+> **[收口] 2026-09-30 契约面**：`v2/__init__.py` 的 `__all__` = 28 个**实证消费**名字（守卫测试 `test_contract_surface_exact` 固化，增删皆红）。
+> 求值一律经 `eval_panel`；`eval_colwise` / `cross_sectional_rank` / `CsResolver` 属内部件，零消费装饰件（元数据类型/分类查询/宏管理/规范化器）同样移出。
+> 内部件与扩展件仍可经子模块取用：`from utils.ast.v2.registry import FunctionSpec, register_macro, ...`（见 `v2/__init__.py` 文件头迁移表）。
 
 ## 注册表 (registry.py)
 
@@ -28,18 +33,20 @@
 
 ```python
 from utils.ast.v2 import (
-    FUNC_REGISTRY,    # 90 函数: {'ts_mean': FunctionSpec, 'cs_rank': FunctionSpec, ...}
+    FUNC_REGISTRY,    # 90 条目: {'ts_mean': FunctionSpec, 'cs_rank': FunctionSpec, ...}
     FUNC_CATEGORIES,  # 分类索引: {'trend': [...], 'momentum': [...], ...}
-    CATEGORY_TITLES, CATEGORY_NOTES,  # 分类中文标题/说明（唯一来源）
     VALID_FUNC_CATEGORIES,  # 合法分类名（8 场景分类 + diagnostic）
-    VAR_CATEGORIES,   # 变量分类
-    VALID_VAR_PREFIXES,  # 70+ 合法变量前缀
-    FunctionSpec, VarSpec, ParamRange,
-    register, register_function, register_macro, unregister_function,
-    register_variable, unregister_variable,
-    is_macro, list_macros, macro_to_str, unregister_macro,
+    VALID_VAR_PREFIXES,     # 合法变量前缀（数量以 registry 实测为准）
+    register, register_function, register_variable,
+    unregister_function, unregister_variable,
 )
 ```
+
+> 契约面外（[收口] 2026-09-30 移出，需要时走子模块 —— **无 import 消费方**）：
+> `from utils.ast.v2.registry import FunctionSpec, ParamRange, VarSpec, register_macro, is_macro, list_macros, macro_to_str, unregister_macro, CATEGORY_TITLES, CATEGORY_NOTES, VAR_CATEGORIES, get_func_category, get_var_category`
+> `from utils.ast.v2.spec import describe_expression, normalize_expression, normalize_ast, make_call, make_binop, grammar_spec_for_llm, AST_GRAMMAR_SPEC`
+> `from utils.ast.v2.dsl import get_variables, get_functions, validate_expression`
+> （GP 等引擎经 `FUNC_REGISTRY` 取到的 spec 对象是鸭子类型，**不需要 import 类型本身**）
 
 ### 注册 API
 

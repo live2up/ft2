@@ -52,9 +52,36 @@ class AstExpression:
     """
 
     def __init__(self, expr_str: str, name: str = None):
-        self.expr_str = expr_str.strip()
+        self._init_from_tree(parse_expression(expr_str.strip()),
+                             name, expr_str=expr_str.strip())
+
+    @classmethod
+    def from_tree(cls, tree: ast.Expression, name: str = None) -> 'AstExpression':
+        """[新增] 2026-09-30 tree 入口 — 跳过 parse, 直接从已解析 AST 构造
+
+        取代各消费方自建的 `_*FromAST` 平行包装类（factor/v6._ExpressionFromAST /
+        factor/v5._ExpressionFromAST / signals/v5._SignalFromAST 三者结构相同、
+        各自零共享）。子类无需额外包装类即可求值：
+
+            FactorExpression.from_tree(tree).evaluate(data)   # 与旧包装器逐位等价
+
+        Args:
+            tree: parse_expression() 返回的 AST（或 GP/MCTS 生成的等价树）
+            name: 表达式名（默认取 unparse 后前 60 字符）
+        """
+        obj = cls.__new__(cls)          # 绕过 __init__ 的 parse 步骤
+        obj._init_from_tree(tree, name)
+        return obj
+
+    def _init_from_tree(self, tree: ast.Expression, name: str = None,
+                        expr_str: str = None) -> None:
+        """[新增] 2026-09-30 __init__ 与 from_tree 的共享初始化（单一真源）
+
+        expr_str 已由调用方持有（字符串入口）时直接沿用，避免多余 unparse。
+        """
+        self._tree = tree
+        self.expr_str = expr_str if expr_str is not None else ast.unparse(tree)
         self.name = name or self.expr_str[:60]
-        self._tree = parse_expression(self.expr_str)
         self.variables = get_variables(self._tree)
         self.functions = get_functions(self._tree)
         self.complexity = ast_node_count(self._tree)

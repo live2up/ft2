@@ -47,6 +47,7 @@ factor/v6/      factor/v6/      factor/v6/
 expression.py   fitness.py      engine.py
 FactorExpression IndustryFitness FacEngine
 _ExpressionFromAST compute(面板)  fast/full/vector
+                  ↑ [删除] 2026-09-30 → AstExpression.from_tree(基类 tree 入口)
       │               │               │
       └───────┬───────┘               │
               ▼                       │
@@ -68,7 +69,7 @@ factor/
 ├── v6/                     # 主线 ← 纯评估硬件层 (唯一演进版本)
 │   ├── __init__.py         # 统一导出
 │   ├── engine.py           # FacEngine (fast/full/vector 三模式, ft2.core 驱动)
-│   ├── expression.py       # FactorExpression + _ExpressionFromAST (AST 求值)
+│   ├── expression.py       # FactorExpression (+ 基类 from_tree 入口, AST 求值)
 │   ├── fitness.py          # IndustryFitness + FitnessCalculator (面板→分数)
 │   └── hardware.py         # make_evaluator (评估硬件组装工厂)
 ├── v5/                     # 冻结 (评估硬件 + GP/MCTS 搜索包装器)

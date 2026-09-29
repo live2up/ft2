@@ -2,6 +2,19 @@
 utils/ast — 公共 AST 基础设施 (signals 和 factor 模块共享)
 
 ═══════════════════════════════════════════════════════════════
+版本边界 (2026-09-29 定 / 2026-09-30 收紧):
+  本文件 = **版本契约面**, 消费方一律经此 import; `v2/<子模块>` 属内部实现,
+  随版本变动。唯一例外: 触碰私有件的内部测试 (regression_test.py) 可走子模块路径。
+
+消费指引 (按你要做什么, 无需通读 internals):
+  要面板值 (因子/信号) → AstExpression(expr).evaluate / .evaluate_ranked
+  要 1D 序列            → evaluate(tree, data_1d)      (单品种专用)
+  要解析/结构自省        → parse_expression / ast_depth / ast_node_count / walk_nodes
+  要造树 (GP)           → make_* 家族 (见 __all__ 造树组)
+  要查可用原语          → FUNC_REGISTRY / FUNC_CATEGORIES (搜索空间单一事实来源)
+  要注册新原语          → register_function / register_variable
+  要给 LLM 写语法       → grammar_spec_compact()
+
 架构 (6 个实质文件 + 描述表):
 
   0. 门面    (runtime.py)     → 消费方唯一入口
@@ -53,97 +66,90 @@ utils/ast — 公共 AST 基础设施 (signals 和 factor 模块共享)
 [重构] 2026-07-08 合并 variables.py→functions.py, expr_base.py→spec.py
 [收口] 2026-09-28 新增 runtime.eval_panel 门面; signals/v5·factor/v6 求值
         路径迁移至门面, CsResolver 降级为内部策略 (P2-N19/N20 同步修复)
+
+═══════════════════════════════════════════════════════════════════════
+[收口] 2026-09-30 契约面收口 (守卫 test_contract_surface_exact 固化):
+  28 个名字移出 __all__ (= 退到内部实现, **功能无损**, 子模块路径仍可取):
+
+  · 内部件 (runtime.py:13 早已定"外部不再直接 import", 本次对齐):
+      eval_colwise / cross_sectional_rank / CsResolver
+      _get_cs_functions / _has_any_cs / _is_outer_cs_rank_call
+    迁移: 求值一律 eval_panel(tree, data, ranked=?, strict=?)
+
+  · 零消费装饰件 (grep 全库含 skills/文档, 无 import 消费方):
+      make_binop / make_call / get_variables / get_functions
+      validate_expression / normalize_expression / normalize_ast
+      describe_expression
+      grammar_spec_for_llm / AST_GRAMMAR_SPEC  (LLM 实证消费 grammar_spec_compact)
+      is_macro / list_macros / macro_to_str / unregister_macro
+      CATEGORY_TITLES / CATEGORY_NOTES / get_func_category / get_var_category
+      VAR_CATEGORIES
+      FunctionSpec / ParamRange / VarSpec  (经 FUNC_REGISTRY 取对象, 鸭子类型)
+    需要时: from utils.ast.v2.dsl / .registry / .spec import ...
+
+  新增导出须有实证消费方, 否则走子模块路径 (契约7 §8 同一纪律)。
+═══════════════════════════════════════════════════════════════════════
 """
 
 # ── 门面 (runtime.py) — 消费方唯一求值入口 ──
 from .runtime import eval_panel
 
 # ── 语法层 (dsl.py) ──
+# [收口] 2026-09-30 移出: validate_expression / get_variables / get_functions /
+#   eval_colwise / cross_sectional_rank (零消费 + 门面内部件, 见文件头迁移表)
 from .dsl import (
-    parse_expression, evaluate, validate_expression,
-    get_variables, get_functions,
-    normalize_data_keys,
-    eval_colwise, cross_sectional_rank,
+    parse_expression, evaluate, normalize_data_keys,
     ast_depth, ast_node_count, walk_nodes,
     DSLSecurityError, DSLSyntaxError,
 )
 
 # ── 注册层 (registry.py) ──
 # [重构] 2026-07-15 方案E: 统一 register 入口, 融合 _common/macros/functions 模块9-11
+# [收口] 2026-09-30 移出零消费装饰件: 元数据类型(FunctionSpec/ParamRange/VarSpec) /
+#   分类查询(VALID_FUNC_CATEGORIES/CATEGORY_*) / 宏管理族(register_macro/is_macro/
+#   list_macros/macro_to_str/unregister_macro) —— 需要时走 .registry 子模块
 from .registry import (
-    FUNC_REGISTRY, SAFE_CONSTANTS,
-    FunctionSpec, ParamRange, VarSpec,
-    register, register_function, register_macro, unregister_function,
-    FUNC_CATEGORIES, VALID_FUNC_CATEGORIES, get_func_category,
-    CATEGORY_TITLES, CATEGORY_NOTES,
-    VALID_VAR_PREFIXES, is_valid_variable,
-    register_variable, unregister_variable,
-    VAR_CATEGORIES, get_var_category,
-    is_macro, list_macros, macro_to_str, unregister_macro,
+    FUNC_REGISTRY, FUNC_CATEGORIES, SAFE_CONSTANTS,
+    VALID_VAR_PREFIXES, VALID_FUNC_CATEGORIES, is_valid_variable,
+    register, register_function, register_variable,
+    unregister_function, unregister_variable,
 )
-
-# ── 编排层 (resolver.py) ──
-from .resolver import (
-    CsResolver,
-    _get_cs_functions, _has_any_cs, _is_outer_cs_rank_call,
-)
-
-# ── 基类层 (expr_base.py → spec.py) ──
-from .spec import AstExpression
 
 # ── 规格层 (spec.py) ──
+# [收口] 2026-09-30 移出零消费件: make_call / make_binop / normalize_expression /
+#   normalize_ast / describe_expression / grammar_spec_for_llm / AST_GRAMMAR_SPEC
 from .spec import (
-    # 构建器
-    make_var, make_const, make_call,
-    make_binop, make_unaryop, make_compare,
-    make_boolop, make_ifexp,
-    # 规范化器
-    normalize_expression, normalize_ast,
-    # 自省
-    describe_expression,
-    # 规格
-    grammar_spec_for_llm, grammar_spec_compact,
-    AST_GRAMMAR_SPEC,
+    AstExpression,
+    make_var, make_const, make_compare,
+    make_boolop, make_unaryop, make_ifexp,
+    grammar_spec_compact,
 )
 
 __all__ = [
-    # runtime — 门面 (消费方唯一求值入口)
-    'eval_panel',
+    # ── 求值 ── 2D 面板唯一入口; evaluate 仅限单品种 1D
+    'eval_panel', 'evaluate', 'normalize_data_keys',
 
-    # dsl — 语法层
-    'parse_expression', 'evaluate', 'validate_expression',
-    'get_variables', 'get_functions',
-    'normalize_data_keys',
-    'eval_colwise', 'cross_sectional_rank',
-    'ast_depth', 'ast_node_count', 'walk_nodes',
-    'DSLSecurityError', 'DSLSyntaxError',
-
-    # base — AST 表达式基类
+    # ── 表达式对象 ── signals/factor 继承的基类 (解析 + 自省)
     'AstExpression',
 
-    # registry — 注册层 (函数+宏+变量, 统一管理)
-    'FUNC_REGISTRY', 'SAFE_CONSTANTS',
-    'FunctionSpec', 'ParamRange', 'VarSpec',
-    'register', 'register_function', 'register_macro', 'unregister_function',
-    'FUNC_CATEGORIES', 'VALID_FUNC_CATEGORIES', 'get_func_category',
-    'CATEGORY_TITLES', 'CATEGORY_NOTES',
-    'VALID_VAR_PREFIXES', 'is_valid_variable',
-    'register_variable', 'unregister_variable',
-    'VAR_CATEGORIES', 'get_var_category',
-    'is_macro', 'list_macros', 'macro_to_str', 'unregister_macro',
+    # ── 解析与结构自省 ── 搜索引擎的结构控制
+    'parse_expression', 'ast_depth', 'ast_node_count', 'walk_nodes',
 
-    # resolver — 编排层
-    'CsResolver', '_get_cs_functions',
-    '_has_any_cs', '_is_outer_cs_rank_call',
+    # ── 造树 (GP) ── 类型安全的 AST 节点构建器
+    'make_var', 'make_const', 'make_compare',
+    'make_boolop', 'make_unaryop', 'make_ifexp',
 
-    # spec — 规格层
-    'make_var', 'make_const', 'make_call',
-    'make_binop', 'make_unaryop', 'make_compare',
-    'make_boolop', 'make_ifexp',
-    'normalize_expression', 'normalize_ast',
-    'describe_expression',
-    'grammar_spec_for_llm', 'grammar_spec_compact',
-    'AST_GRAMMAR_SPEC',
+    # ── 注册与搜索空间 ── 搜索空间的单一事实来源
+    'register', 'register_function', 'register_variable',
+    'unregister_function', 'unregister_variable',
+    'FUNC_REGISTRY', 'FUNC_CATEGORIES', 'SAFE_CONSTANTS',
+    'VALID_VAR_PREFIXES', 'VALID_FUNC_CATEGORIES', 'is_valid_variable',
+
+    # ── LLM 语法出口 ──
+    'grammar_spec_compact',
+
+    # ── 错误类型 ──
+    'DSLSecurityError', 'DSLSyntaxError',
 ]
 
 # ============================================================

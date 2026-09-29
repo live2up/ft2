@@ -19,7 +19,7 @@ factor/v6/hardware.py — 评估硬件组装工厂
   - v6 是评估硬件的独立副本，为唯一演进版本
 """
 
-from .expression import _ExpressionFromAST
+from .expression import FactorExpression
 
 
 def make_evaluator(data):
@@ -33,5 +33,6 @@ def make_evaluator(data):
         callable(tree) → ndarray，可直接注入 gp v51 / mcts v2 的 evaluator 参数。
     """
     def evaluator(tree):
-        return _ExpressionFromAST(tree).evaluate(data)
+        # [收口] 2026-09-30 平行包装类 _ExpressionFromAST 硬删除 → 基类 tree 入口
+        return FactorExpression.from_tree(tree).evaluate(data)
     return evaluator

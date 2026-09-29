@@ -46,53 +46,32 @@ class Expression(AstExpression):
                         index=data.index[:len(result)], name=self.name)
 
     def evaluate_panel(self, assets: Dict[str, pd.DataFrame],
-                       align: str = 'inner') -> pd.DataFrame:
-        """
-        多品种批量求值（因子轮动用）
+                       ranked: bool = False) -> pd.DataFrame:
+        """多品种批量求值 → 面板（因子轮动用）
+
+        [合并] 2026-09-30 L2 消费契约收口：原 `evaluate_panel(assets, align)` 与
+        `rank_panel(assets)` 是**同名概念的两套实现、两套政策**，本方法统一为
+        一条路径（经 eval_panel 门面），差异仅 ranked 参数：
+          · 旧 evaluate_panel: 逐品种 generate() + 逐列 dropna 交集
+                              （任一品种冷启动期即裁掉整行；单品种失败 warn 后跳过）
+          · 旧 rank_panel:    构 ndarray panel + eval_panel(ranked=True)
+                              （保留 NaN；单品种失败直接抛出）
+        `rank_panel` 硬删除，迁移表：rank_panel(assets) → evaluate_panel(assets, ranked=True)
+
+        行为变化（版本切点 2026-09-30）:
+          ① align 参数硬删除（全库 grep 确认零调用方传该参数）
+          ② ranked=False 时输出行数 = 公共日期数（冷启动行不再被整行剔除），
+             与历史 rank_panel 行为一致；旧 dropna 交集语义取消
+          ③ 单品种求值失败由「warn + 跳过」改为直接抛出（部分结果会让面板
+             缺列、排名错位；显式失败优于静默错值）
 
         Args:
             assets: {品种代码: OHLCV DataFrame}
-            align: 'inner'=取公共日期, 'outer'=取并集（NaN填充）
+            ranked: False → 排名前原值（cs_* 变换照常生效）
+                    True  → 每日截面排名 (0,1]（min 竞争排名，唯一口径 _cs_rank_core）
 
         Returns:
-            DataFrame(index=日期, columns=品种代码)，值为连续因子值
-        """
-        results = {}
-        for code, df in assets.items():
-            try:
-                results[code] = self.generate(df)
-            except Exception as e:
-                import warnings
-                warnings.warn(f"品种 {code} 求值失败: {e}")
-
-        if not results:
-            raise ValueError("所有品种求值均失败")
-
-        panel = pd.DataFrame(results)
-
-        if align == 'inner':
-            common_index = panel.index
-            for col in panel.columns:
-                common_index = common_index.intersection(panel[col].dropna().index)
-            panel = panel.loc[common_index]
-
-        return panel
-
-    def rank_panel(self, assets: Dict[str, pd.DataFrame]) -> pd.DataFrame:
-        """多品种批量求值 + 截面排名（一步到位）
-
-        Returns:
-            DataFrame(index=公共日期, columns=品种代码)，值为 (0,1] 截面排名
-
-        [收口] 2026-09-28 P2-N19: 旧双分支（无 cs_ → scipy rankdata average +
-        逐列 dropna 交集；有 cs_ → CsResolver min + 保留 NaN）合并为
-        eval_panel 单一路径——同一 API 不再因表达式是否含 cs_ 而改变排名口径
-        与输出行数。行为变化（审核建议项，版本切点 2026-09-28）：
-          ① 并列值排名口径 average → min（对齐 _cs_rank_core / WQ）
-          ② 对齐保留 NaN（冷启动行不再被整行剔除，输出行数 = 公共日期数）
-          ③ align 参数硬删除（旧 'inner' 逐列 dropna 语义取消；全库 grep
-             确认无调用方传该参数，factor/v5/llm.quick_rank_panel 调的是
-             factor/v5 自家 rank_panel，不受影响）
+            DataFrame(index=公共日期, columns=品种代码)
         """
         symbols = list(assets.keys())
 
@@ -103,7 +82,7 @@ class Expression(AstExpression):
         idx = {sym: assets[sym].index.get_indexer(dates) for sym in symbols}
 
         # 每品种构建数据字典（与 generate 同源，含 RETURNS/VWAP 等派生变量——
-        # 旧 cs 分支只查原始列，引用派生变量时整列 NaN，一并修复）
+        # 旧 cs 分支只查原始列，引用派生变量时整列 NaN，2026-09-28 已一并修复）
         dicts = {sym: _build_data_dict(assets[sym], self.variables)
                  for sym in symbols}
 
@@ -117,8 +96,8 @@ class Expression(AstExpression):
                     mat[:, j] = np.asarray(arr, dtype=float)[idx[sym]]
             panel_data[var_upper] = mat
 
-        ranked = eval_panel(self._tree, panel_data, ranked=True)
-        return pd.DataFrame(ranked, index=dates, columns=symbols)
+        out = eval_panel(self._tree, panel_data, ranked=ranked)
+        return pd.DataFrame(out, index=dates, columns=symbols)
 
 
 def stateful_signal(data: pd.DataFrame, buy_expr: str, sell_expr: str,

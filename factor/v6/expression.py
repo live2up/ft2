@@ -11,8 +11,9 @@ FactorExpression 是 AstExpression 的因子子类，在基类的解析+自省�
   - evaluate(data_dict)         → 原值 ndarray（cs_* 变换生效，未排名）
   - evaluate_ranked(data_dict)  → 截面排名 0~1  (经 eval_panel 门面)
 
-对应的内部类 _ExpressionFromAST 是 GP 引擎使用的轻量包装器，
-接收已有 AST 树跳过 parse 步骤直接求值。
+GP/MCTS 引擎传入已构建的 AST 树时，用基类入口
+AstExpression.from_tree(tree) 构造（2026-09-30 起取代旧平行包装类
+_ExpressionFromAST，后者硬删除、迁移表见下方 import 处注释）。
 
 用法:
   >>> from factor.v6 import FactorExpression
@@ -21,38 +22,19 @@ FactorExpression 是 AstExpression 的因子子类，在基类的解析+自省�
   >>> ranked = expr.evaluate_ranked(data_dict)  # 截面排名 0~1
 =============================================================================
 """
-import ast
 import numpy as np
 from typing import Dict
 
 # [收口] 2026-09-28 求值路径迁移至 eval_panel 门面（utils/ast/v2/runtime.py）：
 #   CsResolver/eval_colwise 降级为门面内部策略，消费方不再直接 import。
+# [删除] 2026-09-30 _ExpressionFromAST 硬删除 → 改用基类 AstExpression.from_tree。
+#   该类与 factor/v5、signals/v5 的 _*FromAST 结构相同、各自零共享（纯重复），
+#   且其 evaluate 就是 eval_panel(tree, data, ranked=False) 的一行包装。
+#   迁移表: _ExpressionFromAST(tree).evaluate(data)
+#          → FactorExpression.from_tree(tree).evaluate(data)   （逐位等价，同走门面）
+#   保留位置: signals/v5._SignalFromAST 不在此删除——它承载信号域 NaN→0 政策
+#   （"NaN 表示无信号"），与因子端保留 NaN 的政策相反，非重复代码。
 from utils.ast.v2 import AstExpression, eval_panel
-
-
-class _ExpressionFromAST:
-    """轻量 AST 包装器: 接收已有 AST 树直接求值 (跳过 parse)
-
-    使用场景: GP 引擎在内部生成/变异 ast.Expression 对象，
-    直接传入此包装器求值，避免反复 parse 字符串。
-
-    与 AstExpression 的区别:
-      - AstExpression: expr_str → parse → tree → evaluate
-      - _ExpressionFromAST: tree (已有) → evaluate
-    """
-
-    def __init__(self, tree: ast.Expression, name: str = ''):
-        self._tree = tree
-        self.name = name
-
-    def evaluate(self, data: Dict[str, np.ndarray]) -> np.ndarray:
-        """直接求值 AST 树 → 1D 或 2D 原值
-
-        [收口] 2026-09-28 改经 eval_panel 门面。
-        [修复] 2026-09-28 P2-N20: 1D 路径对齐 2D 口径——保留 NaN（缺失），
-          不再 nan_to_num 伪装 0（与自身 2D 路径矛盾的残留，审核建议项）。
-        """
-        return eval_panel(self._tree, data, ranked=False)
 
 
 class FactorExpression(AstExpression):

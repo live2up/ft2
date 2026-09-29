@@ -34,9 +34,12 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(
 import numpy as np
 
 from utils.ast.v2 import (
-    CsResolver, evaluate, eval_colwise, eval_panel,
-    parse_expression, cross_sectional_rank,
+    evaluate, eval_panel, parse_expression,
 )
+# [收口] 2026-09-30 契约面收口: 内部件移出顶层, 内部测试按 AGENTS.md
+#   版本边界例外走子模块路径 (本文件是唯一有资格深路径 import 的文件)
+from utils.ast.v2.resolver import CsResolver
+from utils.ast.v2.dsl import eval_colwise, cross_sectional_rank, get_variables
 from utils.ast.v2.functions import (
     cs_normalize, cs_quantile, cs_scale, cs_winsorize, ts_quantile,
 )
@@ -253,11 +256,10 @@ def test_p2_n4_register_overwrite_cleans_old_category():
 
 def test_p2_n6_macro_namespace_sync():
     """P2-N6 固化: 热注册原语对宏体立即可见; 注销后宏体不再"借尸还魂" """
-    from utils.ast.v2 import (
-        register_function, register_macro, unregister_function,
-        unregister_macro, list_macros,
+    from utils.ast.v2 import register_function, unregister_function
+    from utils.ast.v2.registry import (
+        register_macro, unregister_macro, list_macros, _MACRO_NAMESPACE,
     )
-    from utils.ast.v2.registry import _MACRO_NAMESPACE
     try:
         register_function('p2n6_prim', lambda x: x * 10, category='math')
         register_macro('p2n6_macro', 'p2n6_prim(x) + 1', 'math')
@@ -278,7 +280,7 @@ def test_p2_n6_macro_namespace_sync():
 # ============================================================
 
 def test_p1_n3_same_name_variables_listed():
-    from utils.ast.v2 import get_variables
+    # get_variables 已于文件头从 .dsl 子模块导入 (2026-09-30 契约面收口)
     got = get_variables(parse_expression('rsi(CLOSE, 14) + RSI + ATR'))
     assert got == ['ATR', 'CLOSE', 'RSI'], got
     # 函数名 (调用位置) 仍被排除
@@ -348,6 +350,85 @@ def test_path_b_strict_propagates():
         raise AssertionError('strict=True 应抛内层求值失败')
     except RuntimeError as e:
         assert '第' in str(e), str(e)
+
+
+# ============================================================
+# 契约面守卫 (2026-09-30 收口): __all__ 精确等于白名单
+# ============================================================
+
+# [新增] 2026-09-30 契约面白名单 (= 文件头迁移表执行后的结果, 27 个承诺面名字)
+_CONTRACT_WHITELIST = {
+    # 求值
+    'eval_panel', 'evaluate', 'normalize_data_keys',
+    # 表达式对象
+    'AstExpression',
+    # 解析与结构自省
+    'parse_expression', 'ast_depth', 'ast_node_count', 'walk_nodes',
+    # 造树
+    'make_var', 'make_const', 'make_compare',
+    'make_boolop', 'make_unaryop', 'make_ifexp',
+    # 注册与搜索空间
+    'register', 'register_function', 'register_variable',
+    'unregister_function', 'unregister_variable',
+    'FUNC_REGISTRY', 'FUNC_CATEGORIES', 'SAFE_CONSTANTS',
+    'VALID_VAR_PREFIXES', 'VALID_FUNC_CATEGORIES', 'is_valid_variable',
+    # LLM 语法出口
+    'grammar_spec_compact',
+    # 错误类型
+    'DSLSecurityError', 'DSLSyntaxError',
+}
+
+# [新增] 禁入名单: 门面内部策略 + 私有名, 契约面出现即违规
+_CONTRACT_FORBIDDEN = {
+    'eval_colwise', 'cross_sectional_rank', 'CsResolver',
+    '_get_cs_functions', '_has_any_cs', '_is_outer_cs_rank_call',
+}
+
+
+def test_contract_surface_exact():
+    """契约面守卫: __all__ 精确等于白名单 (增删皆红)
+
+    背景: 2026-09-30 收口把 28 个零消费件/内部件移出契约面, 并把
+    "新增导出须有实证消费方" 固化为可执行断言:
+      ① 内部件不会被加回 (runtime.py 的"外部不再直接 import"宣言要可强制)
+      ② 承诺面不会被悄悄删掉 (消费方 ImportError 在发布前暴露)
+    """
+    import utils.ast.v2 as v2
+    actual = set(v2.__all__)
+    assert actual == _CONTRACT_WHITELIST, (
+        f'契约面漂移 — 多出: {sorted(actual - _CONTRACT_WHITELIST)}; '
+        f'缺失: {sorted(_CONTRACT_WHITELIST - actual)}'
+    )
+    leaked = _CONTRACT_FORBIDDEN & actual
+    assert not leaked, f'内部件泄漏进契约面: {sorted(leaked)}'
+
+
+def test_from_tree_matches_string_entry():
+    """AstExpression.from_tree 与字符串入口同构 (2026-09-30 去重的基础)
+
+    factor/v6._ExpressionFromAST 因与基类入口重复被硬删除, 评估硬件改走
+    FactorExpression.from_tree(tree).evaluate(data) —— 本用例锁死两者等价,
+    防止基类 tree 入口与字符串入口行为漂移。
+    """
+    from utils.ast.v2 import AstExpression
+    expr_str = 'cs_rank(ts_roc(CLOSE, 20))'
+    a = AstExpression(expr_str)
+    b = AstExpression.from_tree(parse_expression(expr_str))
+    assert b._tree is not None
+    assert a.variables == b.variables, (a.variables, b.variables)
+    assert a.functions == b.functions
+    assert a.complexity == b.complexity
+    assert a._has_cs == b._has_cs is True
+    assert a._is_outer_cs_rank == b._is_outer_cs_rank
+    assert b.expr_str == expr_str, b.expr_str      # tree 入口 unparse 还原
+    assert b.name == a.name
+    # 求值逐位一致（含 cs_ 路径）
+    p = {'CLOSE': _PANEL.copy()}
+    np.testing.assert_allclose(
+        eval_panel(a._tree, p, ranked=True),
+        eval_panel(b._tree, p, ranked=True),
+        equal_nan=True,
+    )
 
 
 def main() -> int:

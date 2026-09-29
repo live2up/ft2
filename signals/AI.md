@@ -130,8 +130,9 @@ expr = Expression("rsi(CLOSE, 14) > 0.3")
 signal = expr.generate(data)  # → pd.Series
 
 # 多品种因子轮动
-panel = expr.evaluate_panel({'399967': df1, '399970': df2, ...})  # → DataFrame
-ranked = expr.rank_panel({'399967': df1, '399970': df2, ...})     # → 每日截面排名
+# [合并] 2026-09-30 evaluate_panel + rank_panel → evaluate_panel(ranked=)
+panel = expr.evaluate_panel({'399967': df1, '399970': df2, ...})                # → 原值 DataFrame
+ranked = expr.evaluate_panel({'399967': df1, '399970': df2, ...}, ranked=True)  # → 每日截面排名
 
 # 表达式自省
 expr.variables    # ['CLOSE']
@@ -412,7 +413,7 @@ v5 从 v4 原样迁移，核心变化仅为 AST 源路径：
 - utils/ast/v1 已删除（2026-09-25，全库零依赖后移除），新代码一律 `utils.ast.v2`
 - v4 **🔒 冻结**，仅含兼容重导出壳，仅供历史检验
 - v3 已删除（2026-09-10），自研 Parser/FeatureSpace/Pipeline/Scoring/Monitor 均被 v5 替代
-- `evaluate_panel()` 确保索引对齐到 data 尾部
+- `generate()` 确保索引对齐到 data 尾部；`evaluate_panel()` 取**资产公共日期**为 index（[合并] 2026-09-30 取消逐列 dropna 交集裁剪，冷启动行保留 NaN）
 - fast 模式内部走 `core.Engine.run_fast()` + `FastAccount`，不生成快照/交易记录；Sharpe 与 full 一致
 - **滚动窗口预热**: `ts_zscore(60)` 等滚动函数要求满窗口才输出有效值（前59天为 NaN→0）
 - **自定义注册**: `register_function()` / `register_variable()` 进程级全局，推荐脚本顶部注册、末尾注销。

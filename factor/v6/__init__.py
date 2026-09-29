@@ -26,12 +26,13 @@ factor/v6 — 纯评估硬件层（最新架构，独立于 factor/v5）
 """
 
 from .engine import FacEngine
-from .expression import FactorExpression, _ExpressionFromAST
+from .expression import FactorExpression
 from .fitness import IndustryFitness, FitnessCalculator
 from .hardware import make_evaluator
 
+# [删除] 2026-09-30 _ExpressionFromAST 移出导出（改 AstExpression.from_tree）
 __all__ = [
-    'FacEngine', 'FactorExpression', '_ExpressionFromAST',
+    'FacEngine', 'FactorExpression',
     'IndustryFitness', 'FitnessCalculator',
     'make_evaluator',
 ]
