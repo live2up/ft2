@@ -1703,12 +1703,59 @@ def _as_1d_expanding(x):
     return x
 
 
+# 二阶矩量级阈值: |x| 超过此值则 x*x 溢出 float64 (sqrt(1.7977e308)≈1.34e154)
+_SQUARE_OVERFLOW = 1.34e154
+
+
+def _warn_degenerate(name, arr, square_risk=False):
+    """补发退化输入告警 (P1-11)。
+
+    [修复] 2026-09-30 numba `njit` 内核**不走 numpy 的浮点错误检查**, 而
+            `expanding_mean` / `expanding_std` / `ema` / `wilder_smooth` / `hv`
+            在 Phase 1a/1b 改 numba 后, 原实现会发的 RuntimeWarning 全部静默消失
+            (严格复测实测 379 条, 其中 176 条返回值仍含有限值 —— 结果「看着正常」
+            却再无任何提示)。此处按可检出的条件补发聚合告警。
+            **只增告警, 不改任何数值** —— 逐位一致性不受影响。
+
+    口径说明 (**不冒充实为 numpy 原文**):
+        原实现的告警**逐原语、逐输入而异** —— 实测 `expanding_mean` 在 `allinf`
+        下不告警、在 `with_inf` 下告警, 因为触发的是 **invalid 运算**(`inf+nan`)
+        而非 `inf` 本身(`inf+inf=inf` 不算 invalid)。精确复刻需重跑原 numpy 算式,
+        那恰是要避开的 O(n·d) 开销。故此处按**超集**条件告警: 宁可多报, 不可漏报。
+        文案描述「检测到什么」而非伪装成 numpy 的 `invalid value encountered in ...`。
+        NaN 本身不触发 (原实现对 NaN 也静默, 实测 allnan/nan_holes 均无告警), 故不检测。
+    """
+    if arr.size == 0:
+        return
+    n_inf = int(np.count_nonzero(np.isinf(arr)))
+    n_big = 0
+    if square_risk:
+        fin = np.abs(arr[np.isfinite(arr)])
+        if fin.size:
+            n_big = int(np.count_nonzero(fin > _SQUARE_OVERFLOW))
+    if not (n_inf or n_big):
+        return
+    parts = []
+    if n_inf:
+        parts.append(f'±inf {n_inf} 个')
+    if n_big:
+        parts.append(f'|x|>{_SQUARE_OVERFLOW:g} (平方/累加溢出风险) {n_big} 个')
+    warnings.warn(
+        f'{name}: 输入含 ' + '、'.join(parts) + ' — 原 numpy 实现在此会发 '
+        f'invalid/overflow RuntimeWarning; numba 内核不走 numpy 浮点检查故静默。'
+        f'详情见 astv2升级.md P1-11。',
+        RuntimeWarning, stacklevel=3)
+
+
 def expanding_mean(x, min_p=20):
     """扩张均值: 起始至当前的全历史均值, 跳过 NaN。
 
     [优化] 2026-09-30 Phase 1b → numba `_expanding_mean_core` (逐位一致)。
+    [修复] 2026-09-30 P1-11: 补回 numba 内核丢失的退化输入告警 (只增告警, 不改值)。
     """
-    return _expanding_mean_core(_as_1d_expanding(x), max(1, int(min_p)))
+    arr = _as_1d_expanding(x)
+    _warn_degenerate('expanding_mean', arr)
+    return _expanding_mean_core(arr, max(1, int(min_p)))
 def expanding_median(x, min_p=20):
     """扩张中位数: 起始至当前的中位数, 跳过 NaN。
 
@@ -1724,9 +1771,13 @@ def expanding_std(x, min_p=20):
     [保持] 窗口内有效值 < 2 时结果 NaN; 原实现经 `np.std(ddof=1)` 会发
            RuntimeWarning, numba 内无法发, 故在此按原文案补发 (O(n) 向量化,
            不影响逐位一致)。
+    [修复] 2026-09-30 P1-11: 另补回算术类 (invalid/overflow) 告警 —— 实测
+           原实现在 `huge`(|x|>1.34e154, 平方溢出) 与含 ±inf 的输入上会告警,
+           numba 化后全部静默。因本原语计算二阶矩, 故带 `square_risk=True`。
     """
     arr = _as_1d_expanding(x)
     mp = max(1, int(min_p))
+    _warn_degenerate('expanding_std', arr, square_risk=True)
     r = _expanding_std_core(arr, mp)
     if len(arr) >= mp:
         # 复现原实现逐 bar 的告警: np.std(ddof=1) 在**有效值 == 1** 时发两条
@@ -2009,6 +2060,7 @@ def _wilder_smooth(x: np.ndarray, period: int) -> np.ndarray:
     if n < period:
         return np.full(n, np.nan)
     # 种子保留在 numpy 侧求 (pairwise), 之后交给 numba 递归
+    _warn_degenerate('wilder_smooth', x)
     return _wilder_core(x, np.mean(x[:period]), int(period))
 
 
@@ -2053,12 +2105,14 @@ def _feature_ema(x: np.ndarray, period: int = 20) -> np.ndarray:
 
     [优化] 2026-09-30 递归 → numba, **逐位一致**。**本次只改速度, 不改
       NaN 语义** —— 上面的前导 NaN 行为属产品决策, 未获授权不动。
+    [修复] 2026-09-30 P1-11: 补回 numba 内核丢失的退化输入告警 (只增告警, 不改值)。
     """
     x = np.asarray(x, float)
     n = len(x)
     if n < period:
         return np.full(n, np.nan)
     k = 2.0 / (period + 1)
+    _warn_degenerate('ema', x)
     return _ema_core(x, np.mean(x[:period]), int(period), k)
 
 
@@ -2173,6 +2227,10 @@ def _feature_hv(close: np.ndarray, period: int = 20) -> np.ndarray:
            **单趟** `(sq - cnt·mean²)/(cnt-1)`。两者是不同算法, 且单趟式在
            `var << mean²` 时抵消误差更大 (即 ts_std 才是较弱的那个)。
            逐位一致是相对**原 hv 实现**, 不是相对 ts_std。见 astv2升级.md。
+    [修复] 2026-09-30 P1-11: 补回 numba 内核丢失的退化输入告警 (只增告警, 不改值)。
+           检测对象是**送进内核的 `rets`** 而非 `close` —— `inf` 进 close 后,
+           经 `np.diff`/除法可能变成 `nan`(`inf-inf`) 而非 `inf`, 故查 `rets`
+           才是内核真正看到的输入。本原语算二阶矩, 带 `square_risk=True`。
     """
     c = np.asarray(close, float)
     if c.ndim != 1:
@@ -2182,6 +2240,7 @@ def _feature_hv(close: np.ndarray, period: int = 20) -> np.ndarray:
         )
     rets = np.diff(c) / np.where(c[:-1] > 0, c[:-1], 1)
     rets = np.insert(rets, 0, 0)
+    _warn_degenerate('hv', rets, square_risk=True)
     return _hv_core(rets, int(period))
 
 
