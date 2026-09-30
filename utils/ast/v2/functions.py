@@ -171,6 +171,7 @@ utils/ast/functions.py — 原语层 (公共基础设施)
 ═══════════════════════════════════════════════════════════════
 """
 import inspect
+import warnings
 
 import numpy as np
 import talib
@@ -1492,6 +1493,201 @@ def _exp_percentile_core(x, p, min_p):
     return out
 
 
+# ═══════════════════════════════════════════════════════════════
+# numpy pairwise 求和的位一致复刻 (Phase 1b)
+# ═══════════════════════════════════════════════════════════════
+# [核实] 2026-09-30 实测判定 (tmp/probe_npsum_order.py, numpy 2.5.2):
+#   · np.mean      == pairwise_sum(x) / n            → 19/19 逐位一致
+#     (对照组 sequential 仅 7/19 巧合命中, n<8 时两者本就同序)
+#   · np.std(ddof=1) == sqrt(pairwise_sum((x-mean)^2) / (n-1))  → 18/18 逐位一致
+#   故「必须闭式累加 → 无法逐位一致」的旧论断**不成立**: 逐窗复刻 numpy 的
+#   求和顺序即可位一致, 无需改成 O(1) 运行和。
+# 下面两个常量是 numpy pairwise_sum_DOUBLE 的**算法常量** (非业务计数):
+_PW_UNROLL = 8      # 八路展开因子
+_PW_BLOCKSIZE = 128  # 超过此长度改为二分切分
+
+
+@njit(cache=True)
+def _pw_block8(x, a, b):
+    """8 <= m <= 128 的八累加器块 (复刻 numpy pairwise_sum_DOUBLE 中段)。
+
+    [关键] 合并式 `((r0+r1)+(r2+r3)) + ((r4+r5)+(r6+r7))` 与尾部 peel 的
+    累加顺序都是 numpy 的, 改动即破坏位一致。
+    """
+    m = b - a
+    r = np.empty(_PW_UNROLL)
+    for k in range(_PW_UNROLL):
+        r[k] = x[a + k]
+    i = _PW_UNROLL
+    lim = m - (m % _PW_UNROLL)
+    while i < lim:
+        for k in range(_PW_UNROLL):
+            r[k] += x[a + i + k]
+        i += _PW_UNROLL
+    res = ((r[0] + r[1]) + (r[2] + r[3])) + ((r[4] + r[5]) + (r[6] + r[7]))
+    while i < m:
+        res += x[a + i]
+        i += 1
+    return res
+
+
+@njit(cache=True)
+def _pw_workspace(m):
+    """为长度 m 分配 pairwise 展开树的工作区 (一个核复用于整列, 避免逐 bar 分配)。
+
+    [推导] 每次切分令**较长**的子块继续, 故最长路径需 k 次切分才降到 ≤ 128;
+           叶数 ≤ 2^k, 满二叉树节点数 = 2·叶数−1 < 2^(k+1) = sz。
+           ⚠ 估容量必须跟踪 max(左,右) —— 只跟踪右子块会严重低估
+           (切点取「≤n/2 的最大 8 的倍数」, 左子块可能仍 >128), 越界写会段错误。
+    """
+    k = 0
+    mm = m
+    while mm > _PW_BLOCKSIZE:
+        m2 = mm // 2
+        m2 -= m2 % _PW_UNROLL
+        left = m2
+        right = mm - m2
+        mm = left if left > right else right
+        k += 1
+    sz = 2 * (1 << k)
+    return (np.empty(sz, dtype=np.intp), np.empty(sz, dtype=np.intp),
+            np.empty(sz, dtype=np.intp), np.empty(sz, dtype=np.intp),
+            np.empty(sz, dtype=np.float64), np.empty(sz, dtype=np.intp))
+
+
+@njit(cache=True)
+def _pairwise_sum(x, a, b, ws):
+    """对 x[a:b] 求和, 复刻 numpy 的 pairwise_sum_DOUBLE。
+
+    [关键·1] **结合顺序必须与 numpy 的递归二分完全一致**。numpy's 递归是
+       `f(左) + f(右)`, 切点在「≤n/2 的最大 8 的倍数」; 若换成单个累加器的
+       迭代左折叠, 会得到 ((A+B)+C)+D 而非 (A+B)+(C+D) → 破坏位一致。
+
+    [关键·2] **不用递归**: numba 的递归 njit 与 `cache=True` 组合会触发编译器级
+       段错误 (0xC0000005, 无 Python 异常), 首次实测即崩。
+
+    [关键·3] **不用「栈 + 合并标记」**: 标记的子节点需压在标记上方, 而该槽位
+       可能已被左子树的已完成值占用 → 覆盖丢值 (实测 n=249 起出错, 得 42×194
+       而非 42×249)。改为**展开成节点数组, 按 id 递减自底向上归约**,
+       每个节点只在独立槽位, 结构上不可能互相覆盖。
+
+    [关键·4] 归约必须**按 id 递减**, 且是 `nval[u] = nval[l] + nval[r]`:
+       前序编号保证父 id < 子 id, 递减遍历中子节点先于父节点定稿;
+       每节点写回自己 (而非写给父), 否则内部节点自身的值从未落盘。
+       叶子在展开时已定稿, 用 `nlr = -1` 标记并跳过。
+    """
+    nlo, nhi, nlr, nrr, nval, stk = ws
+    m = b - a
+    if m < _PW_UNROLL:
+        acc = 0.0
+        for i in range(m):
+            acc += x[a + i]
+        return acc
+    if m <= _PW_BLOCKSIZE:
+        return _pw_block8(x, a, b)
+
+    nn = 0
+    nlo[0] = a
+    nhi[0] = b
+    sp = 0
+    stk[sp] = 0
+    sp += 1
+    while sp > 0:
+        sp -= 1
+        u = stk[sp]
+        um = nhi[u] - nlo[u]
+        if um < _PW_UNROLL:
+            acc = 0.0
+            for i in range(um):
+                acc += x[nlo[u] + i]
+            nval[u] = acc
+            nlr[u] = -1
+        elif um <= _PW_BLOCKSIZE:
+            nval[u] = _pw_block8(x, nlo[u], nhi[u])
+            nlr[u] = -1
+        else:
+            m2 = um // 2
+            m2 -= m2 % _PW_UNROLL
+            v = nn + 1
+            w = nn + 2
+            nn = w
+            nlo[v] = nlo[u] + m2
+            nhi[v] = nhi[u]
+            nlo[w] = nlo[u]
+            nhi[w] = nlo[u] + m2
+            nlr[u] = v
+            nrr[u] = w
+            stk[sp] = v
+            sp += 1
+            stk[sp] = w
+            sp += 1
+    # ⚠ 归约写法: **每个内部节点把值写回自己** `nval[u] = nval[l] + nval[r]`
+    #   (不是写给父节点 —— 那样会让内部节点自身的值从未落盘, 父节点读到未初始化值,
+    #    实测 m=249 起差 1 个元素)。前序编号保证父 id < 子 id, 故**递减**遍历
+    #    中子节点先于父节点定稿; 叶子的 nlr 标记为 -1, 已定稿故跳过。
+    for u in range(nn, -1, -1):
+        if nlr[u] >= 0:
+            nval[u] = nval[nlr[u]] + nval[nrr[u]]
+    return nval[0]
+
+
+@njit(cache=True)
+def _expanding_mean_core(x, min_p):
+    """扩张均值, 跳过 NaN。
+
+    [优化] 2026-09-30 Phase 1b numba 化。**逐位一致**: 逐窗压缩掉 NaN 后
+           用 `_pairwise_sum` 复刻 np.mean 的求和顺序, 原实现同样调 np.mean。
+           原瓶颈是每 bar 的布尔索引拷贝 + numpy 调用开销 (3~4 次数组分配),
+           而非浮点工作量, 故平坦循环即可拿到大部分收益, 无需改 O(1) 闭式。
+    """
+    n = len(x)
+    out = np.full(n, np.nan)
+    buf = np.empty(n, dtype=np.float64)
+    ws = _pw_workspace(n)
+    for i in range(min_p - 1, n):
+        cnt = 0
+        for j in range(i + 1):
+            v = x[j]
+            if not np.isnan(v):
+                buf[cnt] = v
+                cnt += 1
+        if cnt > 0:
+            out[i] = _pairwise_sum(buf, 0, cnt, ws) / cnt
+    return out
+
+
+@njit(cache=True)
+def _expanding_std_core(x, min_p):
+    """扩张标准差 (ddof=1), 跳过 NaN。
+
+    [优化] 2026-09-30 Phase 1b numba 化。**逐位一致**: 复刻 np.std(ddof=1) 的
+           两趟结构 —— 先 `_pairwise_sum` 求均值, 再对偏差平方做 `_pairwise_sum`,
+           最后 sqrt。注意**不能用** (Σx² - n·mean²)/(n-1) 单趟式: 那是
+           `_ts_std_core` 用的形式, 量级悬殊时抵消误差更大, 且与原实现不同。
+    [保持] 有效值 < 2 时结果为 NaN (与 np.std(ddof=1) 一致); 其
+           RuntimeWarning 由 Python 包装层按原文案补发 (见 expanding_std)。
+    """
+    n = len(x)
+    out = np.full(n, np.nan)
+    buf = np.empty(n, dtype=np.float64)
+    dev = np.empty(n, dtype=np.float64)
+    ws = _pw_workspace(n)
+    for i in range(min_p - 1, n):
+        cnt = 0
+        for j in range(i + 1):
+            v = x[j]
+            if not np.isnan(v):
+                buf[cnt] = v
+                cnt += 1
+        if cnt > 0 and cnt >= 2:
+            mean = _pairwise_sum(buf, 0, cnt, ws) / cnt
+            for k in range(cnt):
+                d = buf[k] - mean
+                dev[k] = d * d
+            out[i] = np.sqrt(_pairwise_sum(dev, 0, cnt, ws) / (cnt - 1))
+    return out
+
+
 def _as_1d_expanding(x):
     """expanding_* 系列的 1D 守卫。
 
@@ -1507,7 +1703,12 @@ def _as_1d_expanding(x):
     return x
 
 
-def expanding_mean(x, min_p=20):    return _expanding(x, np.mean, max(1, int(min_p)))
+def expanding_mean(x, min_p=20):
+    """扩张均值: 起始至当前的全历史均值, 跳过 NaN。
+
+    [优化] 2026-09-30 Phase 1b → numba `_expanding_mean_core` (逐位一致)。
+    """
+    return _expanding_mean_core(_as_1d_expanding(x), max(1, int(min_p)))
 def expanding_median(x, min_p=20):
     """扩张中位数: 起始至当前的中位数, 跳过 NaN。
 
@@ -1516,7 +1717,28 @@ def expanding_median(x, min_p=20):
     [优化] 2026-09-30 → numba 有序插入 (逐位一致, 加速 ~62-70x)。
     """
     return _exp_median_core(_as_1d_expanding(x), max(1, int(min_p)))
-def expanding_std(x, min_p=20):     return _expanding(x, lambda a: np.std(a, ddof=1), max(1, int(min_p)))
+def expanding_std(x, min_p=20):
+    """扩张标准差 (ddof=1): 起始至当前, 跳过 NaN。
+
+    [优化] 2026-09-30 Phase 1b → numba `_expanding_std_core` (逐位一致)。
+    [保持] 窗口内有效值 < 2 时结果 NaN; 原实现经 `np.std(ddof=1)` 会发
+           RuntimeWarning, numba 内无法发, 故在此按原文案补发 (O(n) 向量化,
+           不影响逐位一致)。
+    """
+    arr = _as_1d_expanding(x)
+    mp = max(1, int(min_p))
+    r = _expanding_std_core(arr, mp)
+    if len(arr) >= mp:
+        # 复现原实现逐 bar 的告警: np.std(ddof=1) 在**有效值 == 1** 时发两条
+        # RuntimeWarning (实测 numpy 单次调用即发 2 条)。原实现的
+        # `if len(valid) > 0` 守卫使 cnt==0 时根本不调 np.std, 因而不告警;
+        # expanding 窗口 = [0, i]。文案照抄 numpy 原文。正常输入下该集合为空,
+        # 循环不执行。
+        cnt = np.cumsum(~np.isnan(arr))
+        for _ in np.flatnonzero(cnt[mp - 1:] == 1):
+            warnings.warn('Degrees of freedom <= 0 for slice', RuntimeWarning)
+            warnings.warn('invalid value encountered in scalar divide', RuntimeWarning)
+    return r
 def expanding_percentile(x, p, min_p=20):
     """扩展窗口分位数值 (nearest-rank, 与 ts_quantile 方法一致)。
 
@@ -1526,7 +1748,9 @@ def expanding_percentile(x, p, min_p=20):
            窗口版本**, 故 `expanding_mean/std/median/percentile` 四个在 talib
            里都无对应函数 (talib 无 MEDIAN / PERCENTILE / QUANTILE 导出)。
            只能自实现。median/percentile 已改 numba 有序插入 (逐位一致, ~41-70x);
-           mean/std 因必须闭式累加而**无法逐位一致**, 仍待决策。
+           mean/std 曾判为"因必须闭式累加而无法逐位一致", 该论断**已于
+           2026-09-30 Phase 1b 推翻**: 逐窗复刻 numpy 的 pairwise 求和顺序即
+           位一致, 三者现已全部 numba 化且逐位一致 (见上)。
     [优化] 2026-09-30 → numba 有序插入 (逐位一致, 加速 ~41x)。原
            `_nearest_rank` 闭包随本次优化移除, **口径不变**。
     """
@@ -1904,6 +2128,36 @@ def _feature_dema(close: np.ndarray, period: int = 20) -> np.ndarray:
     return talib.DEMA(c, timeperiod=period)
 
 
+@njit(cache=True)
+def _hv_core(rets, period):
+    """滚动窗口年化波动率 (×100), 跳过 NaN。
+
+    [优化] 2026-09-30 Phase 1b numba 化。**逐位一致**: 复刻 np.nanstd(ddof=1)
+           的两趟 pairwise 结构; 乘子顺序严格保留 `((std * sqrt(252)) * 100)`。
+    [保持] 有效值 < 2 时 NaN (原 `_hv_std` 显式守卫, 且**不发** warning,
+           故此处无需补发)。
+    """
+    n = len(rets)
+    out = np.full(n, np.nan)
+    buf = np.empty(period, dtype=np.float64)
+    dev = np.empty(period, dtype=np.float64)
+    ws = _pw_workspace(period)
+    for i in range(period - 1, n):
+        cnt = 0
+        for j in range(i - period + 1, i + 1):
+            v = rets[j]
+            if not np.isnan(v):
+                buf[cnt] = v
+                cnt += 1
+        if cnt >= 2:
+            mean = _pairwise_sum(buf, 0, cnt, ws) / cnt
+            for k in range(cnt):
+                d = buf[k] - mean
+                dev[k] = d * d
+            out[i] = np.sqrt(_pairwise_sum(dev, 0, cnt, ws) / (cnt - 1)) * np.sqrt(252.0) * 100.0
+    return out
+
+
 def _feature_hv(close: np.ndarray, period: int = 20) -> np.ndarray:
     """历史波动率: 日收益率年化标准差 x100.
     [修复] 2026-07-09 np.std→nanstd, 对齐 WQ 规范: 窗口内 NaN(停牌)应跳过, 用剩余有效值计算;
@@ -1912,19 +2166,23 @@ def _feature_hv(close: np.ndarray, period: int = 20) -> np.ndarray:
            **口径不同**: 它是「真实波幅 TR」口径, 本函数是「收盘价对数/简单
            收益率」的年化标准差。两者不可互换 (数值与含义都不同), 勿替换。
     [已知遗留] 2026-09-29 P3-N17: rets[0]=0 占位 (无前一日收益) 进入首个窗口,
-      使首窗波动率轻微低估; 影响极小, 保留占位以维持与 RETURNS 序列的对齐."""
+      使首窗波动率轻微低估; 影响极小, 保留占位以维持与 RETURNS 序列的对齐.
+    [优化] 2026-09-30 Phase 1b → numba `_hv_core` (逐位一致)。
+    [核实] 2026-09-30 上文「与 ts_std 行为一致」**不准确**: hv 走 np.nanstd 的
+           **两趟** (先均值, 再偏差平方), 而 `ts_std` 的 `_ts_std_core` 走
+           **单趟** `(sq - cnt·mean²)/(cnt-1)`。两者是不同算法, 且单趟式在
+           `var << mean²` 时抵消误差更大 (即 ts_std 才是较弱的那个)。
+           逐位一致是相对**原 hv 实现**, 不是相对 ts_std。见 astv2升级.md。
+    """
     c = np.asarray(close, float)
+    if c.ndim != 1:
+        raise ValueError(
+            f"_rolling 只接受 1D 数组, 收到 {c.ndim}D shape={c.shape}。"
+            f"2D 面板需逐列调用。"
+        )
     rets = np.diff(c) / np.where(c[:-1] > 0, c[:-1], 1)
     rets = np.insert(rets, 0, 0)
-
-    def _hv_std(a: np.ndarray) -> float:
-        # [修复] 2026-07-09 仅取有效值, 全 NaN/有效值<=1 时返回 NaN (WQ: 窗口全缺失→缺失)
-        valid = a[~np.isnan(a)]
-        if valid.size <= 1:
-            return np.nan
-        return np.nanstd(valid, ddof=1) * np.sqrt(252) * 100
-
-    return _rolling(rets, period, _hv_std)
+    return _hv_core(rets, int(period))
 
 
 def _feature_natr(high: np.ndarray, low: np.ndarray, close: np.ndarray, period: int = 14) -> np.ndarray:
