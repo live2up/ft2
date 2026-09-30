@@ -1,8 +1,9 @@
 # utils/ast v2 — 问题汇总与升级路线
 
 > **文档性质**：评估记录 + 升级路线图。
-> **已发生的代码改动**（2026-09-30，经你授权执行）：`utils/ast/v2/functions.py` 一个文件，5 个慢原语改 numba（**逐位一致**，260 条输出 max\|diff\|=0），外加 6 处 docstring 核实更正。逐项见 §6。
-> **未改动**：TA-Lib 一侧（按你的决定不动）、`core/`、`signals/`、`factor/`、`utils/gp/`、`utils/mcts/`、`utils/ast/constraints.py`、`utils/ast/surgery.py`。`utils/ast/AI.md` 与 `utils/ast/signature.py` 的改动是**你自己的**未提交内容。
+> **已发生的代码改动**（2026-09-30，经你授权执行）：初版本行只记了 `functions.py` 5 个原语；当日实际规模扩大为 —— `functions.py` **8 个**慢原语改 numba（逐位一致，见 §6.1/§6.4）+ `_warn_degenerate` 告警补回（P1-11，§6.7）+ 6 处 docstring 核实更正（§6.3）；`descriptions.py` P2-25（§6.9）；`signature.py` P2-14（§6.11）。**全部已提交**（截至 `093cffd`，工作区干净 —— 本行初版「`AI.md`/`signature.py` 是你自己的未提交内容」的说法已过时）。
+> **未改动**：TA-Lib 一侧（按你的决定不动）、`core/`、`signals/`、`factor/`、`utils/gp/`、`utils/mcts/`、`utils/ast/constraints.py`、`utils/ast/surgery.py`。
+> **复核轮（同日第二轮，§6.12）**：独立对拍 7448 条（基线 `e8ea147` 源码直载，不复用既有探针）—— 真实数值差异 0 / 正常参数异常差 0 / 告警漏报 0，两轮优化再次站得住。**新发现**（均未动代码，待拍板）：P2-26（`expanding_percentile` 的 `p=NaN/±inf` 静默极值）、P3 死代码（`_rolling`/`_expanding`）、58 条位级口径注记（±0.0 符号位 / NaN payload，非缺陷）。
 > **生成日期**：2026-09-30
 > **评估对象**：`utils/ast`（v2 主线）+ 其对外契约面 `utils/ast/v2/__init__.py`
 > **当前环境**：CPython 3.14.7 / numba 0.67.0 / numpy 2.5.2 / scipy 1.18.1 / pandas 3.0.5 / ta-lib 0.7.1
@@ -35,6 +36,7 @@
 > ⚠ 重测同时推翻了「剩余成本集中在哪」的旧结论：旧记「`ts_ar_resid` 占 47%」在优化前实测为 **39.86%**、优化后为 **82.28%**（其余 5 个被优化掉后遮蔽效应消失，它才显露为唯一数量级瓶颈）。❌ 但**该原语的 numba 化路线已实测否决**（法方程单向精度退化 + 退化输入静默全 NaN + 趋势数据算错，§6.5.1），故那 82.28% 先认下来。
 > ✅ **两轮优化应当保留**：按 GP 真实采样分布的端到端测量为 **2.54x（均值）/ 2.05x（中位）**，中位数也翻倍说明不是长尾作祟（§6.8）。**唯一遗留的可观测性代价（numba 丢失 379 条浮点告警，其中 176 条结果仍含有限值）已于 §6.7 修复 —— 漏报 0、数值 0 差异、开销 0.1–0.3%。**
 > ✅ **两轮优化已做严格复测**（§6.6，13328 条记录、五项比对）：**数值/NaN/inf/形状全部逐位一致**（剩余 8 条差异全属已知的 `natr` TA-Lib 缺陷 P2-23），**异常行为差异 0**，告警覆盖已由 P1-11 补齐。TA-Lib 一侧经核实**不动是对的** —— 9 个永久 NaN 特征是 TA-Lib 既定语义且 ft2 侧是纯直通，**无可改的代码**。
+> ✅ **复核轮再证（§6.12，同日第二轮）**：换 `tobytes()` 最严位级口径 + 基线源码直载的**独立**对拍 7448 条 —— 真实数值差异 0、正常参数异常差 0、告警漏报 0；最严口径另暴露 58 条 IEEE `==` 不可区分差异（±0.0 符号位 / NaN payload，定性非缺陷）与 1 个真行为差异 **P2-26**（`expanding_percentile` 的 `p=NaN/±inf` 静默极值，待拍板）。
 >
 > ⚠ **本轮已犯七次同类判断错误，方法上记在此处**：① 只查 `param_ranges` 就断言"参数契约基本是空的"，实际 `param_pool` 覆盖 65/90；② 把「ALPHA191 公式名与 ast.v2 不同」当成 ast.v2 的缺陷，实际**素材库不是规范的对齐目标**；③ 断言 `expanding_mean`/`expanding_std` 因闭式累加"无法逐位一致"，实际只需复刻 numpy 的 **pairwise 求和顺序**；④ 全量对拍首轮报 96 条差异，实际 **91 条是比法自身假阳性**（只屏蔽 NaN 未屏蔽 inf，`inf-inf=nan`）；⑤ **`ts_ar_resid` 优化先报加速比后验正确性，两个实现都因漏了右端项前代而输出垃圾**（§6.5）；⑥ **用 `longdouble` 当高精度基准属循环论证**（本机尾数 52 位 = float64，且基准算法与被测相同），24 组全报假胜利（§6.5.1）；⑦ **验证工具本身未被验证** —— 探针调错函数名导致空集，却打印"✅ 全部正确"（§6.9）。
 >
@@ -84,7 +86,7 @@
 | P1-7 | 显式权重 0 在集合档仍被视为「允许」 | `constraints.py` | 定向用例 | ❌ |
 | P1-8 | 唯一回归套件无法被 pytest 收集 | `utils/ast/v2/` | `pytest -q` 收集成功且 26/26 | ❌（Phase 0） |
 
-### P2 —— 一致性 / 潜在坑（18 条 + 1）
+### P2 —— 一致性 / 潜在坑（原 18 条 + 1；复核轮后编号至 P2-26）
 
 | # | 问题 | 位置 |
 |---|---|---|
@@ -114,6 +116,7 @@
 
 | **P2-24** ⭐新 | `ts_ar_resid` 的 **QR（带列主元）numba 化路线未评估** —— 法方程路线已否决（§6.5.1）。QR 不平方条件数（`cond(X)` 而非 `cond(X)²`），精度应接近 `gelsd`，首版实测约 **30x**（法方程版 44x）。**未验证正确性**，且首版存在算法缺陷。**若要做，验收须含 24 组 `Decimal` 高精度基准 + 边界用例（常数/双值/1e-300/1e300/完全线性），不得只看速度** | `functions.py:1359-1395` |
 | **P2-25** ✅ | **`ts_ar_resid` 描述错误会直接影响 GP 生成质量** —— `descriptions.py:39` 写「**AR(1)**」，实际是 **AR(p)，默认 order=5** | `utils/ast/v2/descriptions.py:39` | ✅ **已改**（§6.9）：改为「AR(p) 自回归残差 (order 决定阶数 p, 默认 5; 窗口自动推导)」。**改描述优先于改实现** —— 原语零业务调用，改动零风险，而错误描述持续误导 GP 生成 |
+| **P2-26** ⭐新 | **`expanding_percentile` 的 `p=NaN/±inf` 从报错变静默极值**（复核轮 §6.12）—— 基线 `int(np.ceil(p·cnt))` 对 NaN/inf 抛 `ValueError/OverflowError`；numba 化后 `int(NaN)`→INT64_MIN，`k` 回绕截到 `m-1`，**静默返回窗口最大值**。与 P2-13 同族（解析期不校验参数值）；仅病态输入可达（GP 参数池全有限） | `functions.py` `_exp_percentile_core` | ⚠️ **待拍板**：修 = wrapper 前置校验 `np.isfinite(p)`（符合「不钳位」原则）；或不修仅记录 |
 
 ### P3 —— 文档与卫生
 
@@ -128,6 +131,7 @@
 | 建议 | ① 逐条按语义映射改写 9 条（素材侧改动，风险≈0）；② **加一条守卫**：遍历 `ALPHA191` 全部调 `parse_expression` 断言全通过 —— 真正有价值的是它防"以后新增公式又写错名字"，且与 P1-8 同属回归基础设施 |
 | 状态 | ⬜ 未做（**待你定**：做 ①+② / 只做 ② / 都不做） |
 
+- **⭐（复核轮 §6.12）`_rolling`/`_expanding` 成死代码**：Phase 1a/1b 把 `expanding_*` 与 `hv` 全改 numba 后，两个通用 helper（`functions.py:187/205`）**全库零调用方**（仅剩定义、头注释 `:170`「作为 fallback 保留」旧说法、`_as_1d_expanding`/`hv` 报错文案的文字引用）。处置：删除，或标注保留理由
 - **硬编码计数漂移**（违反 AGENTS.md「不写死数字常量」）：`registry.py:15`「5 宏」→ 实测 **1**；`signals/AI.md`「88 原语」→ **90**；`README.md`「85」→ **90**；`factor/v5/llm/prompts.py:70`「88 函数」→ **90**；`gp/v51/config.py:77`「89 个」→ 对但硬编码
 - `signals/AI.md:14` 说 v4「🔒 冻结」、`:45` 说「已删除」——同文件两状态
 - `descriptions.py:52/76` 把 `ts_scale`/`cs_scale` 描述为「缩放至 [0,1]」，实际值域 **[−scale, scale]**
@@ -429,6 +433,17 @@ pytest utils/ast/v2/regression_test.py -q
 | 附带作用 | 这两个字段同时供 `registry.py:239-281` 的 `_check_param_arity` 做**注册期签名对账**，少声明会在 register 阶段就报错 |
 | 修法 | 补 `param_ranges=[ParamRange('q','float',0.0,1.0)]`，纯元数据 |
 
+**⭐ P2-26 · `expanding_percentile` 的 `p=NaN/±inf` 从报错变静默极值**（2026-09-30 复核轮，详见 §6.12）
+
+| 项 | 内容 |
+|---|---|
+| 位置 | `functions.py` `_exp_percentile_core`（numba 化时引入；原 `_nearest_rank` 闭包无此问题） |
+| 基线 | `int(np.ceil(p * cnt))`：`p=NaN` → **ValueError**（cannot convert float NaN to integer）；`p=±inf` → **OverflowError** |
+| 当前 | numba `int(NaN)` → `INT64_MIN`；`k = INT64_MIN − 1` **回绕**为 `INT64_MAX`；被截到 `m−1` → **静默返回窗口最大值**（实测 301 个有限值输出） |
+| 同族 | P2-13（`ts_quantile(p=NaN)` 静默退化）完全同族 —— 解析期不校验参数值，属 P1-2「参数缺第二道闸」的表现之一 |
+| 可达性 | 仅病态输入：GP 参数池全有限、`param_ranges` 采样不产生非有限值；LLM/手写表达式传常量 NaN/inf 才触达 |
+| 处置 | **待拍板**：修 = wrapper 前置校验 `np.isfinite(p)` 报错（符合 P1-2 的「不钳位」原则）；或不修仅记录 |
+
 | # | 问题 | 位置 / 证据（★=已复核） |
 |---|---|---|
 | P2-1 | **`ts_hump` 把缺失端点当极值** → 恒输出「确定非驼峰」 | `functions.py:852-863`；**实测** `[1,1,10,1,1]`→`1.0` 而 `[1,1,10,1,NaN]`→`0.0`，当前 bar 缺失**永远拿不到 NaN** ★ |
@@ -449,6 +464,7 @@ pytest utils/ast/v2/regression_test.py -q
 | P2-16 | **`resolve_scope` 不校验变量注册表**（只有 `fields/weights` 入口校验） | `constraints.py:953-961`；`ScopeSpec(variables={'NOPE'})` 无报错，同语义 `weights_to_scope_spec` 入口却报错 |
 | P2-17 | **验证侧不校验变量维度** | `constraints.py:749-755`；`ts_mean(HIGH,20)` 甚至 `ts_mean(FOO,20)` 都被 `to_syntax_constraint().check` 放行 |
 | P2-18 | **宏体不参与范围解析** | `constraints.py:961-981`；`beta` 在生效集合内而它调用的 `ts_std` 不在 → 范围对「求值期真正用到的原语集合」不闭合 |
+| **P2-26** ⭐ | **`expanding_percentile` 的 `p=NaN/±inf` 静默极值**（复核轮） | `functions.py` `_exp_percentile_core`；基线 ValueError/OverflowError → 现静默窗口最大值，详见 §6.12 ★（复核轮实测） |
 
 ---
 
@@ -1439,6 +1455,68 @@ P2-14 的**记录**（本轮自审）与**修复**（审核轮）由不同轮次
 
 ---
 
+## 6.12 复核轮：升级当日独立对拍（2026-09-30）
+
+### 为什么再做一轮
+
+§6.6/§6.9 的严格探针（13328 条）已验收过两轮优化，但它有一个**结构盲区**：比对口径是「有限值 max\|Δ\|=0 + NaN 位 + ±inf 位」，**NaN payload 与 ±0.0 的符号位天然不可见**（`0.0 − (−0.0) = 0` 被 max 吃掉，NaN 被掩码剔除）。复核轮换用**最严格的 `tobytes()` 位级口径**独立重验 —— 不复用既有探针的任何代码：基线 `e8ea147` 的 `functions.py` 直接 `git show` 导出、以独立模块名加载（`tmp/_baseline_functions_e8ea147.py`，2070 行与 §6.5 口径一致），当前侧取 `utils.ast.v2.functions` 同名内核函数直比。
+
+### 方法
+
+```
+数据集    strict_probe 同款 26 组（walk/nan_holes/…/trend/linear/near_flat）
+参数      param_pool 全值（persist 额外含 n=0/−1 的 P2-5 保留路径）+ 27 个 pairwise 边界长度作窗口参数
+          expanding_percentile 刻意另加 (p=NaN, 20) / (p=+inf, 20) / (p=−inf, 20) 边界组
+记录数    7448（8 原语 × 26 数据集 × 参数组）
+比对      tobytes() 位级全等 —— 比 strict_probe 更严（NaN payload、±0.0 符号都要求一致）
+告警      逐次 catch_warnings；「漏报」= 基线有警而当前静默（不比文案 —— P1-11 超集设计文案本就不同）
+异常      ok/err 状态 + 类型 + 消息前 120 字符
+```
+
+### 结果：升级再次站得住
+
+```
+记录总数 7448
+  位级完全一致                 7318
+  A) IEEE == 相等但字节不同     58   ← 全部是 ±0.0 符号位 / NaN payload（见下），非缺陷
+  B) 真实数值/形状差异           0   ✅
+  异常差异（正常参数）           0   ✅（异常差异 72 条全部来自刻意注入的 p=NaN/±inf 边界组）
+  告警：文案全同 912 / 超集多报 22 / 漏报 0 ✅（P1-11「漏报 0」声明独立证实）
+回归套件 26/26 ✅；tmp/audit_recheck.py 18 项全 PASS ✅；FUNC_REGISTRY=90 ✅
+```
+
+### A 类 58 条的定性（口径注记，非缺陷）
+
+| 记录 | 条数 | 差异内容 | 定性 |
+|---|---:|---|---|
+| `expanding_percentile` × `zero_heavy`/`signed_zero` | 54 | 有序插入表与 `np.sort` 对**相等值**（±0.0 互比相等）的相对顺序不同 → 选出的 0 符号位可不同 | `0.0 == −0.0` 为真，数值不可区分；仅 `copysign`、`x/±0.0 → ±inf` 类下游可感知 |
+| `expanding_median` × `signed_zero` | 1 | 同上 | 同上 |
+| `expanding_std` × `lead_nan`/`one_valid`/`two_valid` | 3 | 各含 1 个 cnt==1 的 bar：基线 `np.std(ddof=1)` 走 `0/0` 得硬件 **−nan**（0xFFF8…），当前 `cnt<2` 守卫留在 `np.full` 的 **+nan** 常量（0x7FF8…） | `np.isnan` 不可区分，纯 payload |
+
+**结论**：「逐位一致」在文档口径（有限值 max\|Δ\|=0 + NaN 位一致）下成立，且经 strict_probe（13328 条）与本轮（7448 条）**两套独立实现**证实。最严格字节口径下的 58 条均为 IEEE `==` 不可区分项，无需任何代码动作。
+
+### 新发现 1：P2-26 —— `expanding_percentile` 的 `p=NaN/±inf` 静默极值
+
+| 项 | 内容 |
+|---|---|
+| 基线 | `_nearest_rank` 的 `int(np.ceil(p * cnt))`：`p=NaN` → **ValueError**（cannot convert float NaN to integer）；`p=±inf` → **OverflowError** |
+| 当前 | numba 的 `int(NaN)` → `INT64_MIN`；`k = INT64_MIN − 1` **回绕**为 `INT64_MAX`；被截到 `m−1` → **静默返回窗口最大值**（实测 301 个有限值输出） |
+| 同族 | 与 P2-13（`ts_quantile(p=NaN)` 静默退化为窗口最小值）完全同族：解析期不校验参数值，是 P1-2「参数缺第二道闸」的又一表现 |
+| 可达性 | 仅病态输入：GP 参数池全有限、`param_ranges` 均匀采样不会产生非有限值；LLM/手写表达式传常量 NaN/inf 才会触达 |
+| 处置 | **待拍板**：修 = wrapper 前置校验 `np.isfinite(p)` 后报错（符合 P1-2 的「不钳位」原则）；或不修仅记录 |
+
+### 新发现 2：P3 —— `_rolling`/`_expanding` 成死代码
+
+Phase 1a/1b 把 `expanding_*` 与 `hv` 全部改 numba 后，两个通用 helper（`functions.py:187/205`）**全库零调用方**（AST/文本双口径 grep：仅剩定义、头注释 `:170`「作为 fallback 保留」的旧说法、以及 `_as_1d_expanding`/`hv` 报错文案里的文字引用）。处置与 P3 其它项一并排期：删除，或标注保留理由。
+
+### 复核轮产物（可复跑）
+
+- `tmp/recheck_20260930_indep.py` —— 7448 条独立对拍
+- `tmp/recheck_20260930_classify.py` —— 差异定性（A/B 分类 + 异常差异溯源到参数组）
+- `tmp/_baseline_functions_e8ea147.py` —— `git show e8ea147:utils/ast/v2/functions.py` 导出件
+
+---
+
 ## 本轮收尾状态（2026-09-30）
 
 > 本节是**速查索引**，汇总本轮结论与悬留项。详细论证见 §6.5–§6.11。
@@ -1456,12 +1534,14 @@ P2-14 的**记录**（本轮自审）与**修复**（审核轮）由不同轮次
 | P2-23 `natr` 未初始化内存 | ✅ **已收窄** | 真实行情量级（含停牌 60 天、仙股、低波动）全部确定性正常；仅合成退化数据触发。**判定不影响实盘，无需改动**（§6.10） |
 | P2-14 monitor 样本簿记状态漏项 | ✅ 已修（2026-09-30 审核轮） | `reset` 补 `_samples.clear()`、`top_candidates` 返回拷贝；独立复核 18 项全 PASS（§6.11） |
 | P1-4 / P1-3 独立复现 | ✅ 复现成立（未修） | 宏体除零 inf vs DSL NaN；`_node_depth` 返回 BFS 序号——审核轮 `tmp/audit_recheck.py` 实测复现（§6.11），修复待排期 |
+| **复核轮独立对拍（§6.12）** | ✅ 升级再次站得住 | 7448 条 `tobytes` 位级口径：真实数值差 0 / 正常参数异常差 0 / **告警漏报 0**；58 条位级差全部定性 ±0.0 符号位 / NaN payload（IEEE `==` 不可区分） |
 
 ### 悬而未决
 
 | 项 | 性质 | 阻塞点 |
 |---|---|---|
 | P2-24 `ts_ar_resid` QR 路线 | 🟡 只影响尾部性能 | 验收须含 24 组 `Decimal` 高精度基准 + 边界用例，**不得只看速度** |
+| P2-26 `expanding_percentile` p=NaN/±inf 静默极值 | 🟡 病态输入专属 | 与 P2-13/P1-2 同族；修 = wrapper 前置校验 p 有限性，或仅记录（§6.12） |
 | P1-1 滚动原语 NaN 政策 | 🟠 业务决策 | 会改变「停牌股能否进组合」 |
 | P1-8 回归套件无法被 pytest 收集 | 🟠 工程 | Phase 0 |
 | P2-20 `surgery.py` 私有件转公开 | 🟡 需授权 | 6 处调用点在冻结层 `gp/v5`；`gp/v6` 侧零调用者，零风险 |
@@ -1530,6 +1610,9 @@ python utils/ast/v2/regression_test.py                       # 26/26
 #     裸 talib 对照 → RSI/STDDEV/VAR/BBANDS/MACD/TRIMA/KAMA/WMA/DEMA = 0/59；
 #                      ATR/NATR/ADX = 59/59  ⇒ 包装层与裸 talib 一致，责任方在 TA-Lib
 # 22) ffill 方案已否决：停牌价是未知而非持平，ffill 会把因子变成「假设价格不变」的函数（造数据）
+# 23) 复核轮独立对拍（§6.12）：git show e8ea147:utils/ast/v2/functions.py > tmp/_baseline_functions_e8ea147.py
+#     python tmp/recheck_20260930_indep.py     → 7448 条：真实数值差 0 / 异常差(正常参数) 0 / 告警漏报 0
+#     python tmp/recheck_20260930_classify.py  → 58 条位级差定性(±0.0/NaN payload)；72 条异常差全部来自 p=NaN/±inf
 ```
 
 ## 附录 C：已验证正确 / 未验证
