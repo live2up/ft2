@@ -27,6 +27,42 @@
 > 求值一律经 `eval_panel`；`eval_colwise` / `cross_sectional_rank` / `CsResolver` 属内部件，零消费装饰件（元数据类型/分类查询/宏管理/规范化器）同样移出。
 > 内部件与扩展件仍可经子模块取用：`from utils.ast.v2.registry import FunctionSpec, register_macro, ...`（见 `v2/__init__.py` 文件头迁移表）。
 
+## 核心边界（2026-09-30 定）
+
+`utils/ast/` 下**只有 `v2/` 是 ast.v2 核心**。同级两个文件属**外部功能层**，不进核心：
+
+| 文件 | 定位 | 对 ast.v2 的依赖 | 消费方实际怎么用它 |
+|---|---|---|---|
+| `constraints.py` | 范围声明（契约7 `ScopeSpec` / `ConstraintManager`） | 依赖契约面 **4 个名字**：`FUNC_REGISTRY`、`FUNC_CATEGORIES`、`VALID_FUNC_CATEGORIES`、`is_valid_variable` | **15 个公共名** / 8 个模块，**零私有名依赖** ✅ |
+| `surgery.py` | AST 拼接（子树替换 / 规范化 / 频次键） | **零依赖** —— 遍历与深度是内联实现，注释标注「语义对齐 `utils.ast.v2.dsl`」 | **8 个私有名** / 14 个模块，**零公共名被消费** ⚠️ |
+
+**边界含义**：核心只管**自己的原语与算法** + **对外标准化消费接口**。范围声明与 AST 拼接是外部能力，因此**不进核心**，核心也不反向依赖它们。
+
+> **「跨版本稳定」的方向性**（易误读，两句分清）：
+> - `surgery.py` → ast.v2：**零依赖**，故可**无条件**跨 ast.v2 版本。
+> - 消费方 → `surgery.py`：**全落在私有名上**，故 surgery 任何重构都会打断 14 个模块（见下节）。
+> - `constraints.py` → ast.v2：只碰契约面那 4 个名字，故其稳定是**有条件**的 —— 成立前提是这 4 个名字跨版本保留。
+
+### ⚠ `surgery.py` 私有名已被跨层消费（已知契约缺口 · **当前不改代码**）
+
+全库从 `utils.ast.surgery` import 的名字，**100% 是私有名，公共名零被消费**：
+
+| 私有名 | 引用处数 | 私有名 | 引用处数 |
+|---|---:|---|---:|
+| `_canonicalize_key` | 9 | `_parent_map` | 3 |
+| `_simplify_ast` | 8 | `_extract_subtrees` | 2 |
+| `_collect_replaceable` | 7 | `_walk_nodes` | 1 |
+| `_expr_str` | 7 | | |
+| `_replace_subtree` | 7 | | |
+
+消费方 14 个模块：`gp/v5`(冻结) · `gp/v6` · `gp/v51`(config·engine·operators·population·tracking·tree_gen) · `mcts/v2`(actions·engine·tree) · `search/orchestrator`。
+
+**为何是缺口**：与 AGENTS.md「版本边界契约面」精神冲突 —— surgery 是外部层，引擎却只能 import 它的私有名。两重后果：① surgery 无法在不破坏 14 个模块的前提下重构；② 外部层**事实上不存在公共 API**，`surgery.py` 内部签名一改就是跨 14 模块的隐性破坏。
+
+**处置：如实记录，零代码改动。** 待决选项：① 提为公共名并改 12 处 import（**会触及冻结层 gp v5/v6，需明确授权**）；② 明确记为「surgery 内部件，由上层引擎直取」并接受其变动风险。**未决前不要动 surgery 的这些签名。**
+
+> 附注（冻结层，未处理）：`mcts/v1/ast_utils.py:16,258` 另有一份 `_expr_str` / `_canonicalize_key` **重复实现**，同时 `mcts/v1/tree.py:30,31` 又从 surgery import 同名符号 —— v1 为冻结层，暂不动。
+
 ## 注册表 (registry.py)
 
 **AI 只需读这里**：所有可用函数、变量、宏的注册定义。
