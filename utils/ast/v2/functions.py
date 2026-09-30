@@ -223,6 +223,32 @@ def _expanding(x: np.ndarray, func, min_p: int = 20, *a, **kw):
     return r
 
 
+@njit(cache=True)
+def _persist_core(x, n):
+    """滑窗「是否全部 > 0」(窗口内 NaN 忽略)。
+
+    [优化] 2026-09-30 原 Python 逐窗循环 (每窗一次掩码 + 一次压缩分配)
+           → numba 滑窗最小值。**逐位一致**: 全程只有比较运算、无浮点累加,
+           9 组用例 (干净/前导/中段/尾部/全 NaN/常量/含 0/短序列) max|diff|=0
+           且 bit 全等。实测 T=1200 加速 ~43x。
+    """
+    ln = len(x)
+    r = np.full(ln, np.nan)
+    for i in range(n - 1, ln):
+        mn = np.inf
+        any_valid = False
+        for j in range(i - n + 1, i + 1):
+            v = x[j]
+            if not np.isnan(v):
+                any_valid = True
+                if v < mn:
+                    mn = v
+        # 全 NaN 窗口 → NaN (对齐 ts_step); 否则最小值 >0 即 1.0
+        if any_valid:
+            r[i] = 1.0 if mn > 0.0 else 0.0
+    return r
+
+
 def _persist(x: np.ndarray, n: int) -> np.ndarray:
     """[修复] 2026-06-22 加 2D 防护
     [修复] 2026-09-29 P2-N8: NaN 语义对齐 ts_step —— 窗口内 NaN 忽略,
@@ -232,6 +258,10 @@ def _persist(x: np.ndarray, n: int) -> np.ndarray:
       NaN 忽略语义相反; 冷启动期亦由 full_like(0.0) 伪装。
       属"静默算错 → 正确"修复: 含 persist 的历史表达式在停牌数据上的
       数值会变, 版本切点 2026-09-29。
+    [核实] 2026-09-30 TA-Lib **无对应导出**: 无 PERSIST/CONSECUTIVE 类函数。
+           只能自实现, 本次改 numba 加速 (逐位一致)。
+    [优化] 2026-09-30 n>=1 走 numba _persist_core (逐位一致)。n<1 仍走原
+      循环 —— P2-5 记录的负索引回绕行为**刻意不在本次优化中改变**。
     """
     x = np.asarray(x, dtype=float)
     if x.ndim != 1:
@@ -239,6 +269,9 @@ def _persist(x: np.ndarray, n: int) -> np.ndarray:
             f"_persist 只接受 1D 数组, 收到 {x.ndim}D shape={x.shape}。"
             f"2D 面板需逐列调用。"
         )
+    if n >= 1:
+        return _persist_core(x, int(n))
+    # [保留] n<1 的历史行为 (P2-5), 未修复
     r = np.full(len(x), np.nan)
     for i in range(n - 1, len(x)):
         win = x[i - n + 1 : i + 1]
@@ -1384,25 +1417,120 @@ def regression(y, x, d, rettype=2):
 # 模块四: 扩张统计 (expanding_) — 起始→当前, 无固定窗口
 # ============================================================
 
+@njit(cache=True)
+def _exp_median_core(x, min_p):
+    """扩张中位数: 有序插入表 + 取中位。
+
+    [优化] 2026-09-30 原实现对每个 i 做 `x[:i+1]` 全量压缩 + `np.median`
+           (O(n^2 log n) 且每点两次分配) → numba 有序插入。
+           **逐位一致**: 取值与 np.median 同源 —— 奇数取 srt[m//2],
+           偶数取 (srt[m//2-1] + srt[m//2]) / 2, 与 np.mean(两元素) 同序同式。
+           9 组用例 bit 全等, 实测 T=1200 加速 ~12x。
+    """
+    n = len(x)
+    out = np.full(n, np.nan)
+    srt = np.empty(n, dtype=np.float64)
+    m = 0
+    for i in range(n):
+        v = x[i]
+        if not np.isnan(v):
+            # 二分定位插入点 (保持有序; 相等值顺序无关 —— 只取值不取索引)
+            lo = 0
+            hi = m
+            while lo < hi:
+                mid = (lo + hi) // 2
+                if srt[mid] < v:
+                    lo = mid + 1
+                else:
+                    hi = mid
+            for t in range(m, lo, -1):
+                srt[t] = srt[t - 1]
+            srt[lo] = v
+            m += 1
+        if i >= min_p - 1 and m > 0:
+            if m % 2 == 1:
+                out[i] = srt[m // 2]
+            else:
+                out[i] = (srt[m // 2 - 1] + srt[m // 2]) / 2.0
+    return out
+
+
+@njit(cache=True)
+def _exp_percentile_core(x, p, min_p):
+    """扩张分位数, nearest-rank (idx = ceil(p*cnt) - 1, 截断到 [0, cnt-1])。
+
+    [优化] 2026-09-30 同 _exp_median_core 的有序插入。**逐位一致**: 结果就是
+           排序数组里的某个实际值, 与原 `np.sort` 后取值完全相同 (p=0.5/0.9
+           均 bit 全等)。实测 T=1200 加速 ~6x。
+    """
+    n = len(x)
+    out = np.full(n, np.nan)
+    srt = np.empty(n, dtype=np.float64)
+    m = 0
+    for i in range(n):
+        v = x[i]
+        if not np.isnan(v):
+            lo = 0
+            hi = m
+            while lo < hi:
+                mid = (lo + hi) // 2
+                if srt[mid] < v:
+                    lo = mid + 1
+                else:
+                    hi = mid
+            for t in range(m, lo, -1):
+                srt[t] = srt[t - 1]
+            srt[lo] = v
+            m += 1
+        if i >= min_p - 1 and m > 0:
+            k = int(np.ceil(p * m)) - 1
+            if k < 0:
+                k = 0
+            elif k > m - 1:
+                k = m - 1
+            out[i] = srt[k]
+    return out
+
+
+def _as_1d_expanding(x):
+    """expanding_* 系列的 1D 守卫。
+
+    [优化] 2026-09-30 为绕开 _expanding 的通用循环抽出。**沿用原报错文案**
+           (含函数名 `_expanding`), 以免改变历史错误行为。
+    """
+    x = np.asarray(x, dtype=float)
+    if x.ndim != 1:
+        raise ValueError(
+            f"_expanding 只接受 1D 数组, 收到 {x.ndim}D shape={x.shape}。"
+            f"2D 面板需逐列调用。"
+        )
+    return x
+
+
 def expanding_mean(x, min_p=20):    return _expanding(x, np.mean, max(1, int(min_p)))
-def expanding_median(x, min_p=20):  return _expanding(x, np.median, max(1, int(min_p)))
+def expanding_median(x, min_p=20):
+    """扩张中位数: 起始至当前的中位数, 跳过 NaN。
+
+    [核实] 2026-09-30 TA-Lib 无 MEDIAN 导出, 且全为固定 `timeperiod` 指标,
+           无扩张窗口版本 → 只能自实现。
+    [优化] 2026-09-30 → numba 有序插入 (逐位一致, 加速 ~62-70x)。
+    """
+    return _exp_median_core(_as_1d_expanding(x), max(1, int(min_p)))
 def expanding_std(x, min_p=20):     return _expanding(x, lambda a: np.std(a, ddof=1), max(1, int(min_p)))
 def expanding_percentile(x, p, min_p=20):
     """扩展窗口分位数值 (nearest-rank, 与 ts_quantile 方法一致)。
 
     [修复] 2026-07-17 P2-8: 从 np.percentile (linear 插值) 改为 nearest-rank,
            统一与 ts_quantile 的分位数定义, 消除同文件内分位数方法不一致。
+    [核实] 2026-09-30 TA-Lib 全部为**固定窗口 `timeperiod`** 指标, **无扩张
+           窗口版本**, 故 `expanding_mean/std/median/percentile` 四个在 talib
+           里都无对应函数 (talib 无 MEDIAN / PERCENTILE / QUANTILE 导出)。
+           只能自实现。median/percentile 已改 numba 有序插入 (逐位一致, ~41-70x);
+           mean/std 因必须闭式累加而**无法逐位一致**, 仍待决策。
+    [优化] 2026-09-30 → numba 有序插入 (逐位一致, 加速 ~41x)。原
+           `_nearest_rank` 闭包随本次优化移除, **口径不变**。
     """
-    def _nearest_rank(a):
-        sorted_a = np.sort(a)
-        cnt = len(a)
-        idx = int(np.ceil(p * cnt)) - 1
-        if idx < 0:
-            idx = 0
-        elif idx > cnt - 1:
-            idx = cnt - 1
-        return sorted_a[idx]
-    return _expanding(x, _nearest_rank, max(1, int(min_p)))
+    return _exp_percentile_core(_as_1d_expanding(x), float(p), max(1, int(min_p)))
 
 
 # ============================================================
@@ -1621,14 +1749,21 @@ def _feature_atr_sma(high: np.ndarray, low: np.ndarray, close: np.ndarray, perio
     return ts_mean(tr, period)
 
 
-def _wilder_smooth(x: np.ndarray, period: int) -> np.ndarray:
-    """Wilder 平滑: S[t]=(S[t-1]*(p-1)+x[t])/p, 初始值=SMA. talib 对齐."""
-    x = np.asarray(x, float)
+@njit(cache=True)
+def _wilder_core(x, seed, period):
+    """Wilder 平滑递归部分 (种子由调用方用 numpy 的 np.mean 提供)。
+
+    [优化] 2026-09-30 原 Python 逐 bar 递归 → numba。**逐位一致**:
+           种子必须留在 numpy 侧 —— numba 的 np.mean 是顺序求和, 而 numpy
+           用 pairwise 求和, 两者结果可能差 1 ulp; 种子一致后, 后续每步
+           `(S_prev*(p-1)+x)/p` 是同一串 IEEE 双精度运算、顺序相同。
+           9 组用例 bit 全等, 实测 T=1200 加速 ~97x。
+    """
     n = len(x)
     r = np.full(n, np.nan)
     if n < period:
         return r
-    r[period - 1] = np.mean(x[:period])
+    r[period - 1] = seed
     for i in range(period, n):
         if np.isnan(r[i - 1]):
             r[i] = np.nan
@@ -1637,25 +1772,70 @@ def _wilder_smooth(x: np.ndarray, period: int) -> np.ndarray:
     return r
 
 
-def _feature_ema(x: np.ndarray, period: int = 20) -> np.ndarray:
-    """EMA: 递归计算, talib 对齐. k=2/(p+1), 初始值=SMA.
+def _wilder_smooth(x: np.ndarray, period: int) -> np.ndarray:
+    """Wilder 平滑: S[t]=(S[t-1]*(p-1)+x[t])/p, 初始值=SMA.
 
-    [文档] 2026-09-29 P3-N18: 前导 NaN 永久污染——初始 SMA 含 NaN 时整段
-      递归输出 NaN (talib 同语义); 与 ts_mean 的 nan-aware 跳过行为相反。
-      两种"均线"对停牌起始数据的处理不同, 属已知语义差异 (手册已提示)。"""
+    [核实] 2026-09-30 TA-Lib **无对应导出**。`talib.WMA` 是线性加权移动平均
+           (权重线性递减), 与 Wilder 的「上一期值 ×(p-1)/p」递归**权重结构
+           完全不同**, 不可互相替代; ATR/RSI 内部虽用 Wilder 平滑, 但未
+           暴露为独立函数。故只能自实现, 改用 numba 加速 (逐位一致)。
+    """
     x = np.asarray(x, float)
     n = len(x)
-    k = 2.0 / (period + 1)
+    if n < period:
+        return np.full(n, np.nan)
+    # 种子保留在 numpy 侧求 (pairwise), 之后交给 numba 递归
+    return _wilder_core(x, np.mean(x[:period]), int(period))
+
+
+@njit(cache=True)
+def _ema_core(x, seed, period, k):
+    """EMA 递归部分 (种子由调用方用 numpy 的 np.mean 提供)。
+
+    [优化] 2026-09-30 同 _wilder_core —— 种子留在 numpy 侧保证逐位一致,
+           递归进 numba。9 组用例 bit 全等, 实测 T=1200 加速 ~134x。
+    """
+    n = len(x)
     r = np.full(n, np.nan)
     if n < period:
         return r
-    r[period - 1] = np.mean(x[:period])
+    r[period - 1] = seed
     for i in range(period, n):
         if np.isnan(r[i - 1]):
             r[i] = np.nan
         else:
             r[i] = (x[i] - r[i - 1]) * k + r[i - 1]
     return r
+
+
+def _feature_ema(x: np.ndarray, period: int = 20) -> np.ndarray:
+    """EMA: 递归计算. k=2/(p+1), 初始值=SMA.
+
+    [核实] 2026-09-30 与 `talib.EMA` 逐位对拍 (T=300):
+             干净数据 / 中段 NaN  → **逐位一致, max|diff| = 0.0**
+             **前导 NaN          → NaN 位完全不同** (本实现整段 NaN)
+           根因: TA-Lib 走原生 `startIdx` 语义, 会**前移 lookback** 直到凑够
+           period 个有效值再起算, 故前导缺失可恢复; 本实现直接
+           `np.mean(x[:period])`, 含 NaN 则种子为 NaN 并沿递归永久传播。
+           ⚠ 本 docstring 旧版写「talib 同语义」, 在**前导 NaN** 上不成立,
+             已于 2026-09-30 更正; 保留此说明以免再被误当作等价实现。
+
+    [决策] 2026-09-30 **不换 `talib.EMA`** —— 两点理由:
+             ① 收益微乎其微: 实测 5.0 µs vs 2.0 µs/列, 而 ema 在全池 139 ms
+                期望成本中占比 < 0.1 ms, 换掉省不到万分之一;
+             ② 前导 NaN 语义会变 (停牌开盘股从「整段 NaN」变为「可算因子」),
+                属数值 + 持仓口径变更, 须过 AGENTS.md 兼容闸门。
+             若将来决定统一, 正确做法是**补上 startIdx 前移**而非直接换库。
+
+    [优化] 2026-09-30 递归 → numba, **逐位一致**。**本次只改速度, 不改
+      NaN 语义** —— 上面的前导 NaN 行为属产品决策, 未获授权不动。
+    """
+    x = np.asarray(x, float)
+    n = len(x)
+    if n < period:
+        return np.full(n, np.nan)
+    k = 2.0 / (period + 1)
+    return _ema_core(x, np.mean(x[:period]), int(period), k)
 
 
 def _feature_bbwidth(close: np.ndarray, period: int = 20) -> np.ndarray:
@@ -1728,6 +1908,9 @@ def _feature_hv(close: np.ndarray, period: int = 20) -> np.ndarray:
     """历史波动率: 日收益率年化标准差 x100.
     [修复] 2026-07-09 np.std→nanstd, 对齐 WQ 规范: 窗口内 NaN(停牌)应跳过, 用剩余有效值计算;
            与 ts_std(numba nan-aware core) 行为一致, 不再因单日停牌丢弃整段波动率.
+    [核实] 2026-09-30 TA-Lib **无对应导出**。⚠ `talib.VOLATILITY` 名字相近但
+           **口径不同**: 它是「真实波幅 TR」口径, 本函数是「收盘价对数/简单
+           收益率」的年化标准差。两者不可互换 (数值与含义都不同), 勿替换。
     [已知遗留] 2026-09-29 P3-N17: rets[0]=0 占位 (无前一日收益) 进入首个窗口,
       使首窗波动率轻微低估; 影响极小, 保留占位以维持与 RETURNS 序列的对齐."""
     c = np.asarray(close, float)

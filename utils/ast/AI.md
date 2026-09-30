@@ -119,14 +119,73 @@ RSI CCI MACD MFI ULTOSC ROC
 
 ```python
 # 宏管理族已移出契约面 (2026-09-30), 走子模块:
-from utils.ast.v2.registry import is_macro, list_macros, macro_to_str
+from utils.ast.v2.registry import (
+    register_macro, unregister_macro,
+    is_macro, list_macros, macro_to_str,
+)
 
 is_macro('beta')      # → True
 list_macros()         # → {'beta': FunctionSpec, ...}
-macro_to_str('beta')  # → "beta(x,y,d) = ts_cov(x,y,d) / (ts_std(y,d)**2)"
+macro_to_str('beta')  # → "beta(x, y, d) = ts_cov(x, y, d) / (ts_std(y, d) ** 2)"
 ```
 
 **内置宏**: beta
+
+### 宏的搜索价值（为什么用宏而不是让 GP 自己撞）
+
+宏把一棵固定子树折叠为单个语义节点 —— `beta` 折叠 `ts_cov/(ts_std**2)`
+共 3 层结构并**锁死分子分母同窗口**（单 `d` 参数）。对 GP 的效果：
+① `max_depth` 预算重新分配给外层组合；② 参数耦合由结构保证（结构上不可能
+生成 `Cov(20)/Var(60)` 错配变体）；③ 消除同义碎片（`ts_var` vs `**2`）；
+④ 契约7 下一个语义一个名额、不变相加权，`grammar_spec_compact` 对 LLM 同样可见。
+
+### 宏准入纪律（候选 → 入库门槛）
+
+1. **只收领域标准量**：行业定义（Beta / 相关性结构 / 换手流动性...），
+   不收随手封装——宏多了搜索池被成品塞满，GP 退化成公式超市模式。
+2. **参数封闭**：宏体只引用形参（`_validate_macro_body` 强制），
+   自动继承原语 numba 内核的 NaN / 冷启动政策，无前视偏差风险传递。
+3. **一个语义一个宏**：与既有原语/宏语义重复不注册（GP 权重池变相加权）。
+4. **变体另立新宏**（如 `ew_beta`），不塞旧宏——GP 探索不到变体是宏的
+   固有代价，有价值的变体靠人工固化补回，而不是期望 GP 碰运气。
+5. **名额意识**：1 宏 = 搜索池 1 投票单元 + `param_pool` 采样点。
+   `register_macro` 默认 `category='math'`（**会进池**）；仅调试用途的宏
+   显式给 `category='diagnostic'`（三条封死路径，不进池）。
+6. **拼写纪律**：宏体变量名与形参拼写**完全一致**（以 `macro_to_str` 为准）。
+   已知限制：`_validate_macro_body` 大小写不敏感，拼写不一致会延迟到
+   调用期 NameError（2026-09-30 实测确认，待收紧为注册期报错）。
+7. **数值等价验证**：注册前跑「宏调用 vs 手写展开」逐位比对
+   （`np.testing.assert_allclose(..., equal_nan=True)`）。
+8. **description 必填**（进 LLM 语法出口，供选元理解语义）。
+
+### 频繁子树 → 宏候选（人工确认标准流程）
+
+搜索产物提升为宏的闭环：MCTS/GP 跑出的高频子树，人工确认后固化为宏，
+下一代搜索从更高起点开始。样本簿记由 `FrequentSubtreeMonitor` 支持
+（2026-09-30 新增 `keep_samples`，默认关闭零开销）：
+
+```python
+# ① 搜索期: 挂 monitor 并保留样本文本
+from utils.ast.signature import FrequentSubtreeMonitor
+monitor = FrequentSubtreeMonitor(threshold=5, keep_samples=True)
+monitor.register(tree)          # MCTS v2 内置调用点不变
+
+# ② 收割: 导出高频结构候选 [(hash, count, 原始文本样本)]
+for h, cnt, samples in monitor.top_candidates(n=20, min_count=5):
+    print(cnt, samples)   # 同 hash 多样本 = 同构异变量, 多样性是宏化证据
+
+# ③ 人工审查清单（逐项过）:
+#    □ 语义清晰可命名（说得出这是什么统计量）
+#    □ 参数封闭且窗口/池有标准取值
+#    □ 与既有原语/宏不重复（一个语义一个宏）
+#    □ 样本多样性: 多个同构变体共用该结构 → 通用模板 ✓
+#                  单一表达式反复出现 → 已是成品，不值得宏化
+#    □ 池子密度可承受（当前池规模见 grammar_spec_compact()）
+
+# ④ 固化: 写成 register_macro 语句（进 registry._register_builtin_macros
+#    或脚本级临时注册），宏体取样本中变量名最规范的一条
+# ⑤ 验证: 宏调用 vs 手写展开逐位一致 + regression_test 补用例
+```
 
 ## 常用 API (经 utils.ast.v2 顶层导入)
 

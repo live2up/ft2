@@ -1,0 +1,919 @@
+# utils/ast v2 — 问题汇总与升级路线
+
+> **文档性质**：评估记录 + 升级路线图。
+> **已发生的代码改动**（2026-09-30，经你授权执行）：`utils/ast/v2/functions.py` 一个文件，5 个慢原语改 numba（**逐位一致**，260 条输出 max\|diff\|=0），外加 6 处 docstring 核实更正。逐项见 §6。
+> **未改动**：TA-Lib 一侧（按你的决定不动）、`core/`、`signals/`、`factor/`、`utils/gp/`、`utils/mcts/`、`utils/ast/constraints.py`、`utils/ast/surgery.py`。`utils/ast/AI.md` 与 `utils/ast/signature.py` 的改动是**你自己的**未提交内容。
+> **生成日期**：2026-09-30
+> **评估对象**：`utils/ast`（v2 主线）+ 其对外契约面 `utils/ast/v2/__init__.py`
+> **当前环境**：CPython 3.14.7 / numba 0.67.0 / numpy 2.5.2 / scipy 1.18.1 / pandas 3.0.5 / ta-lib 0.7.1
+
+## 0. 怎么读这份文档
+
+**怎么读**
+
+1. **只想知道要做什么** → 直接看 **「待办：按优先级」**（本文档最前面），已完成的在文末 §7，不用往下翻
+2. **要证据和复现命令** → 「问题汇总」§3 + 附录 B
+3. **要追溯已完成的改动** → §7 执行记录
+
+**证据等级**
+
+| 标记 | 含义 |
+|---|---|
+| **实测** | 在本机 py3.14.7 上跑出来的，含输入输出，可直接复现（复现命令见附录 B） |
+| **子代理** | 由只读审计子代理报告；凡是我标注「已复核」的，我都独立复现过；未标注的属其单方结论 |
+| **推断** | 基于代码结构或官方文档的判断，未经本机实测 |
+
+**结论措辞约定**：`P0` = 正常使用下静默失效/静默算错；`P1` = 现实边界条件下出错或契约缺环；`P2` = 一致性/可维护性/潜在坑；`P3` = 文档与卫生。
+
+**一句话结论（2026-09-30 更新）**
+
+> **接口标准化是这轮评估里最健康的一块**：契约面 28 名全部有具名消费，GP v51 / MCTS v2 / factor v5·v6 / signals v5 **100% 走 `from utils.ast.v2 import` 顶层**，深路径 import 只有包内测试 5 处；契约7 的「双道闸」是真双闸 —— 同一范围声明在生成侧与验证侧实测完全一致，池外表达式全部被明确拒绝，原则V 变量收窄的剔除原因逐条可见，诊断类 `granger_f` 三条路径封死；参数契约按**参数性质**正确分工（离散窗口走 `param_pool` 65 个 / 连续参数走 `param_ranges` 4 个 / 无参 24 个，交叉扫描只剩 1 个真漏）。
+>
+> **唯一需要你拍板的是版本边界的覆盖范围**：`utils/ast/constraints.py`（搜索空间契约）与 `utils/ast/surgery.py`（GP v51 有 5 处 import 私有名）都在 `v2/` 之外 —— 现有规则没说不合规，但**规则本身没定义它们属于哪一边**，需要你明确。
+>
+> 性能侧：5 个慢原语已改 numba 且**逐位一致**（期望成本 205 → 139 ms），剩余 95.9% 集中在 4 个**无法逐位一致**的原语上（`ts_ar_resid` / `hv` / `expanding_std` / `expanding_mean`），要继续必须先过「1 ulp 能否接受」这一决策闸。TA-Lib 一侧经核实**不动是对的** —— 9 个永久 NaN 特征是 TA-Lib 既定语义且 ft2 侧是纯直通，**无可改的代码**。
+>
+> ⚠ **本轮我犯过两次同类判断错误，方法上记在此处**：① 只查 `param_ranges` 就断言"参数契约基本是空的"，实际 `param_pool` 覆盖 65/90；② 把「ALPHA191 公式名与 ast.v2 不同」当成 ast.v2 的缺陷，实际**素材库不是规范的对齐目标**。两次都是**用单一字段/单一视角下结论**，凡是"缺失/不一致"类判断都应先做交叉验证再定级。
+
+---
+
+## 待办：按优先级（未完成）
+
+> **本节是唯一需要行动的清单**，按优先级从高到低排。每条给出：问题 → 位置 → 验收 → **是否需要你决策**。
+> 已完成的工作全部移到文末 **§7 执行记录**。问题证据与复现命令见 §3、附录 B。
+
+### P0 —— 静默失效（正常使用下不出错，但结果不可信）
+
+| # | 问题 | 位置 | 验收 | 决策? |
+|---|---|---|---|---|
+| **P0-1** | 10 个 TA 类特征遇一次缺失后**永久失效**且**完全不可观测**（数值本身是 TA-Lib 既定语义，ft2 侧 9 个纯直通无代码可改） | `functions.py:1598-1806` | 覆盖率报告能区分 `rsi`（永久失效）与 `hv`（能恢复） | ❌ **不决策**：只补可观测性 + 文档，**不改数值** |
+| **P0-2a** | ~~7 个纯 Python 慢原语~~ → **5 个已改 numba**（逐位一致，41–967x） | `functions.py` 5 处 | 与 git HEAD 逐位对拍 max\|diff\|=0 | ✅ 已完成，见 §6.1 |
+| **P0-2b** | `expanding_mean` / `expanding_std` / `hv` 闭式改写（占剩余期望成本 **48%**） | 同上 | 需先过「排名是否改变」闸 | ⚠️ **需决策**：实测 1 ulp，非逐位一致 |
+| **P0-2c** | `ts_ar_resid`（占期望成本 **47%**） | `functions.py:1325-1361` | 批量 lstsq / numba 化 / 移出搜索池 | ⚠️ **需决策**：三条路线都改数值 |
+
+> P0-2 拆分理由见 §5。已把期望成本从 **205.33 ms → 139.49 ms（-32%）**，剩余 95.9% 集中在这 4 个**无法逐位一致**的原语上。
+
+### P1 —— 结果可信度 / 契约完整性
+
+| # | 问题 | 位置 | 验收 | 决策? |
+|---|---|---|---|---|
+| **P1-10** ⭐新 | **版本边界的覆盖范围未定义**：现有规则只说 `v2/<子模块>` 属内部实现，**没有说** `utils/ast/constraints.py`（搜索空间契约，GP/MCTS 直接 import）与 `utils/ast/surgery.py`（GP v51 有 5 处 import **私有名** `_expr_str`/`_canonicalize_key`）属于哪一边 | `utils/ast/` | 规则文本覆盖到搜索空间契约层 | ⚠️ **需决策（架构）**：收进 `v2/`，还是明确声明「搜索空间契约跨版本稳定」并把 `surgery` 私有名提到公共面。**注：现状并不违规，是规则未定义，不是违规** |
+| P1-1 | 滚动原语 NaN 政策同族内自相矛盾（会改变「停牌股能否进组合」） | `dsl.py` + 各原语 | 统一政策或写进 `AI.md` | ⚠️ **需决策** |
+| P1-2 | 参数只有生成侧一道闸 | `tree_gen.py:102-148` | 验证侧也拒越界参数 | ❌ |
+| P1-3 | `_node_depth` 不是深度（双重独立复现） | `spec.py` | 定向用例 | ❌ |
+| P1-4 | 宏体走原生 Python 语义，DSL 算子语义全丢 | `registry.py` 宏引擎 | 固化用例 | ❌ |
+| P1-5 | `register()` 失败**不原子**，污染活着的宏命名空间 | `registry.py` | 失败后命名空间不变 | ❌ |
+| P1-6 | MCTS v2 白名单可绕过诊断隔离，`non_searchable_functions()` 零调用者 | `mcts/v2/` | 同 seed 对照 | ❌ |
+| P1-7 | 显式权重 0 在集合档仍被视为「允许」 | `constraints.py` | 定向用例 | ❌ |
+| P1-8 | 唯一回归套件无法被 pytest 收集 | `utils/ast/v2/` | `pytest -q` 收集成功且 26/26 | ❌（Phase 0） |
+
+### P2 —— 一致性 / 潜在坑（18 条 + 1）
+
+| # | 问题 | 位置 |
+|---|---|---|
+| **P2-19** ⭐新 | `cs_quantile` 的 `q` 未声明（**全库唯一**「有参数但 `param_pool`/`param_ranges` 都空」的原语，1/90） | `registry.py` |
+| P2-2 | `ts_ar_resid` 一个缺失吞掉连续 11 个输出；纯 Python 每窗 `lstsq` 慢 ~700× | `functions.py:1325-1361` |
+| P2-1 | `ts_hump` 把缺失端点当极值 → 恒输出「确定非驼峰」 | `functions.py:852-863` |
+| P2-3 | `FunctionSpec.__getattr__` 使 spec 无法拷贝/序列化（`RecursionError`） | `registry.py:105-109` |
+| P2-4 | 门面维度分流顺序依赖 + 静默截断 | `resolver.py:137-145` |
+| P2-5 | `persist(x, n<1)` 负索引回绕伪造值（**本次优化刻意未改**） | `functions.py` |
+| P2-6 | 10 个包装层缺 `_validate_window` | `functions.py` |
+| P2-7 | `_check_node_safety` 无界递归 → `RecursionError` | `dsl.py:188-229` |
+| P2-8 | 解析期接受、求值期拒绝的常量 → 整片全 NaN | `dsl.py` |
+| P2-9 | 比较算子把 NaN 变 0.0，`and/or/not` 却传播 NaN | `dsl.py:165-173` |
+| P2-10 | `_is_int_arg_position` 只保护 int 参数位，float 位可被子树顶替 | `surgery.py:154-162` |
+| P2-11 | `SubtreeHasher` 交换律不稳定 → 去重失效；与 `_canonicalize_key` 两套签名分歧 | `signature.py:62-106` |
+| P2-12 | 契约文档「首推入口」示例必然报错 | `规范架构.md:580/607` |
+| P2-13 | `ts_quantile(p=NaN)` 静默退化为窗口最小值 | `functions.py:710-715` |
+| P2-14 | `reset()` 不清 `_samples`；`top_candidates` 返回内部 list | `signature.py:239-240` |
+| P2-15 | `_replace_subtree` 不 deepcopy 入参、不维护位置信息 | `surgery.py:165-198` |
+| P2-16 | `resolve_scope` 不校验变量注册表（`weights` 入口却校验） | `constraints.py:953-961` |
+| P2-17 | 验证侧不校验变量维度（`ts_mean(FOO,20)` 放行） | `constraints.py:749-755` |
+| P2-18 | 宏体不参与范围解析 → 范围对「求值期真正用到的原语集合」不闭合 | `constraints.py:961-981` |
+
+### P3 —— 文档与卫生
+
+**⭐ ALPHA191 素材库：9 条待语义映射 + 缺「全库可解析」守卫**
+
+| 项 | 内容 |
+|---|---|
+| 定性 | **ALPHA191 是素材库，不是 ast.v2 的对齐目标。** 公式引用不存在的原语时，应按**语义**映射到 ft2 现有原语（**素材侧适配规范**），而不是扩注册表去迁就素材命名。**不构成 ast.v2 契约缺陷** |
+| 实测 | 遍历 191 条调 `parse_expression` → 可解析 182、失败 9（4.7%）：`gtja_076, 142-149` |
+| 语义已查明 | 素材写的 `ts_reg_slope`/`ts_reg_resid` 是**双变量回归**语义；ft2 的 `ts_slope(x, window)` 是 **x~t 单变量趋势回归**（`functions.py:1322-1326` 注释明确分成两组）→ 对应的是 **`reg_slope(y,x,d)` / `reg_resid(y,x,d)`**（`registry.py:341-345`）。**两组不是别名**，命名差异来自两套不同数学 |
+| 附带发现 | `gtja_076` 把 `(CLOSE - ts_delay(CLOSE,1))` **传了两次**做自回归 —— 与命名无关，是公式转录问题 |
+| 建议 | ① 逐条按语义映射改写 9 条（素材侧改动，风险≈0）；② **加一条守卫**：遍历 `ALPHA191` 全部调 `parse_expression` 断言全通过 —— 真正有价值的是它防"以后新增公式又写错名字"，且与 P1-8 同属回归基础设施 |
+| 状态 | ⬜ 未做（**待你定**：做 ①+② / 只做 ② / 都不做） |
+
+- **硬编码计数漂移**（违反 AGENTS.md「不写死数字常量」）：`registry.py:15`「5 宏」→ 实测 **1**；`signals/AI.md`「88 原语」→ **90**；`README.md`「85」→ **90**；`factor/v5/llm/prompts.py:70`「88 函数」→ **90**；`gp/v51/config.py:77`「89 个」→ 对但硬编码
+- `signals/AI.md:14` 说 v4「🔒 冻结」、`:45` 说「已删除」——同文件两状态
+- `descriptions.py:52/76` 把 `ts_scale`/`cs_scale` 描述为「缩放至 [0,1]」，实际值域 **[−scale, scale]**
+- `descriptions.py:39` 把 `ts_ar_resid` 描述为「AR(1)」，实现是 AR(p)（默认 order=5）
+- `functions.py` 头注释多段与实现不符（`L170` 称「ts_*/cs_* 全 numba」实际有 8 个纯 Python；`L58-59` 称 1D in/1D out 但 `cs_*`/`granger_f` 需 2D）
+- `functions.py:1201-1218` `ts_argmax` docstring 称「0=当前日出现最大值」，实际并列时返回最早
+- `grammar_spec_compact`（真正喂 LLM 的出口）把 `granger_f` 与普通原语并列无隔离标注
+- `spec.py:100` `features_used` 是零消费的兼容别名（违反「一个语义一个名字」）
+- `get_func_category('不存在')` 静默返回 `'math'`
+- `utils/ast/v2/tmp/` 在**版本目录内**残留 12 个审核脚本；`审核报告.md`(59KB) 也在发布目录
+- **契约面措辞宽松**：28 名全部有具名消费，但排除 `tmp/` 后仅 **26/28**（`DSLSyntaxError`/`register` 的消费方全在 `tmp/`）
+- `_simplify_ast` 声称「不改变语义」，但 `x/x→1.0`、`x-x→0.0` 在 NaN/0 处改变语义
+- `constraints.py:995` 把用户自定义黑名单命中的**普通**原语也标为「诊断类永不进池」，误导排障
+
+### 阻塞于外部（无法自行推进）
+
+| 项 | 阻塞原因 |
+|---|---|
+| Python 3.15 升级（§4 的 6 道闸） | **G1** numba 0.68 正式版未发（仅 0.68.0rc1）；**G2** ta-lib 0.8.1 无 cp315 wheel → **今日 NO-GO** |
+
+---
+
+## 1. 当前环境快照（实测）
+
+### 1.1 版本与构建能力
+
+| 项目 | 实测值 |
+|---|---|
+| 解释器 | CPython **3.14.7**（conda-forge，`D:\Programs\mamba\envs\py314\python.exe`） |
+| GIL | **启用**（`sys._is_gil_enabled()=True`，`Py_GIL_DISABLED=0`）→ **标准构建，非自由线程** |
+| tail-call 解释器 | **无**（`WITH_TAIL_CALL_INTERP=None`） |
+| 实验性 JIT | **已编入**（`sys._jit` 存在）→ `PYTHON_JIT=1` 今天可测 |
+| `concurrent.interpreters` | **存在**（PEP 734 可用） |
+| `annotationlib` | **存在**（PEP 649/749 已生效） |
+| numba | 0.67.0（3.14 上可用，本仓库全部数值内核依赖它） |
+| ta-lib | 0.7.1（C 扩展）。PyPI 最新 **0.8.1**（2026-09-21）**只到 `cp314`**，**全历史无 free-threaded 轮子** → 3.15 上必须源码构建 |
+
+### 1.2 依赖声明缺口（**升级评估的第一个障碍**）
+
+`requirements.txt` 只列了 `pandas / numpy / scipy`（+ 可选 `matplotlib / scikit-learn / PyYAML`），**不是真实依赖集**。对 302 个 `*.py` 做 AST 扫描得到的第三方 import：
+
+| 真实 import | 出现文件数 | 在 `requirements.txt`？ | 引用位置（示例） |
+|---|---|---|---|
+| numpy / pandas / scipy | 121 / 72 / 15 | ✅ | — |
+| **numba** | 3 | ❌ **缺失** | `utils/ast/v2/functions.py:178` |
+| **ta-lib** | 1 | ❌ **缺失** | `utils/ast/v2/functions.py:176` |
+| **openpyxl** | 6 | ❌ **缺失** | `core/analyzer.py:1379` |
+| jinja2 / pyecharts / python-dateutil / openai | 1 / 2 / 1 / 2 | ❌ 缺失 | notebook 与 LLM 路径 |
+| matplotlib / scikit-learn | **`*.py` 中 0 命中** | ⚠️ 列为可选 | 可能在 `.ipynb` / 技能脚本（**未核实**） |
+
+后果：**任何解释器升级都无法从 `requirements.txt` 复现环境**，也就无法用「装一遍看能不能跑」来验收升级——而这恰好是 §3.3 门禁 G1/G2 所依赖的前提。
+**建议**：把 `numba` / `ta-lib` / `openpyxl`（+ 视需要 jinja2 / pyecharts）及版本下限写进 `requirements.txt`，并加 `requirements-lock.txt` 锁定精确版本，再做升级。
+
+### 1.3 导入成本（实测，numba 缓存已热）
+
+| 模块 | 导入墙钟 | 说明 |
+|---|---|---|
+| `utils.ast.constraints` | **0.037 s** | 零引擎依赖设计的收益，**快 20 倍** |
+| `core` | 0.545 s | |
+| `utils.ast.v2` | **0.804 s** | 主要来自 numba 0.445 s + talib 0.572 s |
+| `utils.mcts.v2` | 0.821 s | |
+| `utils.gp.v51` | 0.841 s | |
+| `signals.v5` | 0.893 s | |
+| `factor.v6` | 0.892 s | |
+| 裸 `numba` | 0.445 s | |
+| 裸 `talib` | 0.572 s | |
+| 裸 `pandas` | 0.559 s | |
+
+一个同时用 GP + 因子回测的脚本，光导入就要 ~2.5–3 s。这是 §4.2 中 lazy import 那条的量化依据。
+
+### 1.4 numba 使用面（实测）
+
+```
+utils/ast/v2/functions.py : 83 个 @njit   其中 cache=True 30 处
+                            nogil=0  parallel=0  prange=0  fastmath=0
+全库含 numba 的文件        : 7 个（库内仅 dsl.py + functions.py；其余 5 个在 tmp/）
+```
+
+**两个结论**：
+1. **numba 面很窄**（2 个库文件）→ 依赖风险可控，未来若要换后端是可行的（但见 §3.1 的门槛）。
+2. **完全没有任何并行/线程意识**（nogil / parallel / prange 全为 0）→ §4 的全部并行优化都是「新能力」，不是「调参」。
+3. **53/83 个内核裸 `@njit`（无 `cache=True`）** → 每个新进程首次调用都要重新 JIT，冷缓存实测多花 ~2.6 s/进程（见 §4.1④）。
+
+---
+
+## 2. 问题汇总（逐条详述）
+
+> **清单在文首「待办」节**；本节给出每条的证据、位置与复现方式。标 ⭐ 的为本轮（2026-09-30 接口审计）新增。
+
+### P0 详述 —— 必须立即处理
+
+#### P0-1 · TA 类特征遇一次缺失后**永久失效**，且**完全不可观测**
+
+> ⚠ **2026-09-30 修订**：本条初版写作「13 个 TA-Lib 特征…修法：先 ffill 再调 talib」。**经复测，那一版有三处错**——数量多算（`atr`/`natr`/`adx` 不在内）、责任方判错（9 个的 ft2 包装层是纯直通，**无可改代码**）、修法方向错（**ffill 是造数据**）。下表为复测后的准确版本。
+
+**复测方法**：T=120，`x[60]=NaN`，统计 `idx 61..119` 的有限值个数（共 59）；分别测「仅 CLOSE 缺」与「整根 OHLC 全缺」两种情形；**同一输入同时跑裸 `talib.*` 与 ft2 包装层**，以确定责任方。
+
+| 特征 | 仅 CLOSE 缺 | OHLC 全缺 | ft2 包装层 | 责任方 |
+|---|---|---|---|---|
+| `rsi` `bb_width` `stddev` `var` `macd` `trima` `kama` `wma` `dema` | **0/59 永久 NaN** | 0/59 | **纯直通，零 ft2 逻辑** | **TA-Lib** |
+| `ema` `wilder_smooth` | 0/59 永久 NaN | 0/59 | **ft2 自有递归**，显式 `if np.isnan(r[i-1]): r[i]=np.nan` | **ft2**（刻意抄 talib 语义，注释 `1643-1645` 自陈） |
+| `atr` `natr` `adx` | **59/59 可恢复** | 0/59 | 纯直通 | TA-Lib（整根 bar 缺失时 TR 无定义，**该行为基本正确**） |
+| `hv` | **59/59 可恢复** | 59/59 | **ft2 自实现**（`_hv_std` 取有效值算 `nanstd`） | 已于 2026-07-09 修复（注释 `1729-1730`） |
+| `atr_sma` `cci` `tsf` `linearreg` | 可恢复 | — | — | — |
+
+**裸 talib 对照**（证明责任方不在 ft2）：仅 CLOSE 缺时，`talib.RSI/STDDEV/VAR/BBANDS/MACD/TRIMA/KAMA/WMA/DEMA/SMA/EMA` = 0/59，而 `talib.ATR/NATR/ADX` = **59/59**。**ft2 包装层与裸 talib 结果完全一致 → 包装层没有引入任何问题。**
+
+| 项 | 结论 |
+|---|---|
+| **数值本身** | **不是 bug**。永久 NaN 是 TA-Lib 对 running-accumulator 指标的**既定语义**；9 个的 ft2 侧是纯直通（如 `_feature_var:1753-1756` 全文只有一行 `return talib.VAR(c, timeperiod=period)`），**ft2 没有任何可改的代码** |
+| **初版修法「ffill」是错的** | **造数据**。停牌价是**未知**，不是持平；ffill 之后因子值变成「我假设价格不变」的函数。且它会**改变历史因子值** |
+| **ft2 真能改的只有 2 个** | `ema` / `wilder_smooth`（`functions.py:1624-1658`），NaN 传播是 ft2 自己的选择。但改了会**与 talib 不一致** → 需要明确的产品决策 |
+| **唯一不改语义就改对的技术路线** | **segment-wise 求值**：按缺失切段 → 每段独立调 talib（**talib 原生支持 2D 按列计算，可一次批量**）→ 再按「回看窗口是否跨缺失」重新掩码。不造数据、不碰 TA-Lib。**但它会改变数值**（等于换了一套口径）→ 仍是**决策**而非修复 |
+| **那为什么还是 P0** | 因为**完全不可观测**：停牌一次 → 该股该因子后面全 NaN → 下游只表现为「这个股没排名」，看起来像「因子没信号」而不是数据问题。`审核报告.md` **P1-A 只修了 `hv`**、**P3-N18 把它误述为「前导 NaN」**（实际是任意中段），这一类被识别过、被误判、至今仍在 |
+| **正确的动作（降级为可观测性 + 文档）** | ① `AI.md`「关键语义」表补一条：明确列出哪些原语遇缺失会永久失效；② 加**因子覆盖率 / NaN 占比**报告，让这类失效**可被看见**；③ 若要换语义，走 §4.3 的「**NaN 政策单一事实来源**」统一做，并作为**产品决策**（会改历史因子值）单独过闸，**不要逐个原语改** |
+| **验收** | 覆盖率报告能对 `rsi` 与 `hv` 给出显著不同的 NaN 占比（前者遇缺失后永久、后者不）；`AI.md` 语义表与实测逐条一致 |
+
+#### P0-2 · 7 个原语是纯 Python 循环，慢 500–1000 倍 → GP 出现**静默的选择偏置**
+
+| 项 | 内容 |
+|---|---|
+| 位置 | `utils/ast/v2/functions.py`：`ts_ar_resid:1325-1361`、`_feature_hv`（`hv`）、`expanding_mean/std/median/percentile`、`_persist:243-244`、`_feature_ema:1652-1657`、`_wilder_smooth:1631-1637` |
+| 证据 | **实测**（T=1200、N=200；对 GP v51 默认池 89 个原语按 `TreeGenConfig._flat_pool` 采样权重联表，88/89 测到成本）：**单次函数调用的期望成本 205.3 ms，其中前 5 名占 85.7%**。明细见 [§4.0](#40-瓶颈定位实测优先于一切优化方案) |
+| 根因 | 实现是 **O(n·d) 的 Python 层逐 bar 循环**（`ts_ar_resid` 是逐窗 `lstsq`），而非 O(1) 递推或闭式。`functions.py:170` 的头注释声称「`ts_*`/`cs_*` 全 numba」——**这句话对这 7 个是错的**（与 P3 的注释漂移同源） |
+| 失败形态 | **不产生错值**，但产生**分布偏置**：一个 6 节点树若含 `ts_ar_resid`，该节点单独耗时 **6.2 秒**（其他个体的 100–500 倍）。GP 的选择压力会**系统性地淘汰所有使用 `expanding_*` / `hv` / `ts_ar_resid` 的表达式**——不是因为它们差，而是因为慢。**与 P0-1 同属「机制正常、结果被静默扭曲」类** |
+| 为什么一直没发现 | 这 7 个原语**没有一个被标 `non_searchable`**——排除机制存在（diagnostic 类在用），但「慢」从未被当作排除理由；且它们仍能正常求值，**不报错、不告警、结果正确**，只是慢 |
+| 修法 | 分三层，见 §4.0：① 有闭式的（`expanding_mean/std`、`hv`、`persist`）改 numpy 闭式 O(n)；② 无闭式的（`expanding_median/percentile`）改 `pandas.expanding()` 的 C 实现或 numba 化；③ `ts_ar_resid` 单独决策（批量 `lstsq` / numba 化 / 移出搜索池） |
+| 验收 | ① **逐位一致**：闭式改写会改变浮点累加顺序，不能用 `atol=0`，需按原语记录容差并说明来源；② 复测全池期望成本 **< 20 ms**；③ 固定 seed 的 GP 对照，确认搜索分布偏置消失 |
+
+> ⚠ 严格说它不产生**错值**，属「分布被静默扭曲」。若关注点只是数值正确性，可降为 P1；但在「GP 搜不出东西 / 搜出来的因子高度同质」这一语境下，它是首要嫌疑。
+
+---
+
+### P1 详述 —— 结果可信度 / 契约完整性
+
+**⭐ P1-10 · 版本边界的覆盖范围未定义**
+
+| 项 | 内容 |
+|---|---|
+| 现状（合规） | 2026-09-30 定的版本边界覆盖 `utils/ast/v2/<子模块>` —— **实测 GP v51 / MCTS v2 / factor v5·v6 / signals v5 100% 合规**，深路径 import 仅 `regression_test.py` 5 处（正是规则声明的私有件例外）。**没有任何消费方违规** |
+| 规则未覆盖的部分 | ① `utils/ast/constraints.py`（契约7 ScopeSpec / 约束层）**在 `v2/` 之外**，GP v51 与 MCTS v2 直接 import；② `utils/ast/surgery.py` **在 `v2/` 之外**，GP v51 有 5 处 import **私有名** `_expr_str` / `_canonicalize_key`（`engine.py:17`、`config.py:20`、`operators.py:29`、`population.py:157`、`tracking.py:18`） |
+| 定性 | **不是违规，是规则未定义这两个模块属于哪一边。** 现有规则文本只约束 `v2/<子模块>`，对 `utils/ast/` 顶层的 `constraints.py` / `surgery.py` 只字未提 —— 所以现状既谈不上缺陷，也谈不上已被认可 |
+| 潜在后果 | 若你的意图是「ast 升 v3 时整套搜索空间契约一起换」，则这是一个**真实的架构缺口**（范围声明与 canonicalize 换不掉）；若你的意图是「搜索空间契约跨版本稳定」，那只需把这条意图写进规则，`surgery` 的私有名提到公共面即可 |
+| 决策 | ⚠ 收进 `v2/`，还是明确声明「搜索空间契约跨版本稳定」并把 `surgery` 私有名提到公共面 |
+
+> **方法论备注**：本条最初被我写成「版本边界只划了一半 / 缺口」，是**定性过头** —— 准确说法是「规则未定义覆盖范围」。与本轮另一次误判（把 ALPHA191 素材名与规范不同当成 ast.v2 缺陷）是同类问题：**先确认"是否违规"，再定级**。
+| 修法 | 改公式名为 `reg_*`（**不加别名**，符合「一个语义一个名字」），纯数据修正 |
+
+**⭐ P1-10 · 版本边界只划了一半**
+
+#### P1-1 · 滚动原语 NaN 政策在同一算子族内自相矛盾
+
+**实测**（全原语扫描，当前 bar = NaN）：**32 个返回值，约 40 个返回 NaN**，无任何文档规则。
+
+决定性对照 —— 同一日、同一停牌状态（B 列最后 3 日 `CLOSE=NaN`）：
+
+| 表达式 | 停牌日原值 | `cs_rank` 后 | 后果 |
+|---|---|---|---|
+| `ts_mean(CLOSE,5)` | 51.55 | **0.5000** | **可被选入组合** |
+| `ts_std(CLOSE,5)` | 0.4341 | **0.5000** | **可被选入组合** |
+| `ts_rank(CLOSE,5)` | NaN | NaN | 被跳过 |
+| `ts_delta(CLOSE,5)` | NaN | NaN | 被跳过 |
+| `ts_zscore(CLOSE,20)` | NaN | NaN | 被跳过 |
+| `stddev(CLOSE,20)` | NaN | NaN | 被跳过 |
+
+**同族内不一致清单（实测）**
+
+| 情形 | A 处理 | B 处理 |
+|---|---|---|
+| 当前 bar NaN | `ts_mean/ts_std/ts_sum/ts_min/ts_max/ts_median/ts_quantile/ts_skew/ts_kurt/ts_corr/ts_cov/ts_decay_linear/expanding_*/hv/vol_ratio/amt_ratio/...` → **返回值** | `ts_rank/ts_delta/ts_zscore/ts_scale/ts_resid/ts_roc/stddev/var/reg_resid/...` → **NaN** |
+| std≈0 | `cs_zscore` → **0.0** | `ts_zscore/ts_corr/ts_skew/ts_kurt` → **NaN** |
+| 当前 bar NaN 且窗口 `sum|x|≈0` | `ts_scale([1,0,nan,0],2)` → **`[nan,0,0,0]`** | 同输入 `ts_zscore` → `[nan,-0.707,nan,nan]` |
+| 窗口最小有效值 | `ts_corr/ts_cov` 要 `cnt>=3` | `ts_std` 只要 `cnt>=2` |
+
+**判断**：「跳过 NaN」是**有意设计**（WQ 式口径；你们 P1-A 修 `hv` 时刻意选了跳过）。但它**没有被文档化**——`AI.md` 的「关键语义」只列了「守」的那一半，读者会以为「守」是通则。
+
+**修法（必须显式二选一）**
+- ① 统一为「跳过 NaN」→ 需改 `ts_rank/ts_delta/ts_zscore/stddev/var/...` 守方，**破坏 AI.md 已承诺语义**；
+- ② **保留现状 + 写进 `AI.md`「关键语义」表**，各自说明适用场景，并明确「停牌 bar 仍会产出因子值、可被选入组合」这一后果（推荐）。
+- 无论选哪条，建议在组合构建侧显式排除不可交易 bar。
+
+#### P1-2 · 参数（实参个数 / 值域）只有生成侧一道闸
+
+**实测**
+
+```
+ts_resid(CLOSE, VOLUME, 60)   validate_expression → valid=True    eval_panel → 全 NaN（静默）
+ts_mean(CLOSE)                validate_expression → valid=True    eval_panel → 全 NaN（静默）
+ts_mean()                     valid=True                          全 NaN（静默）
+cs_rank(CLOSE, 5, 7)          valid=True                          TypeError（响亮）
+```
+
+- `parse_expression` 只查**函数名与变量名**，**不查实参个数**；
+- `ts_*` 族的错误被 `eval_colwise` 的 `except Exception` 吞成**整列 NaN**（批量/搜索默认路径），`cs_*` 族却在变换期抛裸 `TypeError` → **同一类错误两种失败形态**；
+- `validate_expression` 是 `AI.md` 指定的「LLM 前置校验」，却对**不可求值**的表达式回 `valid=True`。
+
+**值域同样缺闸**（与子代理 B 独立互证，**已复核**）：
+
+```
+cs_winsorize.std 声明域 [2.0, 5.0]  →  -3.0 静默接受(整行变最大值)   0.0 静默接受(整行变均值)
+cs_scale.scale   声明域 [0.5, 2.0]  →  -2.0 静默接受(输出整体反号)   5.0 静默接受
+signed_power(CLOSE, 100.0)          →  1.27e130（声明 exponent∈[0.5,4]）
+```
+
+`ParamRange` 全库**只在** `utils/gp/*/tree_gen.py`（采样侧）被读，`utils/ast/constraints.py` 里 **0 处引用**。
+这是契约 7「一份声明、两道闸」在**参数维度**缺第二道闸 —— 与已修过的 P0-1「缺失伪装极值」同类。
+
+**修法**：`dsl.py:205-214`（`_check_node_safety`）对 `ast.Call` 增加 arity（`data_args + _count_pool_args + len(param_ranges)`）与值域校验，越界抛 `DSLSecurityError`（**不钳位**）；`eval_colwise` 的 `except Exception` 收窄到数据类异常，`TypeError/AttributeError` 视为契约错误上抛。
+
+#### P1-3 · `_node_depth` 不是深度（我 + 子代理 C 双重独立复现）
+
+| 项 | 内容 |
+|---|---|
+| 位置 | `utils/ast/signature.py:140-148`（被 `:134` 与 `:197` 消费） |
+| 证据 | **实测**：`ts_mean(CLOSE,20) + ts_std(OPEN,5) * ts_max(HIGH,3)` → `ts_std(OPEN,5)` 真 depth=3 而 `_node_depth`=**5**；同层 `ts_max(HIGH,3)` 同样错，**错判 2/5** |
+| 子代理强化证据 | 同一棵树登记 12 次后，`ts_corr(CLOSE,VOLUME,20)`（12/12 出现）**count=0 / `is_frequent=False`**，而更浅的 `ts_rank(...)` count=12 |
+| 根因 | 遍历 `ast.walk(tree)` 并对每个节点 `depth += 1`，命中父节点时 `return depth + 1` → 返回的是**父节点在 BFS 序列中的位置**，不是深度 |
+| 影响 | `FrequentSubtreeMonitor` 的频率表、MCTS 频繁子树回避（`mcts/v2/tree.py:113-119`）、以及**你正在做的「频繁子树 → 宏候选」工作流**全部建立在错误统计上——系统性漏掉「多原语深层组合」这类最有宏化价值的候选，而浅层成品被高估 |
+| 修法 | 一次 O(n) 建 `id(node)→depth` 表替换逐节点 O(n²) 实现；`_note_samples` 同步改用同一张表（它现在把 `2 <= d <= 4` 硬编码了一遍，与 `extract_all_subtrees` 的默认参数重复 → 改默认值即静默分叉） |
+| 验收 | 对已知结构的表达式断言每个节点的真实 depth；修复后跑一次同 seed MCTS 对照，确认回避集合变化符合预期 |
+
+#### P1-4 · 宏体走**原生 Python 语义**，DSL 算子语义全丢（**已复核**）
+
+| 项 | 内容 |
+|---|---|
+| 位置 | `registry.py:621-642`（`exec(compile("def f(...): return <body>"))`）；校验在 `:546-618`，用的是 DSL 白名单 |
+| 证据 | **实测**：`m_and(x,y)` → `ValueError: 数组真值歧义`，而**同一表达式内联走 DSL** → `[1., -1., -3.]`；`x ** 15` 宏给 32768 而 DSL 给 **1024**（`dsl.py:155` 底数钳 ±1e6、指数钳 ±10）；`x / y`（y=0）宏给 `inf` 而 DSL 给 `nan`（`_safe_div`） |
+| 影响 | `AI.md:147` 承诺宏「自动继承原语 NaN/冷启动政策」——**原语调用层成立，算符层不成立**。「`**` 静默钳位」本是我的独立发现（GP 不生成 `**`、compact 语法出口也不 advertise，故当时只判 P3 潜在坑），**但宏是它的活暴露路径** |
+| 修法 | 宏体改为经 `dsl._eval_node` 求值（形参映射进 `data` + 并入 `SAFE_CONSTANTS`）；退一步至少在注册期拒绝 `BoolOp/IfExp/UnaryOp(Not)` 并在 `AI.md` 写明 `** / % //` 分歧 |
+
+#### P1-5 · `register()` 失败**不原子**，会污染活着的宏命名空间（**已复核**）
+
+- 位置：`registry.py:255-275`（**先 compile，后校验 category/arity**，异常路径无回滚）
+- 证据 **实测**：一次抛 `ValueError` 的 `register('ts_mean','x*0+123','ts_function',...)` 之后，先前正常的 `m_uses_mean` 立刻变成 `TypeError: ts_mean() takes 1 positional argument but 2 were given`
+- 修法：category/arity 校验前移；或编译进临时 dict，全部校验通过后再合并
+
+#### P1-6 · MCTS v2 明文白名单可绕过诊断类隔离，`non_searchable_functions()` **零调用者**（**已复核**）
+
+```
+EngineConfig(allowed_functions={'granger_f'}, allowed_variables={'CLOSE'})
+  → 接受, allowed_functions=['granger_f']          ← 诊断原语进搜索池
+EngineConfig(weights={'diagnostic':1.0}, ...)
+  → ScopeError: 诊断隔离标记不可搜索                ← 声明式路径是对的
+```
+
+- 位置：`utils/mcts/v2/config.py:161-208`。纯 `allowed_functions` 路径**完全不过** `resolve_scope`，也就不过 ③ 黑名单。
+- `constraints.non_searchable_functions()`（`constraints.py:795-806`）的 docstring 自称「GP v51 实测泄露 L2」——**该函数全库零调用者**。
+- 这与 GP 已修的历史漏洞是**同一个洞**；`registry.py:145-150` 明列「③ 任何显式白名单含它 → 启动期报错」但未实现。
+- 附带：`mcts/v2/engine.py:83` 的 `constraint_manager` 默认 `None`（GP 侧 `gp/v51/engine.py:144-148` 是**自动接线**）→ 只声明 weights 的 MCTS 实际**只有单道闸**。
+
+#### P1-7 · 显式权重 0 在**集合档**仍被视为「允许」（**已复核**）
+
+```
+resolve_scope(flat({'ts_mean':0.0, 'ts_sum':1.0}))
+  flatten_functions()            = ('ts_mean','ts_sum')   ← 被"排除"的项还在
+  expected_frequency('ts_mean')  = 0.0                    ← 概率档正确排除
+  to_syntax_constraint().check('ts_mean(CLOSE,5)') = (True,'')  ← 验证闸放行
+```
+
+- 位置：`constraints.py:1010-1022`（归一化保留 0 权重项）→ `:735-747`（`flatten_functions`）→ `:749-755`（`to_syntax_constraint`）
+- `weights={'natr': 0}` 是最自然的「关掉一个原语」写法。GP 不采样它，但 **MCTS 的 `allowed_functions`、LLM 候选清单、验证侧白名单全部放行** → 静默放宽搜索范围
+- 修法：归一化前删除 `w <= 0` 的项并写入 `dropped`，同步空分类判定
+
+#### P1-8 · 唯一的回归套件**无法被 pytest 收集**
+
+```
+utils/__init__.py 不存在（utils 是 PEP 420 命名空间包）
+pytest utils/ast/v2/regression_test.py -q
+→ ModuleNotFoundError: No module named 'ast.v2'; 'ast' is not a package
+→ Interrupted: 1 error during collection            ← 中断整个 pytest 会话
+```
+
+仓库无 `pytest.ini` / `pyproject.toml` / `setup.cfg` / `conftest.py`。手工 `python utils/ast/v2/regression_test.py` → **26/26 通过**。
+**「增删皆红」只在手工跑脚本时成立，标准测试路径上等于不存在。** 修法：加空 `utils/__init__.py`（子代理在等价目录树验证：加上即 `2 passed`），需过「命名空间包 → 常规包」兼容闸门。
+**这是所有其它修复的前置条件**——没有可跑的套件，后面的修复都没有护栏。
+
+---
+
+### P2 详述 —— 应修
+
+**⭐ P2-19 · `cs_quantile` 的 `q` 未声明**（全库唯一「有参数但两个字段都空」的原语，1/90）
+
+| 项 | 内容 |
+|---|---|
+| 证据 | **实测**：`param_pool` 非空 65/90、`param_ranges` 非空 4/90；对全部 90 个原语做「函数签名含窗口参数」× 「`param_pool` 与 `param_ranges` 都为空」交叉扫描 → **命中仅 1 个**：`cs_quantile(参数 q)` |
+| 说明 | 另 24 个两字段皆空的是 `abs`/`log`/`sqrt`/`cs_rank` 等**本就无参**的原语，属正确而非缺口 |
+| 分工是设计而非不一致 | `param_pool` 管**离散整数窗口**（65 个，如 `[5,10,20,60]`）；`param_ranges` 管**连续参数**（4 个：`ts_quantile.p` 0–1、`cs_scale.scale` 0.5–2、`cs_winsorize.std` 2–5、`signed_power.exponent` 0.5–4），GP 用 `rng.uniform(lo,hi)` 采样（`tree_gen.py:138-148`） |
+| 附带作用 | 这两个字段同时供 `registry.py:239-281` 的 `_check_param_arity` 做**注册期签名对账**，少声明会在 register 阶段就报错 |
+| 修法 | 补 `param_ranges=[ParamRange('q','float',0.0,1.0)]`，纯元数据 |
+
+| # | 问题 | 位置 / 证据（★=已复核） |
+|---|---|---|
+| P2-1 | **`ts_hump` 把缺失端点当极值** → 恒输出「确定非驼峰」 | `functions.py:852-863`；**实测** `[1,1,10,1,1]`→`1.0` 而 `[1,1,10,1,NaN]`→`0.0`，当前 bar 缺失**永远拿不到 NaN** ★ |
+| P2-2 | **`ts_ar_resid` 一个缺失吞掉连续 11 个输出**；且纯 Python 每窗 `lstsq`，慢 ~700× | `functions.py:1325-1361`；**实测** 干净 `idx16..26`=11/11 有限，`y[10]=NaN`→**0/11**；`n=1500` 41.7ms vs `ts_std` 0.06ms ★ |
+| P2-3 | **`FunctionSpec.__getattr__` 使 spec 无法拷贝/序列化** | `registry.py:105-109`；**实测** `copy.copy`/`deepcopy`/pickle 往返全部 `RecursionError`。当前无活跃调用点（81 处 deepcopy 都在 AST 树上）→ 潜在坑，多进程分发/快照即炸 ★ |
+| P2-4 | **门面维度分流顺序依赖 + 静默截断** | `resolver.py:137-145` 取首个 2D 数组形状；**实测** `{'MKT':(20,1),'CLOSE':(20,5)}` → 输出 (20,**1**) 静默丢 4 列；反过来则 `IndexError: index 1 is out of bounds` ★ |
+| P2-5 | **`persist(x, n<1)` 负索引回绕伪造值** | `functions.py:243-244`；**实测** `persist([1,1,0,1],-1)` → `[nan,nan,0.,nan]`（0.0 由 `x[0:3]` 算出却写进 `r[-2]`） ★ |
+| P2-6 | **10 个包装层缺 `_validate_window`** | `functions.py:1173-1176/1179-1188/1190-1198/1201-1218/1234-1238/1260-1263/1365-1376`；**实测** `ts_rank(CLOSE,0)` 静默全 NaN、`ts_rank(CLOSE,-2)` 抛 numpy `negative dimensions not allowed`，而同族 `ts_mean/ts_std` 抛干净的 `ValueError: 窗口参数 d=0 无效` ★ |
+| P2-7 | **`_check_node_safety` 无界递归 → `RecursionError`** | `dsl.py:188-229`；**实测** depth 300 → 干净 `DSLSecurityError`，depth 1500/5000 → **`RecursionError`**（深度守卫在递归之后才跑）。`validate_expression` 只 catch `(DSLSyntaxError, DSLSecurityError)` → LLM 输入可让调用方崩在非预期异常上 ★ |
+| P2-8 | **解析期接受、求值期拒绝的常量** | **实测** `'ab' + CLOSE` 通过 `parse_expression`，`evaluate` 抛错，`eval_panel(strict=False)` → **整片全 NaN**；`_check_node_safety` 未校验常量类型 ★ |
+| P2-9 | **比较算子把 NaN 变 0.0（假），`and/or/not` 却传播 NaN** | `dsl.py:165-173` + `:391-402`；**实测** `CLOSE>OPEN`(NaN 位)=0.0 而 `CLOSE and OPEN`(NaN 位)=NaN。政策同样未文档化 ★ |
+| P2-10 | **`_is_int_arg_position` 只保护 int 参数位** | `surgery.py:154-162`；float 参数位可被子树顶替 → `ts_quantile(CLOSE, ts_std(CLOSE,20))` 求值抛 TypeError；GP `_mutate_subtree` 用 `mode='any'`（含 Constant）→ **真实可达**，被 GP 吞成 `-999.0` → 静默浪费评估预算 |
+| P2-11 | **`SubtreeHasher` 交换律不稳定（去重失效）** | `signature.py:62-106`；**实测** `A+B` / `A*B` / `A and B` 反向 → **不同 hash**；根因是先按遍历序分配 `V0/V1` 再排序。`surgery._canonicalize_key` 却是稳定的 → **两套签名分歧** |
+| P2-12 | **契约文档「首推入口」示例必然报错** | `规范架构.md:580/607`、`gp/v51/config.py:143-148` 的 `weights={'volatility':({...},20),'natr':5}` → `ScopeError: 分类 volatility 被两种形态同时声明` |
+| P2-13 | **`ts_quantile(p=NaN)` 静默退化为窗口最小值** | `functions.py:710-715`；**实测** `p=nan` 与 `p=0.0` **输出完全相同** ★ |
+| P2-14 | **`reset()` 不清 `_samples`**（你未提交改动里的状态漏项）；`top_candidates` 返回内部 list | `signature.py:239-240` vs `:170-172`；跨轮复用会把上轮样本混进本轮 |
+| P2-15 | **`_replace_subtree` 不 deepcopy 入参、不维护位置信息** | `surgery.py:165-198`；跨树共享导致 A 被 B 的改动污染（当前靠调用侧 deepcopy 纪律兜住）；缺 `fix_missing_locations` → `compile()` 直接失败 |
+| P2-16 | **`resolve_scope` 不校验变量注册表**（只有 `fields/weights` 入口校验） | `constraints.py:953-961`；`ScopeSpec(variables={'NOPE'})` 无报错，同语义 `weights_to_scope_spec` 入口却报错 |
+| P2-17 | **验证侧不校验变量维度** | `constraints.py:749-755`；`ts_mean(HIGH,20)` 甚至 `ts_mean(FOO,20)` 都被 `to_syntax_constraint().check` 放行 |
+| P2-18 | **宏体不参与范围解析** | `constraints.py:961-981`；`beta` 在生效集合内而它调用的 `ts_std` 不在 → 范围对「求值期真正用到的原语集合」不闭合 |
+
+---
+
+### P3 详述 —— 文档与卫生（汇总）
+
+**硬编码计数漂移**（违反 AGENTS.md 第 38 条「不写死数字常量」）
+
+| 位置 | 写的 | 实测 |
+|---|---|---|
+| `utils/ast/v2/registry.py:15` | 「~90 原语 + **5 宏**」 | 89 原语 + **1** 宏 |
+| `signals/AI.md:13,20,25,56,63,421` | 「88 原语」 | **90** |
+| `README.md:19,34` | 「85 原语」 | **90** |
+| `gp/v51/config.py:77` | 「89 个」 | 89 原语（对，但硬编码） |
+| `factor/v5/llm/prompts.py:70` | 「63 变量 / 88 函数」 | 63 / **90** |
+
+**其它**
+
+- `signals/AI.md:14` 说 v4「🔒 冻结」、`:45` 说「已删除」——同文件两种状态，实际目录不存在
+- `descriptions.py:52/76` 把 `ts_scale`/`cs_scale` 描述为「缩放至 **[0,1]**」，实际值域是 **[−scale, scale]**（**实测** `cs_scale(scale=-1.0)` → 负值）。该表是 `AI.md` 指路的权威描述源（`grammar_spec_compact` 目前**不注入** description，`grammar_spec_for_llm` 零消费 → 属数据正确性问题，非「当前在误导 LLM」）
+- `descriptions.py:39` 把 `ts_ar_resid` 描述为「AR(1)」，实现是 AR(p)（默认 order=5）
+- `functions.py` 头注释多段与实现不符：`L266`「ts_resid 返回 0.0」（已改 `fill_value=np.nan`）、`L155-165` 防除零 0.0（现为 NaN）、`L120-150` 把已实现的 `ts_step/ts_hump` 列为待做、`L170` 称「ts_*/cs_* 全 numba」（`expanding_*/cs_quantile/ts_ar_resid/_persist/_wilder_smooth/_feature_ema/_feature_hv` 为纯 Python）、`L58-59` 称 1D in/1D out（`cs_*`/`granger_f` 需 2D）
+- `functions.py:1201-1218` `ts_argmax` docstring 称「0=当前日出现最大值」，实际并列时返回**最早（最远）**（`ts_argmax([5,5,5],3)=2`，即 `np.argmax` 语义）
+- `grammar_spec_compact`（真正喂 LLM 的出口）把 `granger_f` 与普通原语**并列且无隔离标注**；`grammar_spec_for_llm` 有标注但**零消费**；两者对 `**`/`//`/`%` 的 advertise 也不一致
+- `spec.py:100` `features_used` 是零消费的兼容别名（违反「一个语义一个名字」）
+- `get_func_category('不存在')` 静默返回 `'math'`
+- 契约面 28 名**全部**至少有一处 `from utils.ast.v2 import <名>` 具名消费（**实测**，AST 扫描全库）。但若把 `tmp/` 排除在外，则 **2 名**（`DSLSyntaxError`、`register`）的具名消费方**全在 `tmp/`** → 主线 + 包内测试的具名消费为 **26/28**，「28 个实证消费名字」的措辞宽松。
+  > 注：早先审计报告称「3 名零具名消费（含 `DSLSecurityError`）」经我实测**不成立**——`DSLSecurityError` 由包内守卫测试 `utils/ast/v2/regression_test.py:320` 具名导入。
+- `_simplify_ast` 声称「不改变语义」，但 `x/x→1.0`、`x-x→0.0` 在 NaN/0 处改变语义
+- `constraints.py` 用户自定义黑名单命中的**普通**原语也被标为「诊断/评价类永不进池」（`:995`），误导排障
+- `utils/ast/v2/tmp/` 在**版本目录内**残留 12 个审核脚本；`审核报告.md`(59KB) 与 `regression_test.py` 也在发布目录里 → `v2/` 约一半文件不是契约面
+
+---
+
+## 3. Python 3.14 → 3.15 升级评估
+
+### 3.1 版本状态与硬门槛
+
+| 项 | 事实 |
+|---|---|
+| 当前 | CPython 3.14.7（2025-10-07 发布的 3.14 系列） |
+| 目标 | 3.15 **已到 rc2**，**2026-05 特性冻结**，正式版临近 |
+| 硬门槛（**已查实**） | **支持 3.15 的是 numba 0.68.0**（支持范围 `3.10.x ≤ v < 3.16`）。截至 **2026-09-30**，PyPI 上只有 **`0.68.0rc1`**（2026-09-12 上传），**正式版未发布**（0.68.0 release notes 仍标 `TBD`，开发线已到 `0.69.0dev0`）。numba 维护者 2026-09-10 在 tracking issue [#10581](https://github.com/numba/numba/issues/10581) 原话：「3.15 support is now largely implemented across Numba and llvmlite … Upcoming releases Numba 0.68 and llvmlite 0.50 are bound to support 3.15. Release candidates are imminent.」；0.68.0 release notes 首句即「**Numba now supports Python 3.15.**」 |
+| 依赖侧**已就绪** | **llvmlite 0.50.0 正式版已发布**，含 `cp315` 与 `cp315t` 轮子 |
+| 第二道门（**未满足**） | **ta-lib 没有 cp315 轮子**：最新 **0.8.1**（2026-09-21）只覆盖 `cp39–cp314` + sdist → 3.15 上必须**源码构建**（需系统 C TA-Lib + MSVC）。且 ta-lib **全历史零 free-threaded 轮子** |
+| 基础数值栈（**已满足**） | numpy ≥2.5.2 ✅ / scipy 1.18.1 ✅ / pandas ≥**3.0.6** ✅ / scikit-learn / matplotlib / openpyxl（纯 Python）✅ |
+| 第三道门（**风险比我原先判断的低**） | **本仓库特有**：升级 numba 会换 llvmlite（**0.49 → 0.50**），但 **LLVM 主版本不变——0.67 与 0.68 都是 LLVM 22.x**（跨度更大的是 0.65 → LLVM 20.x）。所以「浮点结果最后几位变化」的概率**低于跨 LLVM 大版本的升级**。但 llvmlite 小版本仍可能影响代码生成，**§3.3 [7] 的逐位比对不能省**——对一个「历史 SR 与既有结论要可比」的量化库，这一步是验收的实质内容 |
+| 历史滞后（参考） | CPython final → 首个支持该版本的 numba **正式版**：3.12 约 **4.0 个月**、3.13 约 **3.3 个月**、3.14 约 **2.0 个月**、**3.15 预计 ≈0 个月**（rc 阶段就已支持，为历史首次；滞后在单调收窄） |
+
+**3.15 时间线（[PEP 790](https://peps.python.org/pep-0790/)）**：feature freeze 2026-05-07（beta1）→ rc1 2026-08-04 → **rc2 2026-09-01** → **final 计划 2026-10-01**。
+
+> ✅ **结论：现在不能升 3.15**，卡在两处**生态侧**：
+> ① **numba 0.68.0 正式版未发布**（按 rc1 节奏预计 2026-10 落地）；
+> ② **ta-lib 无 cp315 轮子**（最新 0.8.1 只到 cp314，且无公开承诺）。
+>
+> **仓库自身代码侧则是干净的**——302 个 `*.py` 的 AST 扫描：`ast` 未知 kwarg **0**、遗留别名（`ast.Num/Str/...`，本机 3.14 已不存在）**0**、文本 I/O 缺 `encoding=` **0**（扫描报出的 9 个候选全是 `Position.open(volume, price)` 方法名误报）、`glob0/glob1`/`platform.java_ver`/`ctypes.SetPointerType`/`sysconfig.is_python_build`/`http.server.CGIHTTPRequestHandler`/`Loader.load_module`/`zipimport.load_module`/`importlib.resources.files(package=)`/`pathlib.PurePath.is_reserved`/`sre_*`/`wave.*mark`/`types.CodeType.co_lnotab`/`threading.RLock` 传参/`typing.ByteString`/`typing.no_type_check_decorator`/`NamedTuple` 关键字式/`TypedDict("TD")` 零字段式/标准库模块级 `__version__`/`hashlib(string=)` ——**全部 0 命中**。`sqlite3.connect` 收紧为 keyword-only 也命不中（`utils/gp/v6/cache.py:39,71,96` 只传 1 个位置参，且未用 `create_function`/`set_authorizer`/`set_trace_callback`）。唯一提醒：`re.match` 被**软弃用**（推荐 `re.prefixmatch`），**明确不会删除**，新代码可选跟进。
+
+### 3.2 逐特性映射（**严格区分 3.14 与 3.15**）
+
+**3.14 = 今天就在你机器上，可直接用**
+
+| 特性 | 对本仓库的价值 | 结论 |
+|---|---|---|
+| PEP 779 自由线程**正式支持** | 见 §4.1 实测：现状 `eval_panel` 4 线程 **0.86x** → 不是瓶颈所在 | **暂不采用**（且需要换 `cp314t` 构建 + numba 自由线程支持） |
+| PEP 734 `concurrent.interpreters` + `InterpreterPoolExecutor` | **本机已存在**；理论上是 GP 岛模型/多配置实验的真并行 | **暂不采用**：官方明确「许多第三方扩展模块尚不兼容多解释器」——numba 几乎必然在内（本机实测存在但未验证 numba 可用性） |
+| PEP 768 `sys.remote_exec()` | 零开销 attach 到跑着的搜索进程看它在哪卡住 | **推荐备用**：长跑 GP/MCTS 卡死时的诊断手段 |
+| 增量 GC | — | ❌ **不是 3.14 可用特性**：只在 3.14.0–3.14.4 存在，因生产内存压力报告**已回退**（[gh-148726](https://github.com/python/cpython/issues/148726)）→ 你的 **3.14.7 与 3.15 都是分代 GC**。不要围绕它规划 |
+| 新解释器（tail-call） | 3.14 官方数据：pyperformance 几何平均 3–5%（Clang 19 / x86-64 Linux） | **本机构建没有**（`WITH_TAIL_CALL_INTERP=None`）；3.14 里是 opt-in build 开关且**只支持 Clang 19+（x86-64/AArch64）→ Windows 拿不到**，Windows 要等 3.15（见下行） |
+| 实验性 JIT（Windows 二进制已有） | 见 §4.1：**实测零收益** | **不要指望** |
+| PEP 649/749 延迟注解 + `annotationlib` | 降低类创建成本；`dataclass` 行为有细微变化 | 低影响；升级时注意 `FunctionSpec.__getattr__`（P2-3）与注解交互 |
+
+**3.15 = 还没有，别提前规划**
+
+| 特性 | 对本仓库的价值 | 备注 |
+|---|---|---|
+| **PEP 810 `lazy import`** | 直接命中 §1.3 的 0.8 s/模块导入成本 | `lazy` 是软关键字、**只能用在模块顶层**；`__lazy_modules__ = [...]` 列表可在旧版本上安全存在（3.15 生效、旧版本忽略）→ **可以今天就把声明写好**；另有 `-X lazy_imports=all` / `PYTHON_LAZY_IMPORTS` / `sys.set_lazy_imports_filter()` 可按前缀只让自己模块懒加载 |
+| **PEP 814 `frozendict`** | **直接命中** §2 里三处「声称只读、实际可变」：`ResolvedScope`、`PrimitiveScope`（`frozen=True` 却持有调用方的同一个 dict）、`top_candidates` 返回内部 list。且**可哈希** → 范围对象可作缓存 key | 3.15 才可用。**3.14 上的过渡做法**：`types.MappingProxyType` + `tuple` + `__post_init__` 里 `object.__setattr__(self,'items',dict(...))` |
+| **PEP 799 `profiling` + Tachyon** | 高采样率（至 1e6 Hz）采样分析器；**`--mode gil` 正是回答「自由线程到底有没有用」的正确工具**；`--flamegraph`/`--heatmap` 定位 `eval_colwise` 逐列循环；`--opcodes` 看自适应特化 | **3.15 才有**（不要在 3.14 上找） |
+| PEP 831 帧指针默认开启 | 混合 Python/numba 的原生栈回溯更可靠（现在 numba 帧会打断 Python profiler） | 3.15 |
+| **Windows 官方二进制使用 tail-call 解释器** | **官方数据（Windows x86-64 + MSVC 18 / Ryzen 7 5800X）**：pyperformance 几何平均 **15–20%**，实测区间「**大纯 Python 库 14% ~ 长跑小脚本 40%**」。只惠及**纯 Python 热路径**（GP/MCTS 编排、AST 解析/遍历/构造、逐元素循环）——**对 numba 编译内核 / TA-Lib C 调用 / numpy 向量化无直接收益**，所以这个百分比**不能套到回测总时长**上 | 3.15 |
+| PEP 686 UTF-8 默认编码 | **已验证非风险**：全库 **411/411** 文本文件均为合法 UTF-8，且所有 `open()`/`write_text()` 都显式带 `encoding=` | 无需动作 |
+| PEP 803/820/793 `abi3t` | 生态含义：自由线程 wheel 变得可共享 → 决定 numba/numpy/talib 的自由线程 wheel 何时可得 | 3.15 |
+| PEP 798 推导式解包 | 注册表/范围扁平化代码可略简化 | 3.15，低优先级 |
+
+### 3.3 升级闸门（按依赖顺序）
+
+```
+[0] 前置：加 utils/__init__.py（P1-8），确认 pytest 能收集并跑绿 26 个用例
+      └─ 没有这一步，后面所有"逐位一致"验收都无从执行
+[1] 把真实依赖写进 requirements.txt 并锁定精确版本（§1.2）：
+      numba / ta-lib / openpyxl（当前三者全缺）+ jinja2 / pyecharts
+[2] 【G1】numba ≥ 0.68.0 **正式版**（非 rc）发布          ❌ 未满足（只有 0.68.0rc1）
+[3] 【G2】ta-lib 发布含 cp315-win_amd64 的版本（或决定自建） ❌ 未满足（0.8.1 只到 cp314）
+[4] 【G3】基础栈 cp315 轮子：numpy ≥2.5.2 / scipy 1.18.1 / pandas ≥3.0.6 / llvmlite 0.50.0   ✅ 已满足
+[5] 【G4】PyYAML ≥cp315（6.0.3 只到 cp314）→ 源码构建，或暂停 YAML 因子库导入导出   ⚠ 可绕过
+[6] 【G6】升之前先在 **3.14** 上跑 `python -W error::DeprecationWarning` 全量冒烟
+      └─ 3.15 把 `ast` 构造器"缺必填字段/未知 kwarg"从 DeprecationWarning 升级为 TypeError。
+         静态扫描只能覆盖"未知 kwarg"（已 0 命中），"缺字段"那一半必须运行期判定。
+[7] 在独立 conda 环境（不要动 py314）装 3.15 + 上述版本，跑：
+      · python utils/ast/v2/regression_test.py        → 26/26
+      · 差分测试（附录 B 的 cs_rank×scipy 300 组 + 核心窗口原语×pandas）
+      · 因子值逐位比对：固定数据 + 一组代表性表达式，与 3.14 基线 allclose(atol=0)
+[8] 预期副作用（numba 0.68，见 §3.1 注）：
+      · `.nbi` 缓存索引由 mtime 改为**源码内容哈希**（PR #10659）→ 缓存整体重建一次，首次运行变慢
+      · 0.66 起的**花式索引性能回归未修**（`arr[inds]` >5000 元素比 0.65 慢 1.5–2×，
+        issue #10851 挂在 0.68.1）→ 需实测本仓库是否踩到
+[9] 若 [7] 出现任何**逐位差异**：先判断是 numba/LLVM 代码生成差异（可复现、可接受但要记版本切点、
+      并评估历史 SR 是否作废）还是真实缺陷（不可接受）
+[10] 切换 py314 → py315 只在 [7][9] 全绿后执行；保留 py314 环境至少一个季度
+```
+
+### 3.4 明确不要指望的东西（实测反证）
+
+| 期望 | 实测 / 权威事实 | 结论 |
+|---|---|---|
+| 「升级 3.15 能显著提速」 | 你的热路径在 **numba 内核**（已编译到原生）与**解释器内建**（`ast.parse`/`ast.walk`）里 | 3.15 的 Windows tail-call 提升（14–40%）**只作用于纯 Python 部分**，套不到回测总时长 |
+| 「开 JIT 能提速」 | **实测** `PYTHON_JIT=0` TOTAL **0.7133 s** vs `=1` TOTAL **0.7121 s**（噪声内）；官方 3.14 自述区间为 **−10% ~ +20%** | **零收益**，不要规划。另：JIT **不加速 numba/TA-Lib/numpy 的本地代码**，且与 free-threading **互斥** |
+| 「上自由线程能让评估并行」 | **实测** `eval_panel` 4 路线程 **0.86x**（比串行还慢）。生态侧：numba 的自由线程支持是 **Tier 1.5「experimental，may have significant bugs」**，**无 `cp315t` 轮子**，且有两个未决缺陷（首次编译期竞态 [#10564](https://github.com/numba/numba/issues/10564)、`parallel=True` 在 free-threaded 下直接 abort [#10565](https://github.com/numba/numba/issues/10565)）；**ta-lib 全历史零 free-threaded 轮子** | **NO-GO（三重阻塞）**。真正的瓶颈是**持有 GIL 的 Python 逐列驱动循环**——见 §4.1，那条今天就能做 |
+| 「用 subinterpreters 做并行搜索」 | 官方明示「许多第三方扩展模块尚不兼容多解释器」；numba 未验证 | 先验证 numba 能否在子解释器里 import，再谈 |
+| 「等 3.15 的 Tachyon 来定位性能」 | PEP 799 确为 3.15 | 3.14 上暂用 `cProfile`；但**用 `@njit(nogil=True)` 直接做 A/B 线程实验更省事**（§4.1① 已经这么做） |
+
+---
+
+## 4. 性能与架构优化
+
+### 4.0 瓶颈定位（实测，优先于一切优化方案）
+
+**先做这一节的结论，再看 §4.1。** 原 §4.1 把「加 `nogil` + 线程」列为最大一条 —— **实测证明那是错的**。
+
+**测量方法**：T=1200、N=200 面板；对 GP v51 默认池 89 个原语逐个计时（1D 原语按 N=200 列折算成面板成本），再按 `TreeGenConfig._flat_pool` 的采样概率联表，算「期望成本贡献」。
+
+| 原语 | 采样概率 | 面板成本 | 期望贡献 | 实现 | 占比 |
+|---|---:|---:|---:|---|---:|
+| `ts_ar_resid` | 1.10% | **6180 ms** | 67.7 ms | 纯 Python 逐窗 `lstsq` | 33.0% |
+| `hv` | 0.82% | **4132 ms** | 34.0 ms | 纯 Python | 16.5% |
+| `expanding_median` | 1.28% | **2499 ms** | 32.0 ms | 纯 Python | 15.6% |
+| `expanding_std` | 1.28% | **1957 ms** | 25.0 ms | 纯 Python | 12.2% |
+| `expanding_percentile` | 1.28% | **1346 ms** | 17.2 ms | 纯 Python | 8.4% |
+| `expanding_mean` | 1.28% | 844 ms | 10.8 ms | 纯 Python | 5.3% |
+| `persist` | 1.10% | 638 ms | 7.0 ms | 纯 Python | 3.4% |
+| `ts_rank` | 0.82% | 306 ms | 2.5 ms | numba（O(n·d·log d) 逐窗排序） | 1.2% |
+| `ema` / `wilder_smooth` | ~1.2% | ~175 ms | ~2.1 ms | 纯 Python | 1.0% |
+| `ts_median` / `ts_quantile` | ~1.3% | ~119 ms | ~2.5 ms | numba | 1.2% |
+| `ts_kurt` / `ts_skew` / `reg_rsq` / `beta` | ~1.1–1.3% | 8–12 ms | ~0.12 ms | numba | 0.1% |
+| `cs_rank` / `cs_zscore` / `cs_winsorize` / `cs_scale` / `cs_normalize` | — | **≈0.0 ms** | ≈0 | numba 2D | ~0% |
+
+**一次函数调用的期望成本 = 205.3 ms，前 5 名占 85.7%，而这 5 个全部是纯 Python。**
+交叉验证：numba 路径其实**已经是多数派**（82 个原语已 numba 化，它们跑在 8–12 ms，比慢尾快 500–1000 倍）。`cs_*` 族（factor v6 的主力）≈ 0 ms。
+
+**结论：瓶颈不在「有没有 numba」，在于少数几个原语的算法是 O(n·d) 的 Python 循环。** 优化顺序因此重排为：
+
+| 顺位 | 措施 | 需要 numba？ | 预期收益 | 风险 |
+|---|---|---|---|---|
+| **①** | **慢原语闭式/矢量化改写**（`expanding_*`、`hv`、`persist`） | **否** | 期望成本 205 ms → **< 20 ms**（10x+） | 低：语义等价，可逐点验证 |
+| **②** | **列批量化**：`eval_colwise`（`dsl.py:525-543`）对 200 列调 200 次 `evaluate()`，有闭式的原语一次对 `(T,N)` 面板算完 | **否** | 再 **~200x**（与 ① 正交） | 中：需确认哪些内核会原地写输入 |
+| **③** | **进程级并行**：GP v51 主线**无任何线程池/进程池**（只有冻结层 `gp/v5:325`、`gp/v6:299` 用 `ThreadPoolExecutor`，被 GIL 卡死）→ 改 `multiprocessing` 并行评估 | **否** | 接近线性（按核数） | 中：对象需可 pickle |
+| **④** | `nogil=True` + 线程 | **是** | 2.11x，**但只在 ①② 之后才有意义** | 低 |
+| **⑤** | JIT / 自由线程 / tail-call 解释器 | — | **实测零收益**（见 §3.4） | — |
+
+**为什么 ④ 掉到最后**：我实测的 2.11x 前提是「列循环已搬进 nopython」。**现在 205 ms 里约 99% 是纯 Python 逐 bar 循环，并行它没有意义**——而且 ①② 做完之后，剩下的 numba 内核已经只占个位数毫秒，再谈释放 GIL 的收益也就无从谈起。
+
+**单表达式成本估算**：6 节点树 × 205 ms ≈ **1.2 s/个体**；含 `ts_ar_resid` 的树该节点单独 **6.2 s**。这就是 P0-2 那个静默偏置的来源。
+
+**方法学提醒**：这轮测量的探针用 `inspect.signature` 推断参数，`data_args≥3` 的原语（`adx`/`atr`/`atr_sma`/`cci`/`natr`/`vol_ratio`/`ts_autocorr`）第一轮因只提供了 `x`/`y` 而未测到，补齐 `high/low/close/open/volume` 后覆盖 88/89。**这个探测过程本身印证了 P1-2**：注册表没有可靠的 arity/参数声明，外部工具无法仅凭注册信息驱动调用。
+
+### 4.1 今天就能做（3.14 现有能力，不破兼容）
+
+**① 把「逐列 Python 驱动」收进 nopython**（**优先级：第 4 位，见 §4.0 —— 它的收益要等 ①②③ 做完才兑现**）
+
+现状（**实测**，T=1200 N=300，4 线程）：
+
+```
+串行 4 个面板 : 0.110 s   → 线程池 4 路 : 0.128 s   = 0.86x   ← eval_panel 现状（GIL 被持有）
+对照 A: @njit(nogil) 1D + Python 逐列驱动 : 串行 0.0146s 并行 0.0099s = 1.48x
+对照 B: @njit(nogil) 2D 列循环在 nopython : 串行 0.0171s 并行 0.0081s = 2.11x
+```
+
+**结论**：`utils/ast/v2/functions.py` 的 `nogil/parallel/prange` **全为 0**，所以 `eval_colwise` 的每一列都要重新获取 GIL；**只加 `nogil=True` 不够**（1.48x），必须把列循环也搬进 nopython（2.11x，且真实内核计算量更大时更接近线性）。
+**动作**：按热度给 5–10 个最常用内核（`ts_mean/ts_std/ts_rank/_cs_rank_core/...`）加 `nogil=True`，并提供 2D 入口让 `eval_colwise` 一次调用而非 N 次。
+**验收**：4 路线程加速比 > 2x；单线程无回退；`regression_test.py` 26/26。
+> ⚠ 这条在 §4.0 的排序里已降到第 4 位。**先做 §4.0 的 ①②③，否则你是在给 205 ms 的纯 Python 循环做并行化。**
+
+**①-bis 慢原语改写（§4.0 顺位 ①，优先级最高）**
+
+逐个给出改写方向（**全部不需要 numba**）：
+
+| 原语 | 现状 | 改写方向 | 预期 |
+|---|---|---|---|
+| `expanding_mean` | 纯 Python 逐 bar | `cumsum` 闭式：`cs[i] - cs[i-d]` | 844 ms → **~0.1 ms** |
+| `expanding_std` | 纯 Python | `cumsum(x)` + `cumsum(x²)` 闭式（Welford 或两遍） | 1957 ms → **~0.2 ms** |
+| `expanding_median` | 纯 Python | `pandas.Series.expanding().quantile(0.5)`（C 实现） | 2499 ms → **~1 ms** |
+| `expanding_percentile` | 纯 Python | 同上，`.quantile(q)` | 1346 ms → **~1 ms** |
+| `hv` | 纯 Python | 历史波动率闭式（`ts_std` 的 expanding 变体） | 4132 ms → **~0.2 ms** |
+| `persist` | 纯 Python O(n) | 向量化 / numba 化（`persist` 的延迟语义需保留） | 638 ms → **~0.1 ms** |
+| `ts_ar_resid` | 纯 Python 逐窗 `lstsq` | **需单独立项**：批量 `lstsq`（一次解所有窗）/ numba 化 / 移出搜索池 | 6180 ms → 待定 |
+| `ema` / `wilder_smooth` | 纯 Python 递推 | 闭式或 numba 化 | 175 ms → **~0.05 ms** |
+
+**验收的诚实前提**：闭式改写**会改变浮点累加顺序**，因此**不能要求 `atol=0` 逐位一致**。正确做法是逐原语记录容差（如 `np.allclose` 默认 rtol=1e-5）并说明差异来源，同时对**无 NaN 的干净输入**额外做一次 `atol=0` 检查，能过则过。
+
+**①-ter 列批量化（§4.0 顺位 ②，与 ① 正交）**
+
+`eval_colwise`（`dsl.py:525-543`）现在对 N 列调 N 次 `evaluate()`，且每列重建一次 `col_data` 字典。改写后的原语若支持 2D，应提供 2D 入口，让 `eval_colwise` 一次调用完成。
+**前置**：必须先确认哪些内核会**原地写输入数组**（否则去掉 `.copy()` 会静默污染后续列）。**这是行为敏感改动。**
+
+**② `eval_colwise` 的逐列 dict 重建与 `.copy()`（`dsl.py:350`）**
+
+每列都重建 `col_data` 字典、并对每个变量做一次 `np.asarray(...).copy()`。N=500、3 变量、T=1200 → **每次求值 ~180 万次浮点拷贝**。
+**动作**：改为预构造列视图（numpy 切片是零拷贝视图），只在必要时 copy；`_eval_node` 的 `Name` 分支去掉无条件 `.copy()`（调用方若需独占再拷）。
+**注意**：这是**行为敏感**改动（内核若原地写输入会被破坏），必须先确认哪些内核会写输入数组。
+
+**③ 逐位一致性测试固化为 CI 门**
+
+子代理已把 20+ 内核与 numpy/scipy/手写参考对齐（`maxdiff=0`），我独立做了 `cs_rank` × scipy 300 组（`maxdiff=0.000e+00`）。但这些是**一次性脚本**。
+**动作**：把它们固化成 `utils/ast/v2/` 下的常驻差分测试（配合 P1-8 的 pytest 修复），作为 §3.3 [4] 的验收工具。
+
+**④ 补齐内核缓存：53/83 个 `@njit` 没有 `cache=True`，每个新进程都要重新 JIT**
+
+**实测**（800×200 面板，7 个代表性表达式，全新 `NUMBA_CACHE_DIR` vs 同目录第二次）：
+
+| | import | 首次调用 7 个表达式 | 二次调用（同进程） |
+|---|---|---|---|
+| **冷缓存** | 0.684 s | **3.377 s**（含 JIT 编译） | 0.181 s |
+| **热缓存** | 0.785 s | **0.743 s** | 0.475 s |
+
+即冷缓存下**每个进程光编译就要多花 ~2.6 s**。§1.4 实测 `functions.py: 83 个 @njit，其中 cache=True 仅 30 处 → 53 个裸 `@njit``。
+对**多进程**的 GP/MCTS（进程池 worker 各自首次调用）与频繁起停的验收脚本，这是重复支付的固定成本。
+**动作**：评估把 `cache=True` 补齐到其余 53 个最常用内核。
+⚠ **必须与下一条一起权衡**：`cache=True` 正是缓存混用硬崩的来源（30 处已开），所以不是「一律补上」，而是「补齐 + 缓存路径治理」配套做。
+
+**⑤ 清理 numba 缓存混用导致的硬崩**
+
+子代理实测：在旧缓存目录里加载 `_cs_rank_core.nbc`，若同进程已编译十余个内核，会稳定 `access violation`（退出码 `-1073741819`）；换全新 `NUMBA_CACHE_DIR` 或删该 `.nbc` 即 100% 通过。`cache=True`（30 处）无完整性校验。
+**动作**：a) 文档化「`cs_rank` 硬崩 → 清 `__pycache__`」；b) 评估把 `cache=True` 收敛到少数最贵内核（缓存收益 vs 该风险）；c) 给 `NUMBA_CACHE_DIR` 一个固定、版本化的路径（注意仓库根现在有个 `.numba_cache/`，说明历史上用过仓库内路径）。
+
+**⑥ 去掉 `utils/ast/v2/` 里的测试与审核产物**
+
+`regression_test.py`、`审核报告.md`(59KB)、`tmp/`(12 个脚本) 都在版本目录里。移出可减少 `v2/` 的认知负担，也让「契约面」边界清晰。
+
+### 4.2 需要版本能力
+
+| 优化 | 需要 | 动作 |
+|---|---|---|
+| **模块导入懒加载** | 3.15（PEP 810） | 在 `core/__init__.py`、`utils/ast/v2/__init__.py`、`signals/v5`、`factor/v6` 把重依赖（`numba`/`talib`/`scipy`/`pandas`）标 `lazy`。**今天就可先写 `__lazy_modules__` 列表**（旧版本忽略）。⚠ 注意：`utils/ast/v2` 自身在 import 时会**装饰 83 个 `@njit`**，所以懒加载只能推迟 `numba` 模块本身的加载，`functions.py` 一旦被 import 就必然触发 numba —— **先测收益再改**（预期能省 ~0.45 s 的 numba import，但省不掉装饰开销） |
+| **范围对象真只读 + 可哈希** | 3.15 `frozendict` | 过渡：`MappingProxyType` + `tuple`；终态：`frozendict` → 可作缓存 key（按 scope 记忆化求值） |
+| **profile 定位逐列循环** | 3.15 Tachyon（`--mode gil` 尤其关键） | 用它量化「Python 持有 GIL 的时间」占比，为 §4.1① 排优先级 |
+| **纯 Python 层的 3–5%** | 3.15 Windows 官方二进制（tail-call 默认） | 免费，升级即有。**注意这是相对你当前 3.14 的增量，不是相对 4.0 优化后的增量** —— §4.0 做完，纯 Python 层的绝对占比会大降，这里的相对收益也随之缩水 |
+| 混合栈回溯 | 3.15 PEP 831 帧指针 | numba 帧不再打断 profiler |
+
+### 4.3 架构级（值得单独立项）
+
+1. **「一份声明、两道闸」补全参数维度**（P1-2）——不只是修 bug，是让 GP/MCTS 的**搜索空间与评估空间真正一致**。历史上 P1-N1 就是这一类（`cs_winsorize` 的参数被静默丢弃，搜索空间失真）。
+2. **NaN 政策单一事实来源**——把「当前 bar 缺失怎么办」「回看窗口跨缺失怎么办」做成 `FunctionSpec` 的声明字段 + `AI.md` 自动生成的表，而不是散在 90 个内核里。**P0-1 与 P1-1 的根因是同一个：政策没有载体。** 因此这两条**不应该被当成 10 来个独立 bug 逐个修**——逐个改只会把「TA-Lib 语义」和「ft2 语义」进一步搅在一起。
+   > 关键约束（2026-09-30 复测确立）：**TA-Lib 那一侧无法统一**。9 个特征是 `talib.*` 的纯直通，改 ft2 就等于改指标定义；只有 `ema` / `wilder_smooth` 两个自有递归可选 nan-aware。**任何「统一」动作都必须显式声明是产品决策（会改历史因子值），不能以 bug 修复的名义做。**
+3. **`utils/ast/v2/` 契约面瘦身**——测试/审核/研究脚本移出；`descriptions.py` 加覆盖率守卫（现在 100% 但无守卫，新增原语漏写会静默为空）。
+4. **numba 依赖的可替换性评估**——numba 面只有 2 个文件（§1.4），这使「把最热的内核改写成 numpy 向量化 / 其他后端」在结构上可行，可作为 numba 长期支持不及预期时的退路。
+
+---
+
+## 5. 路线图与验收清单
+
+| **阶段** | **内容** | **验收** | **状态** |
+|---|---|---|---|
+| **Phase 0** | P1-8 加 `utils/__init__.py`；`requirements.txt` 补 `numba`/`ta-lib`/`openpyxl` | pytest 收集成功且 26/26 | ⬜ 未做 |
+| **Phase 1a** | **P0-2 逐位一致批**：`persist` / `expanding_median` / `expanding_percentile` / `ema` / `wilder_smooth` 改 numba | 与 git HEAD 逐位对拍 + 26/26 | ✅ **已执行 2026-09-30**（见 §6） |
+| **Phase 1b** | **P0-2 1-ulp 批**：`expanding_mean` / `expanding_std` / `hv` 闭式改写 | 需先过「排序/排名是否改变」闸 | ⬜ **待决策**（1 ulp，非逐位一致） |
+| **Phase 1c** | **P0-2 决策项**：`ts_ar_resid`（占期望成本 47%） | 批量 lstsq / numba 化 / 移出搜索池，三选一 | ⬜ **待决策** |
+| **Phase 1d** | P0-1 的**可观测性与文档**部分（覆盖率报告 + `AI.md` 语义表，**不改数值**） | 覆盖率报告能区分 `rsi` 与 `hv` | ⬜ 未做 |
+| **Phase 1e** | P1-2 参数双闸；P1-7 权重 0 | 定向用例 + 全量回归 | ⬜ 未做 |
+| **Phase 2** | P1-3 `_node_depth`；P1-6 MCTS 诊断隔离；P1-4/P1-5 宏引擎；P1-1 文档化 | 每个 bug 一条固化用例；MCTS 同 seed 对照 | ⬜ 未做 |
+| **Phase 3** | ① 列批量化 → ② 进程级并行 → ③ 差分测试固化 → ④ `nogil`+线程 | 列批量化后单表达式 < 50 ms | ⬜ 未做 |
+| **Phase 4** | §3.3 的 6 道闸（**G1 numba 0.68 正式版 / G2 ta-lib cp315**） | 3.15 环境上 26/26 + 逐位一致 | ⬜ 阻塞于 G1/G2 |
+
+**关于 1a/1b/1c 的拆分理由**：P0-2 的 7 个慢原语**不是同一类**——
+- `persist`/`expanding_median`/`expanding_percentile`/`ema`/`wilder_smooth` 的输出是**布尔值、排序数组里的实际值、或纯递推**，**可以做到逐位一致** → 直接做，无兼容成本（1a 已完成）
+- `expanding_mean`/`expanding_std`/`hv` 必须做闭式累加，**必然改变浮点累加顺序**（实测 1 ulp）→ 需要决策（1b）
+- `ts_ar_resid` 的三种路线（批量 lstqp / numba 化 / 移出池）**都会改数值** → 需要决策（1c）
+
+**关于 Phase 1 里 P0-2 的排序说明**：它虽然名义上是「性能」，但**同时是搜索正确性问题**（静默偏置），所以与 P0-1 并列而不是丢进 Phase 3。且它的收益（10x+）远大于 Phase 3 的任何一项——**先做它，Phase 3 的部分项目可能会变得不值得做**。
+
+**每阶段的通用验收命令**
+
+```powershell
+$env:OPENBLAS_NUM_THREADS=1; $env:OMP_NUM_THREADS=1
+$env:NUMBA_CACHE_DIR="$env:TEMP\nbcache"; $env:NUMBA_CACHE_LOCATOR_CLASSES='numba.core.caching.UserProvidedCacheLocator'
+python utils/ast/v2/regression_test.py            # 期望 26/26
+pytest utils/ast/v2/regression_test.py -q         # Phase 0 之后应可用
+# P0-2 专用：全池成本复测（§4.0 的脚本）→ 期望「一次函数调用的期望成本」从 205 ms 降到 < 20 ms
+```
+
+---
+
+## 6. 执行记录（已完成 · 2026-09-30）
+
+> 本节内容**已全部完成并验收**，供追溯与复用，不是待办。**当前待办见文首「待办」节。**
+
+### 6.1 Phase 1a：5 个慢原语改 numba（逐位一致批）
+
+**做了什么**：把 5 个慢原语从纯 Python 循环改成 numba，**输出逐位不变**。
+
+| 原语 | 原实现 | 新实现 | 加速 (T=1200) |
+|---|---|---|---|
+| `persist` | Python 逐窗循环（每窗一次掩码 + 压缩分配） | `_persist_core`：numba 滑窗最小值 | 71–967x |
+| `expanding_median` | `_expanding` + `np.median`（O(n²log n)） | `_exp_median_core`：numba 有序插入 | 62–70x |
+| `expanding_percentile` | `_expanding` + `np.sort` 取值 | `_exp_percentile_core`：同上 | 41–42x |
+| `ema` | Python 逐 bar 递归 | `_ema_core`（**种子留在 numpy 侧**） | 148–164x |
+| `wilder_smooth` | Python 逐 bar 递归 | `_wilder_core`（同上） | 87–98x |
+
+**关键设计决策（可复用的经验）**
+
+1. **递归类原语：种子必须留在 numpy 侧。** 最初把 `r[period-1] = np.mean(x[:period])` 也写进 numba，结果 `ema` 差 1.8e-15。原因是 **numba 的 `np.mean` 是顺序求和，numpy 用 pairwise 求和**，两者可能差 1 ulp。种子只算一次、留在 numpy，递归部分（纯 IEEE 双精度串行运算）进 numba → **逐位一致**。
+2. **顺序统计量可以用有序插入表做到逐位一致。** `expanding_median`/`expanding_percentile` 的输出**永远是排序数组里的某个实际值**（median 偶数时是两个中位数的 `(a+b)/2`），所以只要排序正确，取值就与 `np.sort` 后取值完全相同 → 允许重写算法而不改结果。
+3. **`persist` 的冷启动期不能丢。** 候选实现用 pandas `rolling` 时，`[0, n-1)` 位置被算出了值，而原实现是 NaN —— `array_equal` 报 False 但 `max|diff|` 仍是 0（因为 NaN 参与了掩码）。**这类「NaN 位差异」必须单独统计**，不能只看 max diff。
+4. **负索引回绕（P2-5）刻意未修。** `n < 1` 的 `persist` 仍走原 Python 循环，保证本次优化**零行为变更**；P2-5 留待单独修复。
+
+**验收结果**
+
+```
+与 git HEAD 逐位对拍：14 个对拍项 × 12 组用例（含边界/全NaN/含0/短序列/len=1）
+  → max|diff| 全部 0.000e+00，bit 全等 YES，NaN 位差异 0
+回归套件：26/26 全部通过
+契约面：FUNC_REGISTRY = 90（不变）
+```
+
+**效果（同一测量口径，T=1200 N=200）**
+
+| 指标 | 优化前 | 优化后 | 变化 |
+|---|---:|---:|---|
+| 一次函数调用的期望成本 | 205.33 ms | **139.49 ms** | **-32%** |
+| 前 5 名占期望成本 | 85.7% | 95.9% | 集中度上升（慢的原语没动） |
+
+**剩余成本分布（优化后）**
+
+| 原语 | 面板ms | 期望贡献 | 占比 | 归属 |
+|---|---:|---:|---:|---|
+| `ts_ar_resid` | 5976 | 65.5 ms | **46.9%** | Phase 1c（待决策） |
+| `hv` | 3930 | 32.3 ms | 23.2% | Phase 1b（待决策，1 ulp） |
+| `expanding_std` | 1876 | 24.0 ms | 17.2% | Phase 1b（待决策，1 ulp） |
+| `expanding_mean` | 819 | 10.5 ms | 7.5% | Phase 1b（待决策，1 ulp） |
+| 其余 85 个 | — | 7.2 ms | 5.2% | — |
+
+**结论：-32% 只是把「能逐位做的部分」做完了。剩下的 95.9% 集中在 4 个原语上，且它们全都无法逐位一致** —— 要继续往下走，必须先过「1 ulp 改动是否可接受」这一决策闸（Gate ②：是否影响回测结果可比性）。
+
+---
+
+**与本模块无关，但影响本会话操作**
+
+1. **`utils/ast/v2/__pycache__` 在本会话不可写** → numba `cache=True` 抛
+   `RuntimeError: cannot cache function '_ts_mean_core': no locator available for file ...`
+   → **`import utils.ast.v2` 直接失败**（连带 `signals.v5`/`factor.v6`/`utils.gp.v51`/`utils.mcts.v2` 全断）。
+   这是 DSH 沙箱/Windows 文件权限产物，**非代码缺陷**（你正常运行时的 `.nbi/.nbc` 时间戳说明环境本身正常）。
+   绕过方式：`$env:NUMBA_CACHE_DIR = "$env:TEMP\nbcache"; $env:NUMBA_CACHE_LOCATOR_CLASSES='numba.core.caching.UserProvidedCacheLocator'`。
+   工作区**根目录**权限已修复（撤销命令见 `D:\01-Doc\Quant\dsh-acl-reports\`），但**子目录仍不可写**。
+
+2. **待你清理的残留**（本会话内我无权删除）：
+   - `tmp\_audit_imports_check.py`、`tmp\_audit_numba_cache_probe.py`、`tmp\_audit_tmpfile_probe.py`（子代理探针）
+   - 根目录 4 个 `pytest-cache-files-*`（我跑 pytest 时产生的，沙箱内不可读写）
+   若不介意，我可以对 `D:\01-Doc\Quant\ft2\tmp` 与仓库根再跑一次权限修复命令（会再要一次批准），之后即可清理。
+
+### 6.2 TA-Lib 复用边界核实
+
+起因：本次优化后有人问「`ema` TA-Lib 不是有吗，用现成的不更快？」——顺手把「**哪些原语本来就能用 TA-Lib**」全查了一遍，避免以后反复试错。
+
+**现状：TA-Lib 已经被用得很充分。** `functions.py` 中**直接引用 `talib` 的原语共 15 个**，全部是纯直通（`rsi`/`atr`/`cci`/`macd`/`trima`/`kama`/`wma`/`dema`/`var`/`stddev`/`bb_width`/`tsf`/`linearreg`/`adx`/`natr`）。所以"该用库而没用"这个批评**不成立**。
+
+**慢的原语慢，不是"忘了调 talib"，是 talib 没有。** TA-Lib 全部是固定窗口 `timeperiod` 指标，而 ft2 的慢原语是**扩张窗口**（从序列起点算）或**带 NaN 跳过的滚动**语义：
+
+| ft2 慢原语 | TA-Lib 有吗 | 说明 |
+|---|---|---|
+| `expanding_mean/std/median/percentile` | **无** | 无扩张窗口版本；talib 也无 MEDIAN/PERCENTILE/QUANTILE 导出 |
+| `persist`（连续 n 期 > 0） | **无** | 无 PERSIST 类导出 |
+| `hv`（收盘收益年化波动） | **无** | ⚠ `talib.VOLATILITY` 名字相近但**口径不同**（真实波幅 TR 口径） |
+| `wilder_smooth` | **无** | ⚠ `talib.WMA` 是线性加权，与 Wilder 的 `S_prev×(p-1)/p` 递归**权重结构不同** |
+| `ts_ar_resid`（AR(1) 残差） | **无** | `LINEARREG`/`TSF` 是**价格**上的普通线性回归，非**收益率**上的 AR(1) |
+
+**唯一"重复实现"的是 `ema` —— 但不能换。**
+
+| 对拍（`talib.EMA` vs `_feature_ema`） | 结果 |
+|---|---|
+| 干净数据 | **逐位一致，max\|diff\| = 0.0** |
+| 中段 NaN | 逐位一致 |
+| **前导 NaN（3/5/25 个）** | **NaN 位完全不同** |
+
+**根因**：TA-Lib 走原生 `startIdx` 语义，会**前移 lookback** 直到凑够 `period` 个有效值再起算，故前导缺失可恢复；ft2 直接 `np.mean(x[:period])`，含 NaN 则种子为 NaN 并沿递归永久传播。
+
+> ⚠ **`_feature_ema` 的 docstring 旧版写「talib 同语义」，在前导 NaN 上不成立**，已于 2026-09-30 更正。
+> 这也**修正了本会话早先的说法**——先前称"ft2 刻意选择了与 talib 不同的污染方式"是**机理说错了**：不是抄的时候选错，而是 **TA-Lib 在前导 NaN 上压根不污染**，ft2 没有实现 `startIdx` 前移。差别在**前导** NaN，不在"中段 vs 前导"。
+
+**决策：不换 `talib.EMA`**，两点理由：① 收益微乎其微（5.0 vs 2.0 µs/列，而 `ema` 在 139.49 ms 池成本中占比 < 0.1 ms）；② 前导 NaN 语义会变（停牌开盘股从"整段 NaN"变为"可算因子"），属**数值 + 持仓口径**变更，须过闸门。**若将来决定统一，正确做法是补上 `startIdx` 前移，而非直接换库。**
+
+**`ts_std` 与 `talib.STDDEV` 差 2.6%，是定义差异不是精度问题：**
+
+```
+ft2 ts_std     = 0.596001   ← ddof=1 (样本)
+np.std ddof=0  = 0.58091
+talib.STDDEV   = 0.58091    ← ddof=0 (总体)
+比值 1.025978  =  sqrt(20/19) = 1.025978   ← 精确吻合
+```
+
+**`talib.STDDEV` 的 `nbdev` 是倍数（1/2/3），不是 ddof**。两者差 `sqrt(n/(n-1))` 倍。**仓库没写错**：`functions.py:49` 有 `ddof=1 (样本)` 分区，:583/:623 明写"与 talib 的差异是统计量定义不同，非不一致"，且 `_feature_stddev` 是**另一个原语**（走 `talib.STDDEV` 直通）。两个都存在、口径分明 —— 这块是健康的。（`ts_mean` vs `talib.SMA` 相对差 9.7e-16，那个才是真的累加顺序差异。）
+
+### 6.3 结论已落到 6 处函数 docstring
+
+按"记在函数注释里更直接"的判断，以下 6 处已在 `functions.py` 的 docstring 就地记录（`[核实] 2026-09-30` 标注）：
+
+| 位置 | 记录内容 |
+|---|---|
+| `_feature_ema` | `talib.EMA` 对拍结果 + `startIdx` 根因 + **不换的决策与理由** + 旧 docstring 更正 |
+| `_wilder_smooth` | talib 无对应函数；`WMA` 为何不可替代 |
+| `_persist` | talib 无对应函数 |
+| `expanding_median` | talib 无 MEDIAN 导出、无扩张窗口版本 |
+| `expanding_percentile` | 同上 + 口径不变声明 |
+| `_feature_hv` | ⚠ `talib.VOLATILITY` 名字相近但口径不同，勿替换 |
+
+**变更性质**：全部为注释/docstring 修正，**零数值改动**，回归 26/26 通过。
+
+---
+
+## 附录 B：证据与复现命令
+
+以下均在本机 py3.14.7 实测。
+
+```powershell
+# 统一前置
+cd D:\01-Doc\Quant\ft2
+$env:OPENBLAS_NUM_THREADS=1; $env:OMP_NUM_THREADS=1
+$env:NUMBA_CACHE_DIR="$env:TEMP\nbcache"; $env:NUMBA_CACHE_LOCATOR_CLASSES='numba.core.caching.UserProvidedCacheLocator'
+
+# 1) 回归套件
+python utils/ast/v2/regression_test.py                       # 26/26
+
+# 2) cs_rank vs scipy 差分（300 组随机面板，含并列/NaN/全 NaN 行/inf）→ maxdiff 0.000e+00
+# 3) 核心窗口原语 vs pandas.rolling(min_periods=d) → ts_mean/std/sum/min/max/median 逐位一致
+# 4) TA 类特征遇缺失：T=120，x[60]=NaN，统计 idx61..119 的有限值个数（共 59）
+#    「仅 CLOSE 缺」场景下：
+#      永久 NaN (0/59)  : rsi bb_width stddev var macd trima kama wma dema ema wilder_smooth
+#      可恢复  (59/59)  : atr natr adx  hv  atr_sma
+#    ⚠ 旧版文档写「atr/natr 也在永久 NaN 之列」是错的，已修正；见 P0-1 修订说明
+# 5) 停牌股组合资格：2 列面板，B 列最后 3 日 NaN；
+#    cs_rank(ts_mean(CLOSE,5)) → B=0.5000（可选中）；cs_rank(ts_rank(CLOSE,5)) → B=NaN（跳过）
+# 6) 宏体语义：register('m_and','x and y',...) → ValueError；内联 CLOSE and OPEN → [1.,-1.,-3.]
+# 7) register 非原子：失败的 register 之后，先前正常的宏调用变 TypeError
+# 8) 参数越界：cs_winsorize(CLOSE,-3.0) → 整行变最大值（声明域 [2,5]，静默接受）
+# 9) 权重 0：resolve_scope(flat({'ts_mean':0.0,'ts_sum':1.0})).to_syntax_constraint()
+#    .check('ts_mean(CLOSE,5)') → (True, '')
+# 10) MCTS 诊断隔离：EngineConfig(allowed_functions={'granger_f'}, allowed_variables={'CLOSE'}) → 接受
+# 11) _node_depth：'ts_mean(CLOSE,20) + ts_std(OPEN,5) * ts_max(HIGH,3)' → 错判 2/5
+# 12) GIL：eval_panel 4 线程 0.86x；nogil 1D + Python 逐列 1.48x；nogil 2D 2.11x
+# 13) JIT：PYTHON_JIT=0 TOTAL 0.7133s vs =1 TOTAL 0.7121s（零收益）
+# 14) 导入成本：utils.ast.v2 0.804s / core 0.545s / utils.ast.constraints 0.037s
+# 15) 编码：411 个文本文件全部合法 UTF-8；所有 open() 显式 encoding=
+# 16) numba 缓存冷热对比：全新 NUMBA_CACHE_DIR 下"import + 首次调用 7 个表达式" = 3.377s，
+#     同目录第二次 = 0.743s → 每进程可省 ~2.6s
+# 17) numba 装饰器计数：@njit 83 / cache=True 30 / 裸 @njit 53 / nogil 0 / parallel 0 / prange 0
+# 18) 慢原语全池扫描（P0-2 / §4.0）：对 GP v51 默认池 89 个原语逐个计时，1D 按 N=200 折算面板成本，
+#     再按 TreeGenConfig._flat_pool 采样概率联表 → 期望成本 205.3 ms，前 5 名占 85.7%
+#     前 5：ts_ar_resid 6180ms / hv 4132ms / expanding_median 2499ms / expanding_std 1957ms /
+#           expanding_percentile 1346ms   （全部纯 Python）
+# 19) eval_colwise 剖析（cProfile，37 节点表达式，T=1200 N=200）：
+#     单次 139 ms，其中 ts_rank 独占 3.688/4.469 = 82.5%（567 us/列，O(n*d*log d) 逐窗排序）
+# 20) 7 个 data_args>=3 的原语（adx/atr/atr_sma/cci/natr/vol_ratio/ts_autocorr）需 high/low/close，
+#     仅提供 x/y 时调用失败 —— 这本身印证 P1-2（注册表无可靠 arity 声明）
+# 21) P0-1 复测：T=120, x[60]=NaN, 统计 idx61..119 有限值（共 59），分「仅CLOSE缺 / OHLC全缺」
+#     仅CLOSE缺 → 永久NaN: rsi bb_width stddev var macd trima kama wma dema ema wilder_smooth (0/59)
+#                   可恢复  : atr natr adx (59/59)  ← 初版误把这三个算进「永久NaN」，已修正
+#     裸 talib 对照 → RSI/STDDEV/VAR/BBANDS/MACD/TRIMA/KAMA/WMA/DEMA = 0/59；
+#                      ATR/NATR/ADX = 59/59  ⇒ 包装层与裸 talib 一致，责任方在 TA-Lib
+# 22) ffill 方案已否决：停牌价是未知而非持平，ffill 会把因子变成「假设价格不变」的函数（造数据）
+```
+
+## 附录 C：已验证正确 / 未验证
+
+**已验证正确（无需动作，作为回归基线）**
+
+- **GP v51 主线无任何线程池/进程池**：`nogil`/`prange` 全库 0 命中；`ThreadPoolExecutor` 仅出现在冻结层 `utils/gp/v5/engine.py:325`、`utils/gp/v6/engine.py:299`（且被 GIL 卡死，见 §3.4）→ 主线评估为**纯串行**
+- **`cs_*` 族不是瓶颈**（factor v6 主力）：面板成本 ≈ 0.0 ms（numba 2D），与 `ts_*` 主流族的 8–12 ms 同级
+- **`ts_rank` 单次 567 µs/列**，在 37 节点表达式剖析中独占 82.5% 时间；根因是 `_ts_rank_core`（`functions.py:385-414`，**已是 `@njit(cache=True)`**）算法为每 bar 重收集窗口 + `np.sort` + `searchsorted` → O(n·d·log d)，且每次 `np.sort` 都新分配
+- `AI.md`「关键语义」6 条**全部成立**（`cs_rank` 值域 (0,1] 且全 NaN 行→NaN、`ts_rank` 当前 NaN→NaN、`ts_roc` 分母≈0→NaN、`ts_corr/skew/kurt` std≈0→NaN、`ts_resid/slope/rsq` window<3 或当前 NaN→NaN、`eval_panel` inf→NaN 且保留 NaN）
+- 文档数字全部对得上：`FUNC_REGISTRY=90`、`VALID_VAR_PREFIXES=63`、`__all__=28`、分类 9（8+diagnostic）
+- 注册表双向一致：90 条**恰好**各归一类，无重复、无幽灵、无漏登；`DESCRIPTIONS=90` 双向无缺无余
+- 数值内核：`cs_rank` vs `scipy.rankdata(method='min')/k` 300 组 **maxdiff=0**；子代理另对齐 20+ 内核（含 `ts_decay_linear` 绝对时间权重、`ts_slope` 绝对时间轴这两个历史 P2 的真修复）
+- 契约 7 主干：变量闭集自动剔除 + `dropped` 可见、显式聚焦冲突**必报错**、诊断类**声明式**路径三条封死、跨进程确定性（4 组 `PYTHONHASHSEED` 下 repr md5 一致）
+- 三轮 `审核报告.md` 的全部修复项**逐条实测为真、未发现任何回归**（含 P1-N1 位置参数与关键字透传 `maxdiff=0.000e+00`，旧行为 diff=559.31）
+- 搜索链路收口：GP v51 / MCTS v2 经注入式 `evaluator(tree)`，消费方全部走 `FactorExpression` → `eval_panel`，无手写求值残留
+- 契约面精确：`__all__` 28 名 = 守卫白名单逐字相等；29 个「移出」名字 29/29 不在顶层、29/29 可在子模块取到（无幻影名）
+- **实测**（AST 扫描，排除 `__pycache__`/`.git`/`.numba_cache`/`.codebuddy`/`pytest-cache-files-*`）：`from utils.ast.v2 import ...` **81 处**、`from utils.ast.v2.<子模块> import ...` **109 处**、`from utils.ast[.signature/.constraints/.surgery] import ...` **56 处**。深路径来源集中在 `tmp/`（10 个文件）+ `utils/ast/v2/regression_test.py`(5) + `utils/ast/v2/tmp/` + `utils/search/tmp/` → **主线生产代码 0 处深路径**
+  > 注：早先审计报告给的是 84/115/61（排除集不同），结论一致；此处采用我自己的扫描口径。
+- 3.15 的 `ast` 旧别名移除**无影响**（全库 0 命中）；`pkg_resources`/`importlib.resources`/`sre_`/`getargspec`/`datetime.utcnow`/`platform.dist`/`sysconfig`/`gc`/`multiprocessing` 全部 0 命中
+- `utils/ast/constraints.py` 零引擎依赖设计有效：导入 0.037 s（比 `utils.ast.v2` 快 20 倍）
+
+**未验证 / 待确认**
+
+- ~~numba 首个支持 3.15 的版本~~ → **已查实：numba 0.68.0**（截至 2026-09-30 只有 `0.68.0rc1`）；llvmlite 0.50.0 已发布
+- ~~ta-lib / numpy / scipy / pandas 的 3.15 wheel~~ → **已查实**：numpy/scipy/pandas/llvmlite 均有 cp315（pandas 需 ≥3.0.6）；**ta-lib 无 cp315**；PyYAML 只到 cp314（可绕过）
+- **numba 0.68.0 正式版的确切发布日期**（0.68.0-notes 仍为 `TBD`；维护者 2026-09-10 称 "release candidates are imminent"）
+- **ta-lib 何时发 cp315 轮子**：无公开承诺；ta-lib 在 free-threaded 下的线程安全性亦未确认
+- numba 在**多解释器**（PEP 734）下的可用性（本机存在 `concurrent.interpreters`，但未验证 numba 能否在其下 import）
+- free-threaded 构建下 `nogil=True` 的官方语义（无 GIL 可释放时应退化为无操作）——**官方文档未明确表述**
+- `matplotlib` / `scikit-learn` 是否被 `.ipynb` / 技能脚本使用（只扫了 `*.py`）
+- **`ast` 构造器「缺失必填字段」是否真被触发**：静态扫描只能覆盖「未知 kwarg」（0 命中），需在 3.14 上用 `-W error::DeprecationWarning` 跑一遍（见 §3.3 第 [6] 步）
+- `signals/v5` 的 `P2-N19`、`factor/v6` 的 `P2-N20` 未复核
+- P2-10（`surgery` float 参数位）在真实 GP 多代实验中的触发频率未量化
+- P1-3 修复后对 MCTS 频繁子树回避集合的影响未做同 seed 回归
+- `ts_corr/ts_cov` 要求 `cnt>=3` 而 `ts_std` 只要 `cnt>=2`：是否统一需产品决策
+- `granger_f` 的窗口约定（每窗固定保留 `d−p` 个回归行）与 statsmodels 式「取最后 d 行」不同（`maxdiff=0.72`），文档已声明 `n=d-p`，属**定义选择而非 bug**，但跨平台比对时会暴露

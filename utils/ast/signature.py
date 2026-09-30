@@ -123,6 +123,12 @@ class SubtreeHasher:
                              min_depth: int = 2, max_depth: int = 4) -> List[str]:
         hashes: List[str] = []
         for node in ast_module.walk(tree):
+            # [修复] 2026-09-30 过滤非 expr 节点: ast.walk 会访问 Load 等
+            #   上下文节点, SubtreeHasher 对未知类型返回类型名 → 所有 Load
+            #   同 hash 混入 freq_table (脏条目, 无查询者故 MCTS 行为零变化,
+            #   但会占据 top_frequent/top_candidates 名额并产生空样本)
+            if not isinstance(node, ast_module.expr):
+                continue
             if isinstance(node, (ast_module.Expression, ast_module.Name, ast_module.Constant)):
                 continue
             d = self._node_depth(node, tree)
@@ -147,17 +153,71 @@ class SubtreeHasher:
 # ============================================================
 
 class FrequentSubtreeMonitor:
-    """频繁子树监控器（AlphaJungle 方案）"""
+    """频繁子树监控器（AlphaJungle 方案）
 
-    def __init__(self, threshold: int = 5):
+    [新增] 2026-09-30 样本簿记 (keep_samples=True):
+      freq_table 只有 hash → count, 人工无法审查 (V0/V1 规范化哈希反查不出
+      表达式)。keep_samples 开启后为每个 hash 保留最多 max_samples 条原始
+      unparse 文本, 供「频繁子树 → 宏候选」人工确认流程使用
+      (流程见 utils/ast/AI.md 宏系统章节)。默认关闭, 零额外开销。
+    """
+
+    def __init__(self, threshold: int = 5, keep_samples: bool = False,
+                 max_samples: int = 3):
         self.threshold = threshold
         self._freq_table: Dict[str, int] = {}
         self._hasher = SubtreeHasher()
+        self.keep_samples = keep_samples
+        self.max_samples = max_samples
+        self._samples: Dict[str, List[str]] = {}   # hash → 原始文本样本
 
-    def register(self, tree: ast_module.AST):
+    def register(self, tree: ast_module.AST, *,
+                 keep_samples: bool = None):
         hashes = self._hasher.extract_all_subtrees(tree)
         for h in set(hashes):
             self._freq_table[h] = self._freq_table.get(h, 0) + 1
+        # [新增] 2026-09-30 样本簿记: 显式参数优先于实例默认 (可按次开关)
+        if keep_samples if keep_samples is not None else self.keep_samples:
+            self._note_samples(tree)
+
+    def _note_samples(self, tree: ast_module.AST) -> None:
+        """记录子树原始 unparse 文本 (深度范围与 extract_all_subtrees 一致)
+
+        [注意] 2026-09-30 发现: ast.walk 会访问 Load 等非 expr 上下文节点,
+        而 SubtreeHasher 对未知节点返回类型名 → 所有 Load 同 hash 且
+        unparse 为空串 (freq_table 既有脏条目, is_frequent 不查它故无
+        行为影响)。本方法显式过滤非 expr 节点, 保证样本干净。
+        """
+        for node in ast_module.walk(tree):
+            if not isinstance(node, ast_module.expr):
+                continue
+            if isinstance(node, (ast_module.Expression, ast_module.Name,
+                                 ast_module.Constant)):
+                continue
+            d = self._hasher._node_depth(node, tree)
+            if not (2 <= d <= 4):
+                continue
+            h = self._hasher.compute(node)
+            text = ast_module.unparse(node)
+            if not text:          # 双保险: 空 unparse 不入样本
+                continue
+            bucket = self._samples.setdefault(h, [])
+            if text not in bucket and len(bucket) < self.max_samples:
+                bucket.append(text)
+
+    def top_candidates(self, n: int = 10,
+                       min_count: int = None) -> List:
+        """[新增] 2026-09-30 宏候选视图: (hash, count, 文本样本) 按频率降序
+
+        与 top_frequent 的区别: 附带原始表达式样本 —— 同一 hash 的多个
+        不同文本 = 同构异变量 (如 ts_rank(CLOSE,20) 与 ts_rank(OPEN,20)
+        结构同构), 多样性本身就是"值得宏化"的证据。
+        """
+        items = sorted(self._freq_table.items(),
+                       key=lambda x: x[1], reverse=True)
+        if min_count is not None:
+            items = [(h, c) for h, c in items if c >= min_count]
+        return [(h, c, self._samples.get(h, [])) for h, c in items[:n]]
 
     def is_frequent(self, subtree_hash: str) -> bool:
         return self._freq_table.get(subtree_hash, 0) >= self.threshold
