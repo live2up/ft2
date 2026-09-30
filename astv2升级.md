@@ -4,6 +4,8 @@
 > **已发生的代码改动**（2026-09-30，经你授权执行）：初版本行只记了 `functions.py` 5 个原语；当日实际规模扩大为 —— `functions.py` **8 个**慢原语改 numba（逐位一致，见 §6.1/§6.4）+ `_warn_degenerate` 告警补回（P1-11，§6.7）+ 6 处 docstring 核实更正（§6.3）；`descriptions.py` P2-25（§6.9）；`signature.py` P2-14（§6.11）。**全部已提交**（截至 `093cffd`，工作区干净 —— 本行初版「`AI.md`/`signature.py` 是你自己的未提交内容」的说法已过时）。
 > **未改动**：TA-Lib 一侧（按你的决定不动）、`core/`、`signals/`、`factor/`、`utils/gp/`、`utils/mcts/`、`utils/ast/constraints.py`、`utils/ast/surgery.py`。
 > **复核轮（同日第二轮，§6.12）**：独立对拍 7448 条（基线 `e8ea147` 源码直载，不复用既有探针）—— 真实数值差异 0 / 正常参数异常差 0 / 告警漏报 0，两轮优化再次站得住。**新发现**（均未动代码，待拍板）：P2-26（`expanding_percentile` 的 `p=NaN/±inf` 静默极值）、P3 死代码（`_rolling`/`_expanding`）、58 条位级口径注记（±0.0 符号位 / NaN payload，非缺陷）。
+> **架构评估轮（同日第三轮，消费接口标准化专项）**：全库实测确认收口质量——22 个消费文件 100% 走顶层契约面、深路径导入目录外零残留、29 个移出名零 ImportError 残留、契约守卫测试双向防漂移；**结论：分层架构（门面→编排→语法→注册→numba）无更优替代范式，无需换方案**。新发现 3 项（均未动代码，待拍板）：**P2-27**（spec.py 反向 reach-in resolver 私有件 + `_has_cs/_is_outer_cs_rank` 死属性）、**P2-28**（signals/v5 `generate()` 绕过门面，inf→NaN 求值政策对信号 1D 路径不生效）、**P2-29**（`evaluate()` 无 2D 守卫）；另 P3 两条（路径 B deepcopy 性能注记、契约守卫测试第三条腿）。详见 §2 P2 详述。
+> **宏求值方案C 轮（同日第四轮，§6.13）**：宏从「exec 编译进独立命名空间」重构为「复用 `dsl._eval_node` 内核」——根治 P1-4（宏体除零 ±inf 伪装有效值 vs 等价 DSL 表达式 NaN 的语义分叉，实测 754/1200 点），`_MACRO_NAMESPACE`/P2-N6 增量同步/线程阶段约定三件套整类消灭，宏体 arity 注册期拦截；单宏解释开销仅 +9%。回归 28/28。
 > **生成日期**：2026-09-30
 > **评估对象**：`utils/ast`（v2 主线）+ 其对外契约面 `utils/ast/v2/__init__.py`
 > **当前环境**：CPython 3.14.7 / numba 0.67.0 / numpy 2.5.2 / scipy 1.18.1 / pandas 3.0.5 / ta-lib 0.7.1
@@ -86,7 +88,7 @@
 | P1-7 | 显式权重 0 在集合档仍被视为「允许」 | `constraints.py` | 定向用例 | ❌ |
 | P1-8 | 唯一回归套件无法被 pytest 收集 | `utils/ast/v2/` | `pytest -q` 收集成功且 26/26 | ❌（Phase 0） |
 
-### P2 —— 一致性 / 潜在坑（原 18 条 + 1；复核轮后编号至 P2-26）
+### P2 —— 一致性 / 潜在坑（原 18 条 + 1；复核轮后至 P2-26；架构评估轮后至 P2-29）
 
 | # | 问题 | 位置 |
 |---|---|---|
@@ -117,6 +119,9 @@
 | **P2-24** ⭐新 | `ts_ar_resid` 的 **QR（带列主元）numba 化路线未评估** —— 法方程路线已否决（§6.5.1）。QR 不平方条件数（`cond(X)` 而非 `cond(X)²`），精度应接近 `gelsd`，首版实测约 **30x**（法方程版 44x）。**未验证正确性**，且首版存在算法缺陷。**若要做，验收须含 24 组 `Decimal` 高精度基准 + 边界用例（常数/双值/1e-300/1e300/完全线性），不得只看速度** | `functions.py:1359-1395` |
 | **P2-25** ✅ | **`ts_ar_resid` 描述错误会直接影响 GP 生成质量** —— `descriptions.py:39` 写「**AR(1)**」，实际是 **AR(p)，默认 order=5** | `utils/ast/v2/descriptions.py:39` | ✅ **已改**（§6.9）：改为「AR(p) 自回归残差 (order 决定阶数 p, 默认 5; 窗口自动推导)」。**改描述优先于改实现** —— 原语零业务调用，改动零风险，而错误描述持续误导 GP 生成 |
 | **P2-26** ⭐新 | **`expanding_percentile` 的 `p=NaN/±inf` 从报错变静默极值**（复核轮 §6.12）—— 基线 `int(np.ceil(p·cnt))` 对 NaN/inf 抛 `ValueError/OverflowError`；numba 化后 `int(NaN)`→INT64_MIN，`k` 回绕截到 `m-1`，**静默返回窗口最大值**。与 P2-13 同族（解析期不校验参数值）；仅病态输入可达（GP 参数池全有限） | `functions.py` `_exp_percentile_core` | ⚠️ **待拍板**：修 = wrapper 前置校验 `np.isfinite(p)`（符合「不钳位」原则）；或不修仅记录 |
+| **P2-27** ⭐新 | **规格层反向 reach-in 编排层私有件 + 表达式对象背死属性**（架构评估轮）—— `spec.py:31` `from .resolver import _has_any_cs, _is_outer_cs_rank_call` 仅用于预计算 `AstExpression._has_cs/_is_outer_cs_rank`（:96-97）；**grep 全库（含冻结层 factor/v5）该两属性零消费**——旧记录「仅 factor/v5 消费」已随 09-30 收口失效，现仅 `regression_test.py:422-423` 自证断言 | `spec.py:31/96-97` | ⚠️ **待拍板**：删（属性 + 导入 + 回归断言同步改，已过 grep 消费点闸门）；次选把两个纯 AST 谓词搬进 dsl.py 断开 spec→resolver 私有依赖 |
+| **P2-28** ⭐新 | **signals/v5 `generate()` 绕过 eval_panel 门面，inf→NaN 求值政策对信号 1D 路径不生效**（架构评估轮）—— `expression.py:37` 直调 `dsl.evaluate`；eval_panel 的 1D 路径（`resolver.py:102-106`）有 `inf→NaN`，直调保留 inf → 表达式产出 inf 时信号侧 `>0` 判真（假做多）。runtime 文档只豁免「NaN→0 属信号语义」未豁免 inf —— 5 路收口后唯一残留语义分叉 | `signals/v5/expression.py:37` | ⚠️ **待拍板**：generate() 改走 eval_panel（数据全 1D 时除 inf 外逐位兼容）；或仅在 evaluate docstring 标注差异 |
+| **P2-29** ⭐新 | **`evaluate()` 对 2D 输入无守卫（静默算错）**（架构评估轮）—— 契约面公开 API，docstring 写「仅限单品种 1D」但传 2D 面板不报错，ts_* 窗口函数沿错误轴滑窗静默出错；违反 AGENTS.md「失败形态是静默算错必须先消除」。内部路径不受影响（eval_colwise 传 1D 列、resolver 1D 路径数据全 1D） | `dsl.py:310-324` | ⚠️ **待拍板**：入口一次性 ndim>1 → raise |
 
 ### P3 —— 文档与卫生
 
@@ -145,6 +150,8 @@
 - **契约面措辞宽松**：28 名全部有具名消费，但排除 `tmp/` 后仅 **26/28**（`DSLSyntaxError`/`register` 的消费方全在 `tmp/`）
 - `_simplify_ast` 声称「不改变语义」，但 `x/x→1.0`、`x-x→0.0` 在 NaN/0 处改变语义
 - `constraints.py:995` 把用户自定义黑名单命中的**普通**原语也标为「诊断类永不进池」，误导排障
+- **⭐（架构评估轮 2026-09-30）路径 B 每次求值 `copy.deepcopy(work_tree)`**：cs_* 表达式每次求值都深拷贝树（`resolver.py:126`），GP 热循环的潜在开销。**性能注记非缺陷**，当前规模可接受；若未来 profiling 显热点，可在 eval_panel 层利用表达式对象不可变性缓存已解析结果
+- **⭐（架构评估轮）契约守卫测试可加第三条腿**：`test_contract_surface_exact` 已钉住白名单 + 禁入名单，再加「全库无 `utils.ast.v2.<子模块>` 深路径导入」的仓库扫描断言（秒级），把目前靠纪律维持的版本边界固化为测试
 
 ### 阻塞于外部（无法自行推进）
 
@@ -465,6 +472,9 @@ pytest utils/ast/v2/regression_test.py -q
 | P2-17 | **验证侧不校验变量维度** | `constraints.py:749-755`；`ts_mean(HIGH,20)` 甚至 `ts_mean(FOO,20)` 都被 `to_syntax_constraint().check` 放行 |
 | P2-18 | **宏体不参与范围解析** | `constraints.py:961-981`；`beta` 在生效集合内而它调用的 `ts_std` 不在 → 范围对「求值期真正用到的原语集合」不闭合 |
 | **P2-26** ⭐ | **`expanding_percentile` 的 `p=NaN/±inf` 静默极值**（复核轮） | `functions.py` `_exp_percentile_core`；基线 ValueError/OverflowError → 现静默窗口最大值，详见 §6.12 ★（复核轮实测） |
+| **P2-27** ⭐ | **规格层 reach-in 编排层私有件 + 死属性**（架构评估轮） | `spec.py:31` 导入 resolver 私有名 `_has_any_cs/_is_outer_cs_rank_call` 预计算 `AstExpression._has_cs/_is_outer_cs_rank`（:96-97）；**grep 全库**（含冻结层）两属性零消费，仅 `regression_test.py:422-423` 自证断言——旧记录「仅 factor/v5 消费」已随 09-30 收口失效 ★ |
+| **P2-28** ⭐ | **signals 1D 路径在 inf→NaN 求值政策之外**（架构评估轮） | `signals/v5/expression.py:36-37` `generate()` 直调 `dsl.evaluate`；对比 `resolver.py:102-106`（eval_panel 1D 路径 `np.where(isinf→nan)`）→ 同一表达式单品种路径保留 inf、多品种路径转 NaN；inf 在信号侧 `>0`=真 → 假做多 ★ |
+| **P2-29** ⭐ | **`evaluate()` 无 2D 守卫**（架构评估轮） | `dsl.py:310-324` 直接 `_eval_node(tree.body, data)`；「仅限 1D」只是 docstring 约定，传 2D 面板不报错、ts_* 静默沿错误轴滑窗算错（违反 AGENTS.md「静默算错必须先消除」）★ |
 
 ---
 
@@ -495,6 +505,8 @@ pytest utils/ast/v2/regression_test.py -q
 - `_simplify_ast` 声称「不改变语义」，但 `x/x→1.0`、`x-x→0.0` 在 NaN/0 处改变语义
 - `constraints.py` 用户自定义黑名单命中的**普通**原语也被标为「诊断/评价类永不进池」（`:995`），误导排障
 - `utils/ast/v2/tmp/` 在**版本目录内**残留 12 个审核脚本；`审核报告.md`(59KB) 与 `regression_test.py` 也在发布目录里 → `v2/` 约一半文件不是契约面
+- **⭐（架构评估轮 2026-09-30）路径 B 每次求值 `copy.deepcopy(work_tree)`**（`resolver.py:126`）：cs_* 表达式每次求值都深拷贝树，GP 热循环的潜在开销。**性能注记非缺陷**，当前规模可接受；若未来 profiling 显热点，可在 eval_panel 层利用表达式对象不可变性缓存已解析结果
+- **⭐（架构评估轮）契约守卫测试可加第三条腿**：`test_contract_surface_exact` 已钉住白名单 + 禁入名单，再加「全库无 `utils.ast.v2.<子模块>` 深路径导入」的仓库扫描断言（秒级），把目前靠纪律维持的版本边界固化为测试
 
 ---
 
@@ -1517,6 +1529,63 @@ Phase 1a/1b 把 `expanding_*` 与 `hv` 全部改 numba 后，两个通用 helper
 
 ---
 
+## 6.13 宏求值方案C：exec 编译 → 复用 `dsl._eval_node` 内核（2026-09-30，已提交 `1163701`）
+
+### 问题（与 P1-4 同源，实测实锤）
+
+`registry._compile_macro` 旧方案把宏体 f-string 成 `def name(params): return <体>` 后
+`exec` 进 `_MACRO_NAMESPACE`，宏体运算符（`/` `**` `and` `or`）走 **numpy 裸语义**，
+而 DSL 求值层（`dsl._eval_node` 的 `BINOP_MAP`）是 `_safe_div`（P1-N2：分母≈0 或
+NaN → NaN）/ Pow-clip / 逐元素 min-max —— **同一语义两个行为分叉**。
+
+实测（`tmp/macro_dc_compare_20260930.py`）：`beta = ts_cov(x,y,d)/(ts_std(y,d)**2)`
+在分母 `ts_std≈0` 的退化数据（y=常数列）上，宏求值输出 **754/1200 个 ±inf 伪装
+有效值**参与下游排名，而手写等价 DSL 表达式为 **1200/1200 NaN** —— 属 AGENTS.md
+红线的「静默算错」家族，即 §6.11 复现的 P1-4。
+
+### 方案对比（A 现状 / D 编译+算子对齐 / C 复用 eval 内核，均经完整生产链路实测）
+
+| 维度 | A 现状 exec | D NodeTransformer 对齐 | **C 复用 `_eval_node`（采纳）** |
+|---|---|---|---|
+| 退化数据 vs 手写等价表达式 | ❌ ±inf 伪装值 | ✅ 位级一致 | ✅ 位级一致 |
+| dsl 未来新算子语义 | ❌ 不继承 | ⚠️ 手动同步（需测试锁死；**transformer 不认识的新节点会静默走裸语义**） | ✅ **结构性自动继承** |
+| exec 依赖 | 有 | 有 | **无** |
+| 单宏开销（µs/次，T=1200） | 52.95（语义错） | 65.38 | 71.03（**仅 +9%**，numba 原语占大头，宏稀用无感） |
+| 宏调宏两层（同体公平对比） | — | 21.61 | 29.29（1.36x） |
+
+> 决策前曾预判「C 慢一个量级」，**实测推翻**（1.09x）—— 宏体大头是 numba 原语，
+> ~10 节点的解释开销只占 ~8%。D 数值等价、快 9%，保留为未来备选（本节对拍测试
+> 即切换安全网）。
+
+### 改动（`registry.py`）
+
+- `_compile_macro` 重写：注册期 parse 宏体 + 形参改名（**`_mp_` 前缀**，纵深防御——
+  绑定字典与外部数据变量/SAFE_CONSTANTS 完全隔离，不经 `_eval_node` 的大小写
+  容错路径）+ 求值期闭包复用 `dsl._eval_node`
+- **`_MACRO_NAMESPACE`/`_get_macro_namespace` 硬删除**：宏体经 `_eval_node` 直查
+  `FUNC_REGISTRY`（注册表即唯一真相），P2-N6 增量同步、线程安全阶段约定、
+  `np` 死注入（与宏体校验禁止 `ast.Attribute` 自相矛盾，本就不可达）三件套整类消灭
+- `_validate_macro_body` 新增**宏体调用 arity 注册期拦截**（`_callee_arity`/
+  `_check_macro_call_arity`）：缺参/多参从运行期 TypeError 前移到注册期
+  `DSLSecurityError`；宏 callee 参数个数由 `_infer_params` 推导，原语读签名，
+  变参跳过
+
+### 验证
+
+- `regression_test.py` **28/28**（新增 `test_macro_semantic_parity` —— 宏 vs 手写
+  等价表达式 `tobytes` 位级一致（正常 + 退化）+ 退化全 NaN 断言；
+  `test_macro_body_arity_checked` —— 3 种缺参/多参拦截；`test_p2_n6` 重写为
+  行为断言：热注册可见 / 注销后显式报错，不再引用已删除命名空间）
+- signals/v5 smoke [1]–[7] 全绿；GP51/MCTS2/factor.v6/signal.v5 导入冒烟 OK
+- `is_macro`/`macro_to_str`/`list_macros` API 不变；`__init__` 契约面无改动；
+  GP/MCTS/求值器零适配（宏仍是 Callable 积木）
+
+### 产物（可复跑）
+
+- `tmp/macro_dc_compare_20260930.py` —— A/D/C 三方案对拍 + 性能基准（T1–T5）
+
+---
+
 ## 本轮收尾状态（2026-09-30）
 
 > 本节是**速查索引**，汇总本轮结论与悬留项。详细论证见 §6.5–§6.11。
@@ -1533,8 +1602,9 @@ Phase 1a/1b 把 `expanding_*` 与 `hv` 全部改 numba 后，两个通用 helper
 | P2-25 `ts_ar_resid` 描述 | ✅ 已改 | 由「AR(1)」更正为「AR(p)，默认 5」 |
 | P2-23 `natr` 未初始化内存 | ✅ **已收窄** | 真实行情量级（含停牌 60 天、仙股、低波动）全部确定性正常；仅合成退化数据触发。**判定不影响实盘，无需改动**（§6.10） |
 | P2-14 monitor 样本簿记状态漏项 | ✅ 已修（2026-09-30 审核轮） | `reset` 补 `_samples.clear()`、`top_candidates` 返回拷贝；独立复核 18 项全 PASS（§6.11） |
-| P1-4 / P1-3 独立复现 | ✅ 复现成立（未修） | 宏体除零 inf vs DSL NaN；`_node_depth` 返回 BFS 序号——审核轮 `tmp/audit_recheck.py` 实测复现（§6.11），修复待排期 |
+| P1-4 / P1-3 独立复现 | ✅ **P1-4 已修**（§6.13 宏方案C）；P1-3 复现成立（未修） | P1-4：宏体除零 inf vs DSL NaN 的语义分叉已随 `_compile_macro` 改复用 `_eval_node` 根治（§6.13）；P1-3 `_node_depth` 返回 BFS 序号——审核轮 `tmp/audit_recheck.py` 实测复现，修复待排期 |
 | **复核轮独立对拍（§6.12）** | ✅ 升级再次站得住 | 7448 条 `tobytes` 位级口径：真实数值差 0 / 正常参数异常差 0 / **告警漏报 0**；58 条位级差全部定性 ±0.0 符号位 / NaN payload（IEEE `==` 不可区分） |
+| **宏求值方案C（§6.13）** | ✅ 已落地（`1163701`） | 宏体复用 `_eval_node`，与手写等价表达式位级一致（正常+退化+两层宏）；`_MACRO_NAMESPACE` 三件套删除；arity 注册期拦截；回归 28/28；单宏开销 +9% |
 
 ### 悬而未决
 
