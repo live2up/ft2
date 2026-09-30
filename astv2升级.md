@@ -103,7 +103,7 @@
 | P2-11 | `SubtreeHasher` 交换律不稳定 → 去重失效；与 `_canonicalize_key` 两套签名分歧 | `signature.py:62-106` |
 | P2-12 | 契约文档「首推入口」示例必然报错 | `规范架构.md:580/607` |
 | P2-13 | `ts_quantile(p=NaN)` 静默退化为窗口最小值 | `functions.py:710-715` |
-| P2-14 | `reset()` 不清 `_samples`；`top_candidates` 返回内部 list | `signature.py:239-240` |
+| **P2-14** ✅ | `reset()` 不清 `_samples`；`top_candidates` 返回内部 list —— **已修（2026-09-30 审核轮）**：`reset` 补 `_samples.clear()`；`top_candidates` 返回 `list()` 拷贝。定位改用函数名（原行号 239-240 修复后已漂移） | `signature.py` `reset` / `top_candidates` |
 | P2-15 | `_replace_subtree` 不 deepcopy 入参、不维护位置信息 | `surgery.py:165-198` |
 | P2-16 | `resolve_scope` 不校验变量注册表（`weights` 入口却校验） | `constraints.py:953-961` |
 | P2-17 | 验证侧不校验变量维度（`ts_mean(FOO,20)` 放行） | `constraints.py:749-755` |
@@ -444,7 +444,7 @@ pytest utils/ast/v2/regression_test.py -q
 | P2-11 | **`SubtreeHasher` 交换律不稳定（去重失效）** | `signature.py:62-106`；**实测** `A+B` / `A*B` / `A and B` 反向 → **不同 hash**；根因是先按遍历序分配 `V0/V1` 再排序。`surgery._canonicalize_key` 却是稳定的 → **两套签名分歧** |
 | P2-12 | **契约文档「首推入口」示例必然报错** | `规范架构.md:580/607`、`gp/v51/config.py:143-148` 的 `weights={'volatility':({...},20),'natr':5}` → `ScopeError: 分类 volatility 被两种形态同时声明` |
 | P2-13 | **`ts_quantile(p=NaN)` 静默退化为窗口最小值** | `functions.py:710-715`；**实测** `p=nan` 与 `p=0.0` **输出完全相同** ★ |
-| P2-14 | **`reset()` 不清 `_samples`**（你未提交改动里的状态漏项）；`top_candidates` 返回内部 list | `signature.py:239-240` vs `:170-172`；跨轮复用会把上轮样本混进本轮 |
+| **P2-14** ✅ | **`reset()` 不清 `_samples`**（keep_samples 引入时的状态漏项，2026-09-30 审核轮确认）；`top_candidates` 返回内部 list —— **已修（2026-09-30 审核轮）**：`reset` 补 `_samples.clear()`；`top_candidates` 改 `list(self._samples.get(h, []))` 拷贝。独立复核双 PASS（reset residual=0 / 拷贝后原地修改不再污染，`tmp/audit_recheck.py`）。危害场景（跨轮复用混入上轮样本）随修复消除 | `signature.py` `reset:243` / `top_candidates:222`（原记录行号 239-240 修复后漂移，改用函数名定位） |
 | P2-15 | **`_replace_subtree` 不 deepcopy 入参、不维护位置信息** | `surgery.py:165-198`；跨树共享导致 A 被 B 的改动污染（当前靠调用侧 deepcopy 纪律兜住）；缺 `fix_missing_locations` → `compile()` 直接失败 |
 | P2-16 | **`resolve_scope` 不校验变量注册表**（只有 `fields/weights` 入口校验） | `constraints.py:953-961`；`ScopeSpec(variables={'NOPE'})` 无报错，同语义 `weights_to_scope_spec` 入口却报错 |
 | P2-17 | **验证侧不校验变量维度** | `constraints.py:749-755`；`ts_mean(HIGH,20)` 甚至 `ts_mean(FOO,20)` 都被 `to_syntax_constraint().check` 放行 |
@@ -1409,21 +1409,53 @@ P1-12 的真正价值是：这 6 个原语的**实参个数 / 类型 / 语义此
 
 ---
 
+## 6.11 P2-14 修复：monitor 样本簿记的状态漏项（2026-09-30 审核轮）
+
+### 修复内容
+
+| 问题（P2-14 记录原文） | 修复 | 位置 |
+|---|---|---|
+| `reset()` 不清 `_samples`（keep_samples 引入时的状态漏项） | 补 `self._samples.clear()` | `signature.py` `reset:243` |
+| `top_candidates` 返回内部 list（调用方原地修改会污染样本簿记） | 改 `list(self._samples.get(h, []))` 拷贝 | `signature.py` `top_candidates:222` |
+
+危害场景（跨轮复用把上轮样本混进本轮）随修复消除。
+
+### 定位口径变更
+
+原记录行号 `signature.py:239-240` 在修复后已漂移（`reset` 现于 241-243、`top_candidates` 现于 208-222），P2 两处表格已改用**函数名定位** —— 本条同时是 P3「行号硬编码漂移」的自反示例：**执行记录里的位置信息应随修复同步更新，或一开始就用函数名**。
+
+### 验证
+
+`tmp/audit_recheck.py` 独立复核 **18 项全 PASS**，其中与本条直接相关：
+
+- P2-14 reset：修复后 `residual=0`
+- P2-14 拷贝：调用方原地修改 `top_candidates` 返回值后，再取不再出现污染
+
+同脚本顺带独立复核了本轮 numba 化的核心声明（详见该脚本）：8 个 numba 化原语 vs 逐前缀 numpy 参考 **max|diff|=0**（含 T=2000 pairwise 递归区）、P1-11 溢出告警实测触发、P1-4 宏体除零（inf+原生警告）vs DSL 除零（NaN）分歧复现成立、P1-3 `_node_depth` 返回 BFS 序号（真深度 6 → 返回 20）复现成立。
+
+### 背景
+
+P2-14 的**记录**（本轮自审）与**修复**（审核轮）由不同轮次完成，本节补齐状态。修复由 AI 在独立复核轮执行；修复只覆盖记录的两点，审核未发现记录之外的同类问题。
+
+---
+
 ## 本轮收尾状态（2026-09-30）
 
-> 本节是**速查索引**，汇总本轮结论与悬留项。详细论证见 §6.5–§6.9。
+> 本节是**速查索引**，汇总本轮结论与悬留项。详细论证见 §6.5–§6.11。
 
 ### 已完成并经复测确认
 
 | 项 | 结论 | 证据 |
 |---|---|---|
-| 两轮 numba 优化（8 个原语） | ✅ **保留** | 端到端 2.54x/2.05x（§6.8）；13328 条记录数值逐位一致（§6.9） |
+| 两轮 numba 优化（8 个原语） | ✅ **保留** | 端到端 2.54x/2.05x（§6.8）；13328 条记录数值逐位一致（§6.9）；**审核轮独立对拍再证**：8 原语 vs 逐前缀 numpy 参考 max\|diff\|=0（§6.11） |
 | 池期望成本口径 | ✅ 已修正 | 229.17 → 109.78 ms（§6.5） |
 | `ts_ar_resid` 法方程 numba 化 | ❌ **否决** | 24/24 组高精度基准下现实现更准；退化输入静默全 NaN；趋势数据算错（§6.5.1） |
-| P1-11 丢失的浮点告警 | ✅ 已补回 | 漏报 0、数值 0 差异、开销 0.1–0.3%（§6.7） |
+| P1-11 丢失的浮点告警 | ✅ 已补回 | 漏报 0、数值 0 差异、开销 0.1–0.3%（§6.7）；审核轮实测 1e300 溢出告警触发（§6.11） |
 | P1-12 探针元组传参 | ✅ 已修 | 6 个原语真实路径覆盖，异常差异 84→0；**产品路径本无此 bug**（§6.9） |
 | P2-25 `ts_ar_resid` 描述 | ✅ 已改 | 由「AR(1)」更正为「AR(p)，默认 5」 |
 | P2-23 `natr` 未初始化内存 | ✅ **已收窄** | 真实行情量级（含停牌 60 天、仙股、低波动）全部确定性正常；仅合成退化数据触发。**判定不影响实盘，无需改动**（§6.10） |
+| P2-14 monitor 样本簿记状态漏项 | ✅ 已修（2026-09-30 审核轮） | `reset` 补 `_samples.clear()`、`top_candidates` 返回拷贝；独立复核 18 项全 PASS（§6.11） |
+| P1-4 / P1-3 独立复现 | ✅ 复现成立（未修） | 宏体除零 inf vs DSL NaN；`_node_depth` 返回 BFS 序号——审核轮 `tmp/audit_recheck.py` 实测复现（§6.11），修复待排期 |
 
 ### 悬而未决
 

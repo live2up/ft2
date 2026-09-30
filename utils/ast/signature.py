@@ -212,12 +212,14 @@ class FrequentSubtreeMonitor:
         与 top_frequent 的区别: 附带原始表达式样本 —— 同一 hash 的多个
         不同文本 = 同构异变量 (如 ts_rank(CLOSE,20) 与 ts_rank(OPEN,20)
         结构同构), 多样性本身就是"值得宏化"的证据。
+        [修复] 2026-09-30 P2-14: 返回样本拷贝 (原返回内部 list 引用,
+               调用方原地修改会污染样本簿记)。
         """
         items = sorted(self._freq_table.items(),
                        key=lambda x: x[1], reverse=True)
         if min_count is not None:
             items = [(h, c) for h, c in items if c >= min_count]
-        return [(h, c, self._samples.get(h, [])) for h, c in items[:n]]
+        return [(h, c, list(self._samples.get(h, []))) for h, c in items[:n]]
 
     def is_frequent(self, subtree_hash: str) -> bool:
         return self._freq_table.get(subtree_hash, 0) >= self.threshold
@@ -238,3 +240,4 @@ class FrequentSubtreeMonitor:
 
     def reset(self):
         self._freq_table.clear()
+        self._samples.clear()   # [修复] 2026-09-30 P2-14: 原只清频率表, 样本簿记残留
