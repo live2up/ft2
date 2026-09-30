@@ -4,20 +4,24 @@ utils/ast/v2/registry.py — 注册管理 + 宏引擎 + 变量注册
 =============================================================================
 
 [重构] 2026-07-15 方案E: 统一 register 入口 + 架构分离
+[重构] 2026-09-30 方案C: 宏求值改复用 dsl._eval_node 内核 (不再 exec 编译进
+        独立命名空间) —— 宏体与 DSL 求值层同一份算子实现, 语义演进自动继承。
 
 融合原 _common.py + functions.py 模块9-11 + macros.py 为一个文件。
 
 职责:
   1. 共享数据类 (VarSpec, ParamRange) + 工具函数 (_normalize_data_args, _count_pool_args)
   2. 函数注册 (FunctionSpec, FUNC_REGISTRY, register, register_function, register_macro)
-  3. 宏编译 (_infer_params, _parse_macro_body, _compile_macro) + 查询/注销
+  3. 宏构造 (_infer_params, _validate_macro_body, _compile_macro) + 查询/注销
   4. 变量注册 (_VAR_REGISTRY, is_valid_variable, register_variable)
-  5. 内置注册调用 (~90 原语 + 5 宏)
+  5. 内置注册调用 (~90 原语 + 1 宏 beta)
+     [修正] 2026-09-30: 原写 "5 宏" 系过期数字, 实测仅 beta 1 个
 
 依赖方向 (无循环):
   functions.py (纯原语) ← registry.py ← dsl.py
-  registry.py 单向依赖 functions.py (取原语做 exec namespace + register 调用)
-  _parse_macro_body 延迟导入 dsl.py 的 parse_expression (避免循环)
+  registry.py 单向依赖 functions.py (取原语做 register 调用)
+  _validate_macro_body / _compile_macro 延迟导入 dsl.py 的
+  parse_expression / _eval_node (避免循环)
 =============================================================================
 """
 import ast
@@ -111,10 +115,10 @@ class FunctionSpec:
 
 FUNC_REGISTRY: Dict[str, FunctionSpec] = {}
 FUNC_CATEGORIES: Dict[str, List[str]] = {}
-# [修复] 2026-09-28 P2-N6: 宏命名空间字典前置定义——register() 现需对它做
-#   增量同步, 而下方 90 个内置 register 调用执行于原定义位置(~L466)之前。
-#   语义说明见文件后部「宏编译命名空间」段。
-_MACRO_NAMESPACE: Dict[str, Any] = {}
+# [删除] 2026-09-30 方案C: _MACRO_NAMESPACE 已随 exec 宏编译方案硬删除。
+#   宏体求值经 dsl._eval_node 直查 FUNC_REGISTRY (注册表即唯一真相),
+#   不再存在第二个可失同步的命名空间。历史: 2026-07-16 引入 (隔离注销),
+#   2026-09-28 P2-N6 修增量同步——该缺陷类已被本删除整类消灭。
 # ══════════════════════════════════════════════════════════════════════════
 # [重构] 2026-09-14 分类体系: 技术来源分类 → 8 个场景分类 + 1 隔离标记
 # ══════════════════════════════════════════════════════════════════════════
@@ -246,6 +250,8 @@ def register(name: str, impl, category: str, *,
       - data_vars 参与宏形参推导 (形参名 = data_vars[i].lower(), 与原语签名同构)
       - _validate_macro_body 替代 _parse_macro_body (线程安全, 不修改全局 _VAR_REGISTRY)
       - _compile_macro 用独立 _MACRO_NAMESPACE (不污染 functions 模块)
+        [过时] 2026-09-30 方案C: _MACRO_NAMESPACE 已删除, 宏体经 _eval_node
+        直查 FUNC_REGISTRY (见 _compile_macro docstring)
     """
     name_lower = name.lower()
 
@@ -253,7 +259,7 @@ def register(name: str, impl, category: str, *,
     data_args = _normalize_data_args(data_args, data_vars)
 
     if isinstance(impl, str):
-        # 宏路径: str → Callable (编译后与原语无差别)
+        # 宏路径: str → Callable (构造后与原语无差别)
         params = _infer_params(data_args, param_pool, param_ranges, data_vars)
         _validate_macro_body(impl, params)
         func = _compile_macro(name_lower, params, impl)
@@ -291,12 +297,9 @@ def register(name: str, impl, category: str, *,
         FUNC_CATEGORIES[category] = []
     if name_lower not in FUNC_CATEGORIES[category]:
         FUNC_CATEGORIES[category].append(name_lower)
-    # [修复] 2026-09-28 P2-N6: 增量同步宏命名空间——旧实现仅首个宏注册时
-    #   快照一次, 此后热注册的原语对宏体不可见（宏编译通过、调用期 NameError,
-    #   错误延迟到运行期）。命名空间未初始化时跳过（下次 _get_macro_namespace
-    #   会从 FUNC_REGISTRY 全量快照, 自然包含本条目）。
-    if _MACRO_NAMESPACE:
-        _MACRO_NAMESPACE[name_lower] = func
+    # [删除] 2026-09-30 方案C: 原 P2-N6 的宏命名空间增量同步已随
+    #   _MACRO_NAMESPACE 硬删除——宏体经 _eval_node 直查 FUNC_REGISTRY,
+    #   热注册/注销对既有宏体天然实时可见, 无同步动作可做。
 
 
 # ============================================================
@@ -465,47 +468,19 @@ def _register_builtin_macros() -> None:
 
 
 # ============================================================
-# 宏编译命名空间 (独立于 functions 模块, 支持隔离注销)
-# [新增] 2026-07-16 宏函数不再注入 _functions_mod.__dict__,
-#        避免污染原语模块; 注销时从独立 namespace 清理
+# [删除] 2026-09-30 方案C: 「宏编译命名空间」整段移除
+#   (_MACRO_NAMESPACE / _get_macro_namespace, 2026-07-16 引入)。
+#   旧方案把宏体 exec 成独立命名空间里的 Python 函数, 需要复制 FUNC_REGISTRY
+#   快照 + P2-N6 增量同步 + 线程安全阶段约定三件套来维持一致性, 且
+#   `_MACRO_NAMESPACE['np'] = np` 注入与宏体校验 (禁止 ast.Attribute) 自相
+#   矛盾——宏体永远写不了 np.where, 该注入不可达 (死代码)。方案C 下宏体经
+#   dsl._eval_node 直查 FUNC_REGISTRY: 注册表即唯一真相, 三件套连同注入
+#   整类消失。
 # ============================================================
-#
-# [阶段约定] 2026-07-16 线程安全契约 (使用方必读):
-#   阶段1 (启动期, 单线程): register/register_macro 写入 _MACRO_NAMESPACE
-#                          → 无写竞态, 安全
-#   阶段2 (运行期, 多线程): GP 并行调用 evaluate → FunctionSpec.__call__
-#                          → 只读 _MACRO_NAMESPACE, GIL 保护下安全
-#   禁止: 在阶段2 (GP 运行中) 动态注册新宏 → 会触发写竞态
-#   本约定由使用方保证, 不加运行时 assert (避免过度工程化)。
-
-# [修复] 2026-09-28 P2-N6: 字典本体已前置定义至 FUNC_REGISTRY 旁(L114 附近),
-#   因 register() 的增量同步运行于 90 个内置注册调用期间, 早于本段。
-
-
-def _get_macro_namespace() -> Dict[str, Any]:
-    """获取宏编译命名空间 (延迟初始化, 包含所有原语函数)
-
-    宏体编译时需要访问原语函数 (如 ts_mean/ts_corr),
-    通过复制 FUNC_REGISTRY 的 func 字段到独立 namespace 实现。
-    首次调用时初始化, 后续宏注册共享同一 namespace (支持宏调用宏)。
-
-    [修复] 2026-07-16 从 FUNC_REGISTRY 复制 (用注册名作 key),
-           而非从 functions 模块复制。原语注册名可能与函数对象名
-           不一致 (如 'tanh' 注册名 vs 'safe_tanh' 函数对象名),
-           从 functions 复制会导致宏体引用 'tanh' 时 NameError。
-           从 FUNC_REGISTRY 复制可同时覆盖: 原语/别名/内置宏, 一致性最佳。
-    """
-    if not _MACRO_NAMESPACE:
-        # 用注册名作 key, 覆盖所有原语 + 别名 + 已注册内置宏
-        for k, spec in FUNC_REGISTRY.items():
-            _MACRO_NAMESPACE[k] = spec.func
-        # 补充 numpy (宏体可能用 np.where 等)
-        _MACRO_NAMESPACE['np'] = np
-    return _MACRO_NAMESPACE
 
 
 # ============================================================
-# 宏编译工具 (同文件, 无跨文件调用)
+# 宏构造工具 (主体同文件; dsl 的延迟导入见函数内, 避免循环)
 # ============================================================
 
 _MACRO_NAME_RE = re.compile(r'^[a-z][a-z0-9_]*$')
@@ -543,6 +518,52 @@ def _infer_params(data_args: Optional[int],
     return params
 
 
+def _callee_arity(spec: FunctionSpec):
+    """被调原语/宏的 (最少, 至多) 位置实参个数; 变参签名返回 None (不校验)。
+
+    [新增] 2026-09-30 方案C: 宏体调用 arity 注册期前置校验的支撑。
+    宏 callee 的参数全为必选 (与 exec 时代具名签名一致), 个数由
+    _infer_params 从 spec 声明推导; 原语 callee 读函数签名。
+    """
+    if spec.macro_body is not None:
+        n = len(_infer_params(spec.data_args, spec.param_pool,
+                              spec.param_ranges, spec.data_vars))
+        return n, n
+    try:
+        sig = inspect.signature(spec.func)
+    except (ValueError, TypeError):
+        return None
+    plist = list(sig.parameters.values())
+    if any(p.kind in (inspect.Parameter.VAR_POSITIONAL,
+                      inspect.Parameter.VAR_KEYWORD) for p in plist):
+        return None
+    n_required = sum(1 for p in plist if p.default is inspect.Parameter.empty)
+    return n_required, len(plist)
+
+
+def _check_macro_call_arity(call_node: ast.Call) -> None:
+    """校验宏体内一次函数调用的实参个数 (违规 → DSLSecurityError)。
+
+    [新增] 2026-09-30 方案C: 原宏体缺参/多参的 TypeError 延迟到宏调用期
+    才暴露, 现提前到宏注册期 (失败形态从"运行期炸"变为"注册期报错")。
+    """
+    from .dsl import DSLSecurityError   # 延迟导入 (dsl ← registry 单向依赖)
+    spec = FUNC_REGISTRY[call_node.func.id]
+    arity = _callee_arity(spec)
+    if arity is None:
+        return
+    n_min, n_max = arity
+    n_given = len(call_node.args) + len(call_node.keywords)
+    if n_given < n_min:
+        raise DSLSecurityError(
+            f"宏体调用 '{call_node.func.id}' 实参不足: 给了 {n_given} 个, "
+            f"至少需要 {n_min} 个 (注册期拦截, 原会延迟到宏调用期 TypeError)")
+    if n_given > n_max:
+        raise DSLSecurityError(
+            f"宏体调用 '{call_node.func.id}' 实参过多: 给了 {n_given} 个, "
+            f"至多接受 {n_max} 个 (注册期拦截)")
+
+
 def _validate_macro_body(body: str, params: List[str]) -> None:
     """校验宏体 (线程安全, 不修改全局 _VAR_REGISTRY)
 
@@ -551,6 +572,8 @@ def _validate_macro_body(body: str, params: List[str]) -> None:
       2. AST 安全白名单 (复用 dsl 的节点校验, 跳过变量名校验)
       3. 函数调用必须在 FUNC_REGISTRY
       4. 变量引用必须 ⊆ params (形参) 或 SAFE_CONSTANTS
+      5. [新增] 2026-09-30 方案C: 函数调用实参个数与被调者签名一致
+         (_check_macro_call_arity, 缺参/多参注册期拦截)
 
     与原语的区别:
       原语函数体是 Python 代码, 形参由函数签名决定, 自由变量是 import 的名字。
@@ -595,6 +618,8 @@ def _validate_macro_body(body: str, params: List[str]) -> None:
                         f"宏体引用未注册函数: '{node.func.id}'。"
                         f"可用: {sorted(FUNC_REGISTRY.keys())}"
                     )
+                # [新增] 2026-09-30 方案C: 实参个数校验 (缺参/多参注册期拦截)
+                _check_macro_call_arity(node)
             else:
                 raise DSLSecurityError("宏体只允许直接函数调用")
 
@@ -619,27 +644,52 @@ def _validate_macro_body(body: str, params: List[str]) -> None:
 
 
 def _compile_macro(name: str, params: List[str], body: str) -> Callable:
-    """把宏体编译为 Python 函数, 注入独立 _MACRO_NAMESPACE
+    """把宏体构造为可调用对象 (方案 C: 复用 dsl._eval_node 内核, 不再 exec)
 
-    [重构] 2026-07-16 不再注入 _functions_mod.__dict__, 避免污染原语模块。
-           宏函数驻留 _MACRO_NAMESPACE, 注销时独立清理。
-           宏体可调用所有原语函数 (namespace 初始化时复制) 和已注册宏。
+    [重构] 2026-09-30 方案C (替换 2026-07-16 的 exec 编译方案):
+      - 旧方案把宏体 f-string 成 `def name(params): return <体>` 后 exec 进
+        _MACRO_NAMESPACE, 宏体运算符 (/ ** and or) 走 numpy 裸语义, 与 DSL
+        求值层的 _safe_div / Pow-clip / 逐元素 min-max 语义分叉 (实测:
+        beta 在分母 ts_std≈0 时输出 ±inf 伪装有效值参与下游排名, 而等价
+        DSL 表达式为 NaN —— 即"静默算错"家族)。
+      - 新方案: 注册期 parse 宏体 + 形参改名 (_mp_ 前缀, 纵深防御——绑定
+        字典与外部数据变量/SAFE_CONSTANTS 完全隔离, 不经 _eval_node 的
+        大小写容错路径), 求值期复用 dsl._eval_node 解释。宏体与 DSL
+        求值层**同一份算子实现**: 语义演进自动继承, 无 exec, 报错上下文
+        与手写表达式一致。
+      - 宏调用宏: 宏体内 Call 经 _eval_node 查 FUNC_REGISTRY (注册名小写),
+        注册表即真相, 无第二命名空间可失同步 (P2-N6 缺陷类整类消灭)。
+      - 实测 (tmp/macro_dc_compare_20260930.py): 与手写等价表达式位级一致
+        (正常 + 退化数据 + 两层宏), 单宏解释开销 +9% (71 vs 65 µs, T=1200,
+        numba 原语占大头), 宏稀用时无感。
     """
     if not _MACRO_NAME_RE.match(name):
         raise ValueError(
             f"宏名 '{name}' 不合法, 必须是 snake_case "
             f"(小写字母开头, 仅含 a-z0-9_)"
         )
-    ns = _get_macro_namespace()
+    from .dsl import _eval_node   # 延迟导入 (dsl ← registry 单向依赖)
+    tree = ast.parse(body, mode='eval')
+    param_set = {p.lower() for p in params}
+
+    class _RenameParams(ast.NodeTransformer):
+        def visit_Name(self, node):
+            if isinstance(node.ctx, ast.Load) and node.id.lower() in param_set:
+                return ast.copy_location(
+                    ast.Name(id=f'_mp_{node.id.lower()}', ctx=node.ctx), node)
+            return node
+
+    tree = _RenameParams().visit(tree)
+    body_node = tree.body
+    keys = tuple(f'_mp_{p.lower()}' for p in params)
+
+    def macro_func(*vals):
+        return _eval_node(body_node, dict(zip(keys, vals)))
+
+    macro_func.__name__ = name
     param_list = ', '.join(params)
-    func_src = f"def {name}({param_list}):\n    return {body}"
-    # [显式化] 2026-07-16 exec 副作用: def 语句会把函数对象写入 ns (_MACRO_NAMESPACE),
-    #          使后续注册的宏能通过 name 引用本宏 (宏调用宏的基础)。
-    #          不加显式 ns[name] = func 赋值, 因为 exec 已完成写入, 冗余赋值反而掩盖机制。
-    exec(compile(func_src, f'<macro:{name}>', 'exec'), ns)
-    func = ns[name]
-    func.__doc__ = f"宏: {name}({param_list}) = {body}"
-    return func
+    macro_func.__doc__ = f"宏: {name}({param_list}) = {body}"
+    return macro_func
 
 
 # ============================================================
@@ -670,14 +720,16 @@ def macro_to_str(name: str) -> str:
 
 
 def unregister_macro(name: str) -> bool:
-    """注销宏定义, 返回是否成功"""
+    """注销宏定义, 返回是否成功。
+
+    [更新] 2026-09-30 方案C: 原 _MACRO_NAMESPACE 清理动作随命名空间删除——
+      FUNC_REGISTRY 即唯一注册真相, unregister_function 已覆盖全部清理。
+    """
     name_lower = name.lower()
     spec = FUNC_REGISTRY.get(name_lower)
     if spec is None or spec.macro_body is None:
         return False
     unregister_function(name_lower)
-    # [修复] 2026-07-16 从独立 _MACRO_NAMESPACE 清理, 而非 _functions_mod
-    _MACRO_NAMESPACE.pop(name_lower, None)
     return True
 
 
@@ -854,10 +906,10 @@ def register_macro(
 def unregister_function(name: str) -> bool:
     """注销自定义函数，返回是否成功。
 
-    [修复] 2026-09-28 P2-N4/P2-N6:
-      · 清理全部分类（原 break 只清一个, 覆盖注册过的函数会留幽灵条目,
-        LLM 语法出口会列出已注销函数 → LLM 生成即被 parse 拒绝）
-      · 同步清理宏命名空间（原残留导致已注销函数在宏体内"借尸还魂"）
+    [修复] 2026-09-28 P2-N4: 清理全部分类（原 break 只清一个, 覆盖注册过的
+      函数会留幽灵条目, LLM 语法出口会列出已注销函数 → LLM 生成即被 parse 拒绝）
+    [更新] 2026-09-30 方案C: 原 P2-N6 的宏命名空间同步清理已随
+      _MACRO_NAMESPACE 删除——FUNC_REGISTRY.pop 即完成全部注销。
     """
     name_lower = name.lower()
     removed = FUNC_REGISTRY.pop(name_lower, None) is not None
@@ -865,5 +917,4 @@ def unregister_function(name: str) -> bool:
         for cat_names in FUNC_CATEGORIES.values():
             if name_lower in cat_names:
                 cat_names.remove(name_lower)
-        _MACRO_NAMESPACE.pop(name_lower, None)
     return removed

@@ -6,7 +6,9 @@
   P1-N3  同名大写变量不再漏列 (函数名按调用位置排除, 原按名全局排除误伤 17 个)
   P2-N5  ts_autocorr lag=0 显式拒绝 (原恒返回 1 虚假自相关)
   P2-N4  register 覆盖清旧分类 / unregister 清全部分类
-  P2-N6  宏命名空间增量同步 + 注销清理
+  P2-N6  宏热注册可见性 + 注销不借尸还魂 (2026-09-30 方案C 重写)
+  方案C  宏语义对拍: 宏 = 手写等价 DSL 表达式 (正常+退化位级一致)
+         + 宏体 arity 注册期拦截 (2026-09-30)
   P2-N8  persist NaN 语义对齐 ts_step (窗口 NaN 忽略/冷启动与全 NaN → NaN)
   P2-N20 eval_panel 1D 路径保留 NaN (factor nan_to_num 残留已收口)
   P2-N19 截面排名唯一口径 min 竞争排名 (signals rank_panel 双分裂已收口)
@@ -40,6 +42,7 @@ from utils.ast.v2 import (
 #   版本边界例外走子模块路径 (本文件是唯一有资格深路径 import 的文件)
 from utils.ast.v2.resolver import CsResolver
 from utils.ast.v2.dsl import eval_colwise, cross_sectional_rank, get_variables
+from utils.ast.v2.dsl import DSLSecurityError
 from utils.ast.v2.functions import (
     cs_normalize, cs_quantile, cs_scale, cs_winsorize, ts_quantile,
 )
@@ -254,25 +257,80 @@ def test_p2_n4_register_overwrite_cleans_old_category():
     assert ghosts == [], '注销后幽灵条目残留'
 
 
-def test_p2_n6_macro_namespace_sync():
-    """P2-N6 固化: 热注册原语对宏体立即可见; 注销后宏体不再"借尸还魂" """
+def test_p2_n6_macro_hot_register_visibility():
+    """P2-N6 固化 (2026-09-30 方案C 重写): 宏体经 dsl._eval_node 直查
+    FUNC_REGISTRY——热注册原语对宏体立即可见; 注销后宏体调用该原语显式
+    报错 (exec 时代 _MACRO_NAMESPACE 的"借尸还魂"缺陷类已随删除消灭)。
+
+    旧断言对象 _MACRO_NAMESPACE 已硬删除 (迁移: 行为断言替代状态断言)。"""
     from utils.ast.v2 import register_function, unregister_function
-    from utils.ast.v2.registry import (
-        register_macro, unregister_macro, list_macros, _MACRO_NAMESPACE,
-    )
+    from utils.ast.v2.registry import register_macro, unregister_macro, list_macros
     try:
         register_function('p2n6_prim', lambda x: x * 10, category='math')
         register_macro('p2n6_macro', 'p2n6_prim(x) + 1', 'math')
-        assert 'p2n6_prim' in _MACRO_NAMESPACE, '热注册原语未进宏命名空间'
         got = evaluate(parse_expression('p2n6_macro(CLOSE)'),
                        {'CLOSE': np.array([1.0, 2.0])})
         np.testing.assert_allclose(got, [11.0, 21.0])
         assert unregister_function('p2n6_prim')
-        assert 'p2n6_prim' not in _MACRO_NAMESPACE, '注销后命名空间残留'
+        try:
+            evaluate(parse_expression('p2n6_macro(CLOSE)'),
+                     {'CLOSE': np.array([1.0, 2.0])})
+            raise AssertionError('注销原语后宏体仍可求值 (借尸还魂)')
+        except DSLSecurityError:
+            pass  # 预期: 未注册的函数: p2n6_prim
     finally:
         unregister_macro('p2n6_macro')
         unregister_function('p2n6_prim')
     assert 'p2n6_macro' not in list_macros()
+
+
+def test_macro_semantic_parity():
+    """[新增] 2026-09-30 方案C: 宏与手写等价 DSL 表达式**位级一致**。
+
+    正常用例锁"同一内核"; 退化用例 (分母 ts_std≈0) 锁 safe_div 语义——
+    exec 时代宏体走 numpy 裸除法会输出 ±inf 伪装有效值 (实测 754/1200),
+    本用例防该缺陷类复活 (方案C/D 迁移的安全网)。"""
+    from utils.ast.v2.registry import register_macro, unregister_macro
+    rng = np.random.default_rng(7)
+    x = np.cumsum(rng.standard_normal(300)) + 100.0
+    y = np.cumsum(rng.standard_normal(300)) + 50.0
+    y_const = np.full(300, 50.0)   # 退化列: ts_std=0 → 分母≈0
+    try:
+        register_macro('msc_probe', 'ts_cov(x, y, d) / (ts_std(y, d) ** 2)',
+                       'relation', data_args=2, param_pool=[20])
+        truth_str = ('ts_cov(CLOSE, BENCH_CLOSE, 20) / '
+                     '(ts_std(BENCH_CLOSE, 20) ** 2)')
+        for arr_y in (y, y_const):
+            got = evaluate(parse_expression('msc_probe(CLOSE, BENCH_CLOSE, 20)'),
+                           {'CLOSE': x, 'BENCH_CLOSE': arr_y})
+            ref = evaluate(parse_expression(truth_str),
+                           {'CLOSE': x, 'BENCH_CLOSE': arr_y})
+            assert np.asarray(got, float).tobytes() == \
+                np.asarray(ref, float).tobytes(), '宏 ≠ 手写等价表达式'
+        assert np.isnan(evaluate(
+            parse_expression('msc_probe(CLOSE, BENCH_CLOSE, 20)'),
+            {'CLOSE': x, 'BENCH_CLOSE': y_const})).all(), \
+            '退化数据 (分母≈0) 必须全 NaN (safe_div 语义), 不允许 ±inf 伪装值'
+    finally:
+        unregister_macro('msc_probe')
+
+
+def test_macro_body_arity_checked():
+    """[新增] 2026-09-30 方案C: 宏体内原语调用缺参/多参在注册期拦截
+    (exec 时代为运行期 TypeError, 失败形态前移)。"""
+    from utils.ast.v2.registry import register_macro, unregister_macro
+    for bad_body, why in (('ts_mean(x)', '缺窗口参'),
+                          ('ts_corr(x, y)', '缺窗口参'),
+                          ('ts_cov(x, y, d, d)', '多参')):
+        try:
+            register_macro('mba_probe', bad_body, 'math',
+                           data_args=1, param_pool=[20])
+            raise AssertionError(
+                f'宏体 {bad_body!r} 未被注册期 arity 校验拦截 ({why})')
+        except DSLSecurityError:
+            pass  # 预期拦截
+        finally:
+            unregister_macro('mba_probe')
 
 
 # ============================================================
