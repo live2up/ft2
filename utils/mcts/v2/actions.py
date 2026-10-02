@@ -51,22 +51,28 @@ class ActionSpace(Protocol):
 # ============================================================
 
 def _get_func_arity(func_name: str) -> Optional[Tuple[int, int]]:
+    """函数的 (数据参数数, 离散配置参数数) —— 供「换同元数函数」类动作筛选。
+
+    [重构] 2026-10-02 改读契约面唯一口径 `spec_param_layout`
+    （astv2升级.md §0.5 解读点 #7）。本函数原先自己数 param_pool，与
+    registry / constraints / gp 各写一份 —— 是 P1-15 的成因之一。
+
+    ⚠️ **覆盖边界（防承诺过满）**：本函数**仍不含 param_ranges**。
+       `spec_param_layout` 返回**计数**，而 MCTS 要的是**值域内采样**，需鸭子读
+       `spec.param_ranges` 里 `ParamRange` 对象的 `.min_val/.max_val/.pool`
+       —— 那是 P1-15 的域内采样修复，属**行为变更**，按 astv2 的批次纪律走
+       自己的条目与版本切点，**不混入本次零行为变更批**。
+       即：arity 侧已收敛，值域侧仍欠账，两者别混为一谈。
+    """
     try:
-        from utils.ast.v2 import FUNC_REGISTRY
+        from utils.ast.v2 import FUNC_REGISTRY, spec_param_layout
     except ImportError:
         return None
     spec = FUNC_REGISTRY.get(func_name.lower())
     if spec is None:
         return None
-    n_data = spec.data_args
-    n_window = 0
-    if spec.param_pool:
-        first = spec.param_pool[0]
-        if isinstance(first, (tuple, list)):
-            n_window = len(first)
-        else:
-            n_window = 1
-    return (n_data, n_window)
+    n_data, n_pool, _n_ranges = spec_param_layout(spec)
+    return (n_data, n_pool)
 
 
 def _get_param_candidates(func_name: str, config: ActionConfig) -> list:

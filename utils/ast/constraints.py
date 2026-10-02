@@ -340,7 +340,7 @@ class TypeConstraint(BaseConstraint):
 
     @staticmethod
     def _n_window(spec) -> int:
-        """推导「数据之外的参数」个数 = len(param_pool) + len(param_ranges)
+        """推导「数据之外的参数」个数 = n_pool + n_ranges
 
         [修复] 2026-10-02 P2-30: 原实现**只数 param_pool**，漏算 param_ranges
         （连续参数）。后果是**双向错**:
@@ -348,21 +348,22 @@ class TypeConstraint(BaseConstraint):
           - 少参调用反而放行 —— ts_quantile(CLOSE,20) 通过校验
         即「静默算错」家族, 且宏与原语对担。
 
-        口径对齐 registry._infer_params (data + pool + ranges)。保持零引擎
-        依赖: 仍用 getattr 鸭子取 spec, 不 import registry —— 本文件属外部
-        功能层(见 utils/ast/AI.md「核心边界」), 不得反向依赖 ast.v2 内部件。
+        [重构] 2026-10-02 改调**契约面出口** `spec_param_layout` —— 本文件
+        原先自己写了一份等价推导（鸭子取 param_pool + isinstance + 补
+        param_ranges），是 astv2升级.md §0.5「9 个解读点」里的 #3。逐条修
+        会复发第 6 处，故收敛到此唯一出口。
+
+        **边界合法性**：本文件属**外部功能层**，按「核心边界」不得反向依赖
+        ast.v2 **内部件**（`_infer_params` / `_count_pool_args` 是私有名）。
+        `spec_param_layout` 是**契约面公共名**，外部层 import 契约面是允许的
+        （本文件已消费契约面 5 个名字）。这正是出口必须上契约面的原因。
 
         覆盖现存 4 个带 param_ranges 的 spec: ts_quantile.p / cs_winsorize.std
         / cs_scale.scale / signed_power.exponent (P2-19 的 cs_quantile.q 补
         声明后自动纳入, 无需再改此处)。
         """
-        pool = getattr(spec, 'param_pool', None)
-        n = 0
-        if pool:
-            first = pool[0]
-            n += len(first) if isinstance(first, (tuple, list)) else 1
-        n += len(getattr(spec, 'param_ranges', None) or ())
-        return n
+        _n_data, n_pool, n_ranges = _spec_param_layout(spec)
+        return n_pool + n_ranges
 
     def _infer_type(self, node: ast_module.AST) -> Optional[str]:
         """推断节点输出类型（vector/scalar/boolean），None 表示未知（不判错）
@@ -807,6 +808,16 @@ def _load_registry_sources():
     from utils.ast.v2 import (FUNC_REGISTRY, FUNC_CATEGORIES,
                               VALID_FUNC_CATEGORIES)
     return FUNC_REGISTRY, FUNC_CATEGORIES, VALID_FUNC_CATEGORIES
+
+
+# [新增] 2026-10-02 契约面第 5 个依赖名：读声明的唯一口径
+#   （TypeConstraint._n_window 收敛到它，见「核心边界」—— 外部层可 import
+#    契约面公共名，不得 import ast.v2 私有名，故出口必须是公共名）
+#   惰性导入与 _load_registry_sources 同理由：保持模块级零引擎依赖。
+def _spec_param_layout(spec):
+    """薄转发：把契约面出口包一层，便于本文件内统一调用点与换版。"""
+    from utils.ast.v2 import spec_param_layout
+    return spec_param_layout(spec)
 
 
 def non_searchable_functions() -> FrozenSet[str]:

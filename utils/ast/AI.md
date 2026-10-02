@@ -23,7 +23,9 @@
 | `resolver.py` | ☆ 不需读 | CsResolver 截面嵌套解算 —— **eval_panel 的内部策略，外部不再 import** |
 | `functions.py` | ☆ 不需读 | 纯 numba 实现细节 |
 
-> **[收口] 2026-09-30 契约面**：`v2/__init__.py` 的 `__all__` = 28 个**实证消费**名字（守卫测试 `test_contract_surface_exact` 固化，增删皆红）。
+> **[收口] 2026-09-30 契约面**：`v2/__init__.py` 的 `__all__` = **29** 个**实证消费**名字（守卫测试 `test_contract_surface_exact` 固化，增删皆红）。
+> **[新增] 2026-10-02 第 29 名 `spec_param_layout`** —— 读声明的**唯一口径**：从 `FunctionSpec` 读出 `(数据数, 离散配置数, 连续范围数)`。GP 生成/变异、约束层校验、MCTS 动作空间三处原本各写一份等价推导（astv2升级.md §0.5「9 个解读点」），漏一处就错一处（P2-30 / P1-15 的成因）。**消费方一律调它，不要自己数 `param_pool`。**
+> **覆盖边界**：它返回**计数**，覆盖 arity 类解读；**不含值域语义** —— 取什么具体值仍需读 `spec.param_ranges` 里的 `ParamRange`（MCTS 的 P1-15 域内采样即属此类）。
 > 求值一律经 `eval_panel`；`eval_colwise` / `cross_sectional_rank` / `CsResolver` 属内部件，零消费装饰件（元数据类型/分类查询/宏管理/规范化器）同样移出。
 > 内部件与扩展件仍可经子模块取用：`from utils.ast.v2.registry import FunctionSpec, register_macro, ...`（见 `v2/__init__.py` 文件头迁移表）。
 
@@ -33,7 +35,7 @@
 
 | 文件 | 定位 | 对 ast.v2 的依赖 | 消费方实际怎么用它 |
 |---|---|---|---|
-| `constraints.py` | 范围声明（契约7 `ScopeSpec` / `ConstraintManager`） | 依赖契约面 **4 个名字**：`FUNC_REGISTRY`、`FUNC_CATEGORIES`、`VALID_FUNC_CATEGORIES`、`is_valid_variable` | **15 个公共名** / 8 个模块，**零私有名依赖** ✅ |
+| `constraints.py` | 范围声明（契约7 `ScopeSpec` / `ConstraintManager`） | 依赖契约面 **5 个名字**：`FUNC_REGISTRY`、`FUNC_CATEGORIES`、`VALID_FUNC_CATEGORIES`、`is_valid_variable`、`spec_param_layout` | **15 个公共名** / 8 个模块，**零私有名依赖** ✅ |
 | `surgery.py` | AST 拼接（子树替换 / 规范化 / 频次键） | **零依赖** —— 遍历与深度是内联实现，注释标注「语义对齐 `utils.ast.v2.dsl`」 | **8 个私有名** / 14 个模块，**零公共名被消费** ⚠️ |
 
 **边界含义**：核心只管**自己的原语与算法** + **对外标准化消费接口**。范围声明与 AST 拼接是外部能力，因此**不进核心**，核心也不反向依赖它们。
@@ -41,7 +43,8 @@
 > **「跨版本稳定」的方向性**（易误读，两句分清）：
 > - `surgery.py` → ast.v2：**零依赖**，故可**无条件**跨 ast.v2 版本。
 > - 消费方 → `surgery.py`：**全落在私有名上**，故 surgery 任何重构都会打断 14 个模块（见下节）。
-> - `constraints.py` → ast.v2：只碰契约面那 4 个名字，故其稳定是**有条件**的 —— 成立前提是这 4 个名字跨版本保留。
+> - `constraints.py` → ast.v2：只碰契约面那 **5** 个名字，故其稳定是**有条件**的 —— 成立前提是这 5 个名字跨版本保留。
+>   （第 5 个是 `spec_param_layout`，2026-10-02 新增。**这正是它必须上契约面而非留内部件的原因**：外部层可以 import 契约面公共名，但不能 import `_infer_params` 这类私有名 —— 出口若是私有名，收敛 `TypeConstraint` 就会破坏「核心边界」。）
 
 ### ⚠ `surgery.py` 私有名已被跨层消费（已知契约缺口 · **当前不改代码**）
 

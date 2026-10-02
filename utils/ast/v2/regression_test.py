@@ -493,6 +493,65 @@ def test_type_constraint_arity_with_ranges():
     assert chk('ts_mean(CLOSE)')[0] is False, 'param_pool 路径回归'
 
 
+def test_spec_param_layout_parity():
+    """[新增] 2026-10-02 契约面出口 `spec_param_layout` 的 parity 守卫。
+
+    背景：同一份 FunctionSpec 曾被 9 个解读点各自翻译（astv2升级.md §0.5），
+    P2-30 / P1-15 / P1-17 / P1-2 / P1-16 五条缺陷是**同一个根因的显形**。
+    收敛动作把口径提为契约面公共函数 `spec_param_layout`。
+
+    ⚠️ **本守卫的作用是防出口自己成为第 10 个漂移点**：若将来 `_infer_params`
+    的推导变了而出口没跟上（或反之），这里立刻红，而不是等到某个解读点再次
+    漏算 —— 那正是 P2-30 的成因。
+
+    遍历全部注册 spec，断言出口与参照实现 #1（registry._infer_params 口径）
+    逐项相等。
+    """
+    from utils.ast.v2 import FUNC_REGISTRY, spec_param_layout
+    from utils.ast.v2.registry import _normalize_data_args, _count_pool_args
+
+    assert len(FUNC_REGISTRY) > 0, '注册表为空，守卫形同虚设（空检查恒真）'
+    mismatched = []
+    for name, spec in FUNC_REGISTRY.items():
+        n_data = _normalize_data_args(spec.data_args, spec.data_vars)
+        n_pool = _count_pool_args(spec.param_pool)
+        n_rng = len(spec.param_ranges) if spec.param_ranges else 0
+        got = spec_param_layout(spec)
+        if got != (n_data, n_pool, n_rng):
+            mismatched.append((name, got, (n_data, n_pool, n_rng)))
+    assert not mismatched, (
+        'spec_param_layout 与 registry 参照口径漂移（出口本身成了第 10 个解读点）: '
+        f'{mismatched[:5]}'
+    )
+
+
+def test_spec_param_layout_spotcheck():
+    """[新增] 2026-10-02 出口返回值的基本形状（防全 0 或全 1 的退化实现）。
+
+    parity 守卫防的是「与参照漂移」，本用例防的是「参照本身被改坏」——
+    两者互补。取三类代表：纯 pool / 纯 ranges / pool+ranges 混合。
+    """
+    from utils.ast.v2 import FUNC_REGISTRY, spec_param_layout
+
+    # ts_mean: 1 数据 + 1 离散窗口
+    assert spec_param_layout(FUNC_REGISTRY['ts_mean']) == (1, 1, 0), \
+        spec_param_layout(FUNC_REGISTRY['ts_mean'])
+    # ts_quantile: 1 数据 + 1 窗口 + 1 连续 p
+    assert spec_param_layout(FUNC_REGISTRY['ts_quantile']) == (1, 1, 1), \
+        spec_param_layout(FUNC_REGISTRY['ts_quantile'])
+    # 全库必须存在至少一个带 param_ranges 的 spec（否则 P2-30 的覆盖是空的）
+    with_rng = [n for n, s in FUNC_REGISTRY.items() if s.param_ranges]
+    assert with_rng, '全库无带 param_ranges 的 spec —— ranges 通路无法被验证'
+    # 鸭子取：任何带四属性的对象都应可读（外部层可传自己的 spec）
+    class _FakeSpec:
+        data_args, data_vars, param_pool, param_ranges = 2, None, [(5, 10)], None
+    assert spec_param_layout(_FakeSpec()) == (2, 2, 0), '鸭子取失效'
+    # 字段缺失不崩（外部层可能传精简对象）
+    class _Bare:
+        pass
+    assert spec_param_layout(_Bare()) == (1, 0, 0), '缺字段时未安全回落'
+
+
 # ============================================================
 # P1-N3: 同名变量不再漏列 (函数名按调用位置排除)
 # ============================================================
@@ -574,8 +633,10 @@ def test_path_b_strict_propagates():
 # 契约面守卫 (2026-09-30 收口): __all__ 精确等于白名单
 # ============================================================
 
-# [新增] 2026-09-30 契约面白名单 (= 文件头迁移表执行后的结果, 28 个承诺面名字;
-#   VALID_FUNC_CATEGORIES 经 constraints.py 契约7 实证消费, 留面)
+# [新增] 2026-10-02 契约面白名单 (= 文件头迁移表执行后的结果, 28 个承诺面名字;
+#   VALID_FUNC_CATEGORIES 经 constraints.py 契约7 实证消费, 留面;
+#   [新增] spec_param_layout —— 读声明的唯一口径, 经 constraints.py(外部层)
+#   + gp/v51 + mcts/v2 三处实证消费, 故上契约面而非留内部件)
 _CONTRACT_WHITELIST = {
     # 求值
     'eval_panel', 'evaluate', 'normalize_data_keys',
@@ -591,6 +652,8 @@ _CONTRACT_WHITELIST = {
     'unregister_function', 'unregister_variable',
     'FUNC_REGISTRY', 'FUNC_CATEGORIES', 'SAFE_CONSTANTS',
     'VALID_VAR_PREFIXES', 'VALID_FUNC_CATEGORIES', 'is_valid_variable',
+    # [新增] 2026-10-02 读声明的唯一口径（28→29）
+    'spec_param_layout',
     # LLM 语法出口
     'grammar_spec_compact',
     # 错误类型

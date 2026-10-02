@@ -29,7 +29,7 @@ import inspect
 import re
 import numpy as np
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 # 取原语函数做 exec namespace + register 调用
 from . import functions as _functions_mod
@@ -111,6 +111,54 @@ class FunctionSpec:
 
     def __getattr__(self, name):
         return getattr(self.func, name)
+
+
+# ============================================================
+# [新增] 2026-10-02 读声明的唯一口径（契约面出口，P2-30 的治本动作）
+# ============================================================
+# 背景：同一份 FunctionSpec 曾被 9 个解读点各自翻译（astv2升级.md §0.5）。
+#   其中 #1 registry（参照实现）、#3 TypeConstraint、#4 gp.tree_gen、
+#   #7 mcts.actions 各写了一份「实参布局」推导，漏一处就错一处：
+#     P2-30  TypeConstraint 只数 param_pool，漏 param_ranges（双向错）
+#     P1-15  MCTS 只读 pool，漏 ranges
+#   逐条修会第 6 次复发；把口径提为**契约面公共函数**才是一劳永逸。
+#
+# 为什么必须上契约面（而不是直接暴露 _infer_params）：
+#   constraints.py 属**外部功能层**，按「核心边界」不得反向依赖 ast.v2 内部件
+#   （utils/ast/AI.md「核心边界」节）。外部层可以 import **契约面** 名字，
+#   不能 import `_infer_params` 这类私有名。故出口必须是公共名。
+#
+# 口径（与 _infer_params 同源，勿改）：
+#   n_data  = len(data_vars) if data_vars is not None else (data_args or 1)
+#   n_pool  = len(param_pool[0]) if isinstance(param_pool[0], tuple) else 1
+#   n_rngs  = len(param_ranges)
+def spec_param_layout(spec) -> Tuple[int, int, int]:
+    """从 FunctionSpec 读出实参布局三段计数：`(数据数, 离散配置数, 连续范围数)`。
+
+    [新增] 2026-10-02：**读声明的唯一口径**。GP 生成/变异、约束层校验、
+    MCTS 动作空间三处原本各写一份等价推导（P2-30 / P1-15 即由此而来）。
+
+    Args:
+        spec: `FunctionSpec`，或任何具备 `data_args` / `data_vars` /
+              `param_pool` / `param_ranges` 属性的 spec-like 对象
+              （鸭子取，外部层可传自己的 spec）。
+
+    Returns:
+        `(n_data, n_pool, n_ranges)` 三元组，均为 int。
+
+    ⚠️ **覆盖边界**（防承诺过满）：本函数返回**计数**，覆盖全部 **arity 类**
+       解读点。**不含值域语义** —— 采样/校验某个具体参数该取什么值，仍需读
+       `spec.param_ranges` 里的 `ParamRange` 对象（MCTS 的 P1-15 域内采样
+       即属此类，不是本函数的职责）。
+
+    >>> spec_param_layout(FUNC_REGISTRY['ts_mean'])
+    (1, 1, 0)
+    """
+    n_data = _normalize_data_args(getattr(spec, 'data_args', None),
+                                  getattr(spec, 'data_vars', None))
+    n_pool = _count_pool_args(getattr(spec, 'param_pool', None))
+    n_ranges = len(getattr(spec, 'param_ranges', None) or ())
+    return n_data, n_pool, n_ranges
 
 
 FUNC_REGISTRY: Dict[str, FunctionSpec] = {}

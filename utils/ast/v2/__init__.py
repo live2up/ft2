@@ -116,6 +116,8 @@ from .registry import (
     VALID_VAR_PREFIXES, VALID_FUNC_CATEGORIES, is_valid_variable,
     register, register_function, register_variable,
     unregister_function, unregister_variable,
+    # [新增] 2026-10-02 读声明的唯一口径（§0.5「9 个解读点」的收敛出口）
+    spec_param_layout,
 )
 
 # ── 规格层 (spec.py) ──
@@ -147,6 +149,9 @@ __all__ = [
     'unregister_function', 'unregister_variable',
     'FUNC_REGISTRY', 'FUNC_CATEGORIES', 'SAFE_CONSTANTS',
     'VALID_VAR_PREFIXES', 'VALID_FUNC_CATEGORIES', 'is_valid_variable',
+    # [新增] 2026-10-02 读声明的唯一口径 —— 引擎与约束层都从这里读参数布局,
+    #   不再各写一份 (P2-30 的治本动作)。外部功能层 constraints.py 亦可消费。
+    'spec_param_layout',
 
     # ── LLM 语法出口 ──
     'grammar_spec_compact',

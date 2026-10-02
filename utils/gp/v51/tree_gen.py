@@ -13,6 +13,8 @@ from typing import Dict, Optional
 
 from utils.ast.v2 import ast_depth, walk_nodes
 from utils.ast.v2 import make_var, make_const, make_compare, make_boolop, make_ifexp, make_unaryop
+# [新增] 2026-10-02 参数布局改读契约面唯一口径（astv2升级.md §0.5 解读点 #4）
+from utils.ast.v2 import spec_param_layout
 from .config import (
     GP_VARIABLES, GP_CONSTANTS,
     TreeGenConfig, get_full_default_weights,
@@ -109,11 +111,16 @@ def _build_call_args(cfg: TreeGenConfig, spec, depth: int) -> list:
     args = []
 
     # 1. 数据参数: data_vars 优先 (固定变量), 否则按 data_args 生成子树
+    #    [重构] 2026-10-02 计数改读契约面出口 spec_param_layout（解读点 #4）。
+    #      原写 `range(spec.data_args)`：data_args 为 None 时崩、data_vars==[]
+    #      时与 _mutate_param 算出的偏移不一致（潜在线径分歧，当前 90 个 spec
+    #      无这两种形态，故本批零行为变更）。
     if spec and spec.data_vars:
         for v in spec.data_vars:
             args.append(make_var(v))
     elif spec:
-        for _ in range(spec.data_args):
+        n_data, _n_pool, _n_rng = spec_param_layout(spec)
+        for _ in range(n_data):
             args.append(_grow_tree(cfg, depth - 1, prefer_variable=True))
     else:
         args.append(_grow_tree(cfg, depth - 1, prefer_variable=True))
@@ -340,13 +347,10 @@ def _mutate_param(cfg: TreeGenConfig, tree: ast.Expression, max_depth: int = 4) 
     if call_node is not None:
         spec = _get_func_spec(call_node.func.id)
         if spec:
-            # 计算参数布局: [data_args...] [param_pool_args...] [param_ranges_args...]
-            n_data = len(spec.data_vars) if spec.data_vars else spec.data_args
-            n_pool = 0
-            if spec.param_pool:
-                sample = spec.param_pool[0]
-                n_pool = len(sample) if isinstance(sample, tuple) else 1
-
+            # [重构] 2026-10-02 参数布局改读契约面唯一口径 spec_param_layout
+            #   （astv2升级.md §0.5 解读点 #4）。本函数原先自己算 n_data/n_pool
+            #   两处，与 registry / constraints / mcts 各写一份 —— 逐条修会复发。
+            n_data, n_pool, _n_rng = spec_param_layout(spec)
             pool_start = n_data
             pool_end = pool_start + n_pool
             constraint_start = pool_end
