@@ -1,7 +1,8 @@
 # utils/gp v51 — 组件化架构评估与升级方案
 
 > 建档：2026-09-30
-> 补记：2026-10-02 新增 §5「与 astv2 技术债的交叉」（含 §5.6 ast v2 独立性与完善度核验）；同轮更正 P-3①（协议形态原记为缺陷，实为正确，探针注释沿用了同一错误认知）与三处「四断裂点」口径、附录 `26/26`→`32/32`，并把 **Phase 0 扩为仓库级**。新增条目标 `[实测]`。
+> 补记：2026-10-02 新增 §5「与 astv2 技术债的交叉」（含 §5.6 ast v2 独立性与完善度核验）；同轮更正 P-3①（协议形态原记为缺陷，实为正确，探针注释沿用了同一错误认知）与三处「四断裂点」口径、附录 `26/26`→`34/34`，并把 **Phase 0 扩为仓库级**。新增条目标 `[实测]`。
+> **同日落地两批**：Phase 0-1（`655aefe` 补 `utils/__init__.py`，P1-8 修掉）与 ast v2 主线批（`c606d28` `spec_param_layout` 上契约面，解读点 #3/#4/#7 收敛，parity 90/90 零行为变更）。§5.6 中「pytest 收集 ERROR」与「32/32」两处为**修复前写的**，已回填。
 > 对象：`utils/gp/v51/`（组件化 GP，13 个文件，2957 行；`engine.py` 402 行）
 > 体例对齐 [[astv2升级.md]]：所有结论附实测依据，数值标注测量日期，附录给复现命令。
 
@@ -326,14 +327,14 @@ astv2 把 `gp/v51/engine.py:175` 列为 P2-31 的位置之一。两点实测出�
 
 #### 完善度：功能完善，验证层近乎裸奔
 
-**功能层站得住**：90 原语全池可求值；**回归套件直接跑 32/32 全通过**；三轮 numba 化 7448 条逐位对拍零差异；导入层干净。
+**功能层站得住**：90 原语全池可求值；**回归套件 34/34 全通过**（32 条存量 + Phase 0d 新增 2 条守卫）；三轮 numba 化 7448 条逐位对拍零差异；导入层干净。
 
 **验证层（实测）**：
 
 | 项 | 状态 |
 |---|---|
 | 8 个静态护栏（mypy / ruff / pyproject / pre-commit / CI） | **全部缺失** 🔴 |
-| 回归套件 pytest 收集 | **ERROR，零测试收集** 🔴 |
+| 回归套件 pytest 收集 | ✅ **已修同日**（commit `655aefe`，Phase 0-1 落地）：收集 0 → 34，34 passed。**本行原记「ERROR，零测试收集」，写于修复前** |
 | 探针入库 | `git ls-files tmp/` → **0 个** 🔴 |
 | 原语覆盖 | 15/90 = **16.7%** |
 | 发布目录残留 | `utils/ast/v2/tmp/` **12 个脚本** + `审核报告.md` **61 KB** 🔴 |
@@ -485,9 +486,9 @@ export NUMBA_CACHE_DIR="$TEMP/nbcache-ft2"
 export NUMBA_CACHE_LOCATOR_CLASSES='numba.core.caching.UserProvidedCacheLocator'
 
 # 回归套件（改任何东西后必跑）
-python utils/ast/v2/regression_test.py            # 期望 32/32 通过（2026-10-02 实测）
-#   [更正] 原写 26/26 —— 已被 astv2 P1-13 那批（2026-10-02）推到 32/32
-#   ⚠️ pytest 收集失败（P1-8 根因 = utils/ 缺 __init__.py，见 §5.6），故只能直接跑
+python utils/ast/v2/regression_test.py            # 期望 34/34 通过（32 存量 + 2 守卫）
+#   [更正] 原写 26/26 → 32/32 → 现 34/34（Phase 0-1 与 Phase 0d 两批各推一次）
+#   ✅ pytest 路径现可用（Phase 0-1 已修 P1-8：补 utils/__init__.py）
 
 # §3.1 验证机制缺失
 ls mypy.ini pyproject.toml setup.cfg ruff.toml .pre-commit-config.yaml .github/workflows 2>&1
