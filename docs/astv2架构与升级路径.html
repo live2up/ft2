@@ -1,0 +1,560 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ast v2 架构、求值逻辑与升级路径</title>
+<style>
+:root{
+  --bg:#f6f7f9; --card:#fff; --ink:#1c2430; --mut:#6b7686; --line:#dfe4ea;
+  --ok:#1a7f4b; --ok-bg:#e8f6ee; --warn:#9a6700; --warn-bg:#fdf6e3;
+  --todo:#5b6472; --todo-bg:#eef0f3; --dec:#b42318; --dec-bg:#fdecea;
+  --l0:#5b3ec8; --l1:#2b6cb0; --l2:#2c7a6b; --l3:#b45309; --l4:#7a3ea8;
+  --ext:#5b6472;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);
+  font:15px/1.72 -apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif}
+code,.mono{font-family:ui-monospace,SFMono-Regular,Consolas,"Liberation Mono",monospace;font-size:.89em}
+.wrap{max-width:1180px;margin:0 auto;padding:0 20px 90px}
+
+/* ── header ── */
+header{background:linear-gradient(135deg,#1c2430,#33415c);color:#fff;padding:44px 0 34px;margin-bottom:26px}
+header .wrap{padding-bottom:0}
+header h1{margin:0 0 8px;font-size:29px;letter-spacing:.3px}
+header p{margin:0;opacity:.8;font-size:14px}
+.badges{margin-top:18px;display:flex;flex-wrap:wrap;gap:8px}
+.badge{background:rgba(255,255,255,.14);border:1px solid rgba(255,255,255,.2);
+  padding:4px 11px;border-radius:20px;font-size:12.5px}
+
+/* ── nav ── */
+nav{position:sticky;top:0;z-index:20;background:rgba(246,247,249,.96);
+  backdrop-filter:blur(6px);border-bottom:1px solid var(--line);margin-bottom:26px}
+nav .wrap{padding:9px 20px;display:flex;flex-wrap:wrap;gap:5px}
+nav a{color:var(--mut);text-decoration:none;font-size:13px;padding:4px 10px;border-radius:6px}
+nav a:hover{background:var(--card);color:var(--ink)}
+
+/* ── section ── */
+section{margin-bottom:34px;scroll-margin-top:60px}
+h2{font-size:20px;margin:0 0 4px;padding-bottom:8px;border-bottom:2px solid var(--line)}
+h2 .n{color:var(--mut);font-weight:600;margin-right:8px}
+h3{font-size:15.5px;margin:22px 0 8px;color:#2c3543}
+.lead{color:var(--mut);font-size:13.5px;margin:0 0 16px}
+
+/* ── cards ── */
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px 18px;margin-bottom:14px}
+.metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(118px,1fr));gap:10px;margin-bottom:8px}
+.metric{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:13px 15px;text-align:center}
+.metric b{display:block;font-size:24px;line-height:1.25}
+.metric span{font-size:12px;color:var(--mut)}
+
+/* ── layer stack ── */
+.stack{display:flex;flex-direction:column;gap:7px}
+.layer{border-radius:9px;padding:12px 15px;border:1px solid;position:relative}
+.layer .tag{display:inline-block;font-size:11px;font-weight:700;padding:2px 8px;border-radius:5px;margin-bottom:5px;
+  background:rgba(255,255,255,.72)}
+.layer .ttl{font-weight:650;font-size:14.5px}
+.layer .files{margin-top:7px;font-size:12.3px;color:#43506180;font-family:ui-monospace,Consolas,monospace}
+.lv0{background:#efeaff;border-color:#c9b8f5;color:var(--l0)}
+.lv1{background:#e7f0fb;border-color:#a8c9ee;color:var(--l1)}
+.lv2{background:#e4f4f0;border-color:#97d0c3;color:var(--l2)}
+.lv3{background:#fdf0e0;border-color:#efc493;color:var(--l3)}
+.lv4{background:#f4eafa;border-color:#cfa9e6;color:var(--l4)}
+.lvx{background:#eef0f3;border-color:#ccd2da;color:var(--ext)}
+.arrow{text-align:center;color:var(--mut);font-size:17px;line-height:1;margin:1px 0}
+
+/* ── flow ── */
+.flow{background:#10151d;border-radius:11px;padding:20px;color:#d7dee8;font-size:13.3px;
+  font-family:ui-monospace,Consolas,monospace;overflow-x:auto;line-height:1.62}
+.flow .k{color:#7ee0c0}.flow .s{color:#ffd479}.flow .c{color:#7fb4f5}
+.flow .w{color:#ff9a8a}.flow .d{color:#8b95a5}.flow .h{color:#fff;font-weight:700}
+.flow .step{color:#fff}
+
+/* ── tables ── */
+table{width:100%;border-collapse:collapse;background:var(--card);border-radius:10px;
+  overflow:hidden;border:1px solid var(--line);font-size:13.4px;margin-bottom:12px}
+th{background:#eef1f5;text-align:left;padding:9px 12px;font-weight:650;color:#3a4453;
+  border-bottom:1px solid var(--line);white-space:nowrap}
+td{padding:8px 12px;border-bottom:1px solid #eef0f3;vertical-align:top}
+tr:last-child td{border-bottom:none}
+tbody tr:hover{background:#fafbfc}
+td code{background:#eef1f5;padding:1px 5px;border-radius:4px}
+
+/* ── pills ── */
+.p{display:inline-block;font-size:11.5px;font-weight:650;padding:2px 8px;border-radius:20px;white-space:nowrap}
+.p-ok{background:var(--ok-bg);color:var(--ok)}
+.p-part{background:var(--warn-bg);color:var(--warn)}
+.p-todo{background:var(--todo-bg);color:var(--todo)}
+.p-dec{background:var(--dec-bg);color:var(--dec)}
+.p-info{background:#e8eefb;color:#2b5fa8}
+
+.note{border-left:3px solid;padding:11px 14px;border-radius:0 8px 8px 0;margin:12px 0;font-size:13.6px}
+.note-w{background:var(--warn-bg);border-color:var(--warn);color:#6b4c00}
+.note-d{background:var(--dec-bg);border-color:var(--dec);color:#7a1a12}
+.note-i{background:#e9f0fb;border-color:#2b6cb0;color:#1e4a80}
+.note-ok{background:var(--ok-bg);border-color:var(--ok);color:#0f5733}
+.note b{font-weight:700}
+
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+@media(max-width:820px){.grid2{grid-template-columns:1fr}}
+.chip{display:inline-block;background:#eef1f5;border:1px solid var(--line);border-radius:5px;
+  padding:1px 7px;margin:2px 3px 2px 0;font-size:12px;font-family:ui-monospace,Consolas,monospace}
+.chip.diag{background:var(--dec-bg);border-color:#f0b4ae;color:#8a1c13}
+ul{margin:6px 0;padding-left:22px}li{margin:3px 0}
+footer{color:var(--mut);font-size:12.5px;text-align:center;padding:26px 0 0;border-top:1px solid var(--line);margin-top:34px}
+</style>
+</head>
+<body>
+
+<header><div class="wrap">
+  <h1>ast v2 架构 · 求值逻辑 · 升级路径</h1>
+  <p>utils/ast/v2 &nbsp;—&nbsp; 规格层 / 语法层 / 原语层 / 编排层 / 门面层，加三级外部功能层</p>
+  <div class="badges">
+    <span class="badge">90 原语</span><span class="badge">9 分类（8 场景 + diagnostic）</span>
+    <span class="badge">契约面 29 名</span><span class="badge">核心 5319 行</span>
+    <span class="badge">94 个 @njit</span><span class="badge">数据快照 2026-10-02</span>
+  </div>
+</div></header>
+
+<nav><div class="wrap">
+  <a href="#arch">① 分层架构</a><a href="#eval">② 求值逻辑</a><a href="#cat">③ 原语分类</a>
+  <a href="#consumer">④ 消费方</a><a href="#contract">⑤ 契约面</a><a href="#single">⑥ 单一真相</a>
+  <a href="#path">⑦ 升级路径</a><a href="#todo">⑧ 待办</a><a href="#bug">⑨ 已知缺陷</a><a href="#cmd">⑩ 复现</a>
+</div></nav>
+
+<div class="wrap">
+
+<section id="arch">
+<h2><span class="n">①</span>分层架构</h2>
+<p class="lead">依赖方向单一：<b>外部层 → 核心</b>，核心不反向依赖外部层。消费方一律经 <code>utils.ast.v2</code> 顶层。</p>
+
+<div class="metrics">
+  <div class="metric"><b>5</b><span>核心分层</span></div>
+  <div class="metric"><b>3</b><span>外部功能层</span></div>
+  <div class="metric"><b>5319</b><span>核心行数</span></div>
+  <div class="metric"><b>2078</b><span>外部层行数</span></div>
+  <div class="metric"><b>29</b><span>契约面</span></div>
+  <div class="metric"><b>0</b><span>主线深路径违规</span></div>
+</div>
+
+<div class="stack">
+  <div class="layer lv0"><span class="tag">消费方</span>
+    <div class="ttl">signals/v5 · factor/v6 · GP v51 · MCTS v2 · LLM 语法出口</div>
+    <div class="files">from utils.ast.v2 import &lt;29 个契约面名字&gt; &nbsp;—&nbsp; 禁 utils.ast.v2.&lt;子模块&gt; 深路径</div></div>
+  <div class="arrow">▼</div>
+
+  <div class="layer lv1"><span class="tag">① 门面层 54 行</span>
+    <div class="ttl">runtime.py &nbsp;·&nbsp; eval_panel(tree, data, ranked=, strict=)</div>
+    <div class="files">消费方唯一入口：维度分流 / NaN 政策 / cs_ 派发 / 截面排名<br>
+      收口前有 5 条手写求值路径 → 三轮审核的 P1-N1/N2、P2-N19/N20 全部落于此</div></div>
+  <div class="arrow">▼</div>
+
+  <div class="layer lv2"><span class="tag">② 编排层 266 行</span>
+    <div class="ttl">resolver.py &nbsp;·&nbsp; CsResolver.resolve</div>
+    <div class="files">单遍 bottom-up AST 变换；自动发现 cs_* 前缀，处理任意深度嵌套<br>
+      截面排名唯一口径 _cs_rank_core（min 竞争排名 (0,1]，全 NaN 行 → NaN）</div></div>
+  <div class="arrow">▼ 分叉：一侧走求值，一侧走造树</div>
+
+  <div class="grid2">
+    <div class="layer lv2"><span class="tag">③ 语法层 621 行</span>
+      <div class="ttl">dsl.py</div>
+      <div class="files">parse_expression（白名单/黑名单 + 深度≤30 + 节点数≤500）<br>
+        evaluate（1D 递归）· eval_colwise（面板逐列）<br>
+        ast_depth（深度计算的唯一实现，P3-N11 统一）</div></div>
+    <div class="layer lv4"><span class="tag">④ 规格层 467 行</span>
+      <div class="ttl">spec.py</div>
+      <div class="files">AstExpression 基类（解析 + 自省）<br>
+        make_var / make_const / make_compare … 类型安全建树器<br>
+        grammar_spec_compact（LLM 语法出口）</div></div>
+  </div>
+  <div class="arrow">▼</div>
+
+  <div class="layer lv3"><span class="tag">⑤ 原语 + 变量层</span>
+    <div class="ttl">registry.py 1025 行 · functions.py 2570 行 · descriptions.py 148 行</div>
+    <div class="files">
+      registry：FunctionSpec / FUNC_REGISTRY（单一事实来源）/ 宏引擎 / 变量表<br>
+      <b style="color:#7a1c13">spec_param_layout()</b> — 读声明的唯一口径（2026-10-02 新增，契约面第 29 名）<br>
+      functions：90 个原语的纯计算实现，94 个 @njit（53 个裸 njit 无 cache）<br>
+      descriptions：描述集中表，GP/LLM 语义的唯一来源（100% 覆盖）</div></div>
+
+  <div class="arrow" style="margin-top:14px">═══ 核心边界（2026-09-30 定）以下不进核心 ═══</div>
+
+  <div class="layer lvx"><span class="tag">外部功能层 1414 行</span>
+    <div class="ttl">constraints.py &nbsp;·&nbsp; 范围声明 ScopeSpec + 分级 ConstraintManager</div>
+    <div class="files">依赖契约面 <b>5</b> 个名字（FUNC_REGISTRY / FUNC_CATEGORIES / VALID_FUNC_CATEGORIES /
+      is_valid_variable / <b>spec_param_layout</b>）· <b>零私有名依赖</b> ✅<br>
+      ⚠️ 反向依赖 ast.v2 ⇒ 存在<b>包级</b>循环；当前<b>文件级无环</b>（只有测试碰它），是雷不是 bug</div></div>
+
+  <div class="layer lvx"><span class="tag">外部功能层 421 行</span>
+    <div class="ttl">surgery.py &nbsp;·&nbsp; AST 拼接（子树替换 / 化简 / 签名）</div>
+    <div class="files"><b>零依赖</b>（遍历与深度内联实现）· 可无条件跨版本 ✅<br>
+      ⚠️ 但 8 个<b>私有名</b>被 14 个模块消费、公共 API <b>零消费</b>（P2-20）</div></div>
+
+  <div class="layer lvx"><span class="tag">外部功能层 243 行</span>
+    <div class="ttl">signature.py &nbsp;·&nbsp; SubtreeHasher + FrequentSubtreeMonitor</div>
+    <div class="files">零依赖 ✅ · 但频繁子树监控 <b>从未工作过</b>（P2-31，AI.md 已向 LLM 承诺）</div></div>
+</div>
+</section>
+
+<section id="eval">
+<h2><span class="n">②</span>求值逻辑 —— 一条表达式从字符串到面板</h2>
+<p class="lead">以 <code>"cs_rank(ts_roc(CLOSE, 20))"</code> + panel <code>{CLOSE:(T,N), …}</code> 为例。</p>
+
+<div class="flow">
+<span class="h">"cs_rank(ts_roc(CLOSE, 20))"</span>  +  panel {CLOSE:(T,N), …}
+  │
+  ▼
+<span class="step">┌─ parse_expression  (dsl.py) ──────────────────────────────────┐</span>
+│  ast.parse(mode=<span class="s">'eval'</span>)                            <span class="d">← Python AST</span>       │
+│    ↓                                                                 │
+│  <span class="k">_check_node_safety</span>  <span class="c">三道闸</span>                                      │
+│    ① 白名单 —— 函数名必须在注册表 / 合法变量前缀                    │
+│    ② 黑名单 —— 禁裸 math / 危险属性 / <span class="s">__</span> 开头                  │
+│    ③ 递归**全节点</span>（非只看根）                                  │
+│    ↓                                                                 │
+│  <span class="k">_check_complexity</span>   深度 ≤ 30 · 节点数 ≤ 500        │
+└─────────────────────────────────────────────────────────────────┘
+  │  ast.Expression
+  ▼
+<span class="step">┌─ eval_panel (runtime.py)  =  CsResolver().resolve ────────────┐</span>
+│  ① <span class="c">维度分流</span>   任一 2D ⇒ 面板路径 (T,N)；全 1D ⇒ 直接 1D          │
+│  ② <span class="c">NaN 政策</span>   保留 NaN，仅 inf → NaN（WQ101）                │
+│  ③ <span class="c">cs_ 派发</span>   单遍 bottom-up 改写 AST                        │
+│        cs_rank(ts_roc(CLOSE,20))                                  │
+│           ↓ 识别 cs_ 前缀，<span class="w">剥离最外层</span>                              │
+│         ts_roc(CLOSE,20) → 求值 → 套 rank 变换 → 回填                │
+│        （嵌套 cs_scale(cs_rank(x)) 同样单遍处理）                     │
+│  ④ ranked=True：最终再做一次截面排名，替代外层 cs_rank            │
+│  ⑤ strict=False：失败列置 NaN（批量搜索默认，<span class="w">不中断</span>）             │
+└─────────────────────────────────────────────────────────────────┘
+  │  逐列 → dsl.eval_colwise → dsl.evaluate(1D)
+  ▼
+<span class="step">┌─ 内核求值 ──────────────────────────────────────────────────┐</span>
+│  <span class="s">spec_param_layout(spec)</span> → (n_data, n_pool, n_ranges)          │
+│      ↓ 按三段顺序组装实参                                            │
+│  <span class="k">[数据…]</span> ← data_vars 固定变量 / 或递归生成子树                  │
+│  <span class="k">[离散…]</span> ← param_pool 抽选（支持元组展开，macd = (12,26,9)）  │
+│  <span class="k">[连续…]</span> ← param_ranges 采样（pool / min..max / dtype）        │
+│      ↓                                                              │
+│  functions.py 内核（94 个 @njit）逐列执行                            │
+│  <span class="w">⚠️ P1-17：ParamRange 声明了域，内核零校验 ← 静默算错家族</span>       │
+└─────────────────────────────────────────────────────────────────┘
+  │
+  ▼
+ ndarray (T,N)  →  GP fitness / signals 信号 / factor 面板
+</div>
+
+<div class="note note-d">
+<b>失败形态的口子。</b> <code>evaluate()</code> 是契约面公开 API、docstring 写「仅限 1D」，但传 2D <b>不报错</b>——
+ts_* 会沿错误轴滑窗，静默出错。实测同一种错误会给出 <b>4 种不同报错</b>（talib「wrong dimensions」/ numba
+<code>TypingError</code> / <code>_expanding 只接受 1D</code> / <code>truth value ambiguous</code>）。
+正确入口是 <code>eval_panel</code>。见 <b>P2-29</b>。
+</div>
+</section>
+
+<section id="cat">
+<h2><span class="n">③</span>90 个原语 —— 按「搜索场景」分类</h2>
+<p class="lead">分类 = 用户说「我要什么」，不是「怎么实现的」。2026-09-14 由「技术来源分类」改为「8 场景 + diagnostic 隔离标记」。</p>
+
+<table>
+<tr><th>分类</th><th>数量</th><th>说明与代表</th></tr>
+<tr><td><b>math</b></td><td>18</td><td>abs · log · sqrt · sin · tanh · signed_power …（1 数据 + 0~1 参）</td></tr>
+<tr><td><b>stats</b></td><td>14</td><td>ts_mean · ts_sum · ts_median · ts_skew · ts_kurt · ts_quantile · expanding_*</td></tr>
+<tr><td><b>trend</b></td><td>13</td><td>ts_slope · ts_intercept · ts_predict · ema · wma · dema · kama · adx</td></tr>
+<tr><td><b>relation</b></td><td>12</td><td>ts_corr · ts_cov · ts_autocorr · reg_slope · reg_resid · ts_ar_resid · persist</td></tr>
+<tr><td><b>location</b></td><td>9</td><td>ts_max · ts_min · ts_rank · ts_argmax · ts_argmin · ts_scale · ts_av_diff</td></tr>
+<tr><td><b>volatility</b></td><td>9</td><td>ts_std · ts_var · stddev · var · atr · atr_sma · natr · bb_width · hv</td></tr>
+<tr><td><b>momentum</b></td><td>8</td><td>ts_delta · ts_roc · logret · macd · cci · amt_ratio · vol_ratio</td></tr>
+<tr><td><b>cross_section</b></td><td>6</td><td>cs_rank · cs_zscore · cs_scale · cs_winsorize · cs_normalize · cs_quantile —— 截面变换，<b>唯一口径</b></td></tr>
+<tr><td><b>diagnostic</b></td><td>1</td><td>granger_f —— <b>隔离，永不进搜索池</b>；但宏可夹带它绕过隔离（P2-32）</td></tr>
+</table>
+
+<div class="note note-i">
+<b>参数按性质分三段。</b> 离散窗口走 <code>param_pool</code>（65 个）· 连续参数走 <code>param_ranges</code>（4 个）· 无参 24 个。
+<code>spec_param_layout</code> 把这三段读成 <code>(n_data, n_pool, n_ranges)</code>——<b>计数</b>，不含值域语义。
+</div>
+
+<div class="note note-w">
+<b>P0-2 性能已两轮收敛。</b> 8 个慢原语改 numba 且<b>逐位一致</b>（Phase 1a 5 个 41–967x，Phase 1b 3 个 3.5–77x）。
+全池期望成本 229.17 ms → <b>109.78 ms（2.09x）</b>，按 GP 真实采样分布端到端 <b>2.54x（均值）/ 2.05x（中位）</b>。
+<code>ts_ar_resid</code> 一条占 82.28%，但其 numba 化路线<b>已实测否决</b>（法方程单向精度退化），QR 路线记 P2-24。
+</div>
+</section>
+
+<section id="consumer">
+<h2><span class="n">④</span>ast v2 与外部消费的联系</h2>
+<p class="lead">主线消费端 <b>100% 走顶层</b>，深路径导入只在包内测试与 <code>tmp/</code>。</p>
+
+<table>
+<tr><th>消费方</th><th>消费什么</th><th>当前适配度</th></tr>
+<tr>
+ <td><b>factor/v6</b></td>
+ <td><code>FactorExpression</code> → <code>eval_panel(ranked=True)</code> → <code>FacEngine.backtest</code></td>
+ <td><span class="p p-ok">良好</span> 全链路经门面</td>
+</tr>
+<tr>
+ <td><b>signals/v5</b></td>
+ <td><code>stateful_signal</code> → <code>AstExpression</code> → <code>eval_panel</code>（1D 路径）</td>
+ <td><span class="p p-ok">良好</span> 但 <code>signals/AI.md</code> 写「88 原语」，实测 <b>90</b>（计数漂移）</td>
+</tr>
+<tr>
+ <td><b>GP v51</b></td>
+ <td>契约7 <code>ScopeSpec</code> 生成侧 + <code>SyntaxConstraint</code> 验证侧（<b>双道闸</b>）<br>
+     <code>spec_param_layout</code> 生成实参布局 + 变异偏移</td>
+ <td><span class="p p-part">部分</span> 双道闸闭合；变量闭集在<b>软偏置入口</b>分叉（P2-36）；<b>同 seed 不可复现</b>（P1-18）</td>
+</tr>
+<tr>
+ <td><b>MCTS v2</b></td>
+ <td><code>ActionConfig.from_scope</code>（<b>只取集合档</b>，丢弃 <code>_resolved</code>）<br>
+     <code>spec_param_layout</code> 取 arity（<b>值域采样仍欠账</b>，P1-15）</td>
+ <td><span class="p p-dec">未适配</span> <code>cm</code> 默认 <code>None</code> ⇒ 验证侧<b>恒不执行</b>；<code>add_condition</code> 硬编码 3 个函数（P1-14，实测越界 57.6%）</td>
+</tr>
+<tr>
+ <td><b>LLM 出口</b></td>
+ <td><code>grammar_spec_compact</code>（真正喂 LLM 的语法表）</td>
+ <td><span class="p p-part">部分</span> <code>granger_f</code> 与普通原语<b>并列无隔离标注</b>；<b>参数值域零强制</b>（P1-17）⇒ LLM 写出的越界调用必炸</td>
+</tr>
+<tr>
+ <td><b>外部层</b></td>
+ <td><code>constraints.py</code> 读契约面 5 名 · <code>surgery.py</code> 零依赖</td>
+ <td><span class="p p-ok">良好</span> 边界清晰，但 surgery 8 私有名被 14 模块消费（P2-20）</td>
+</tr>
+</table>
+
+<div class="note note-d">
+<b>关键不对称：</b>同一个契约的两端，GP 是<b>过度实现</b>（双道闸做了、协议没验证），MCTS 是<b>零实现</b>（协议齐备、双道闸没接线）。
+契约7 明文要求双道闸，MCTS 缺第二条。<code>from_scope</code> 只摊平成两个 set、丢弃 <code>_resolved</code>，
+所以 MCTS 不是「忘了接线」而是<b>接不了线</b>——即使加一句自动构建，引擎手里也只有函数名集合，造不出 <code>SyntaxConstraint</code>。
+</div>
+</section>
+
+<section id="contract">
+<h2><span class="n">⑤</span>契约面 —— 29 个实证消费名字</h2>
+<p class="lead">由 <code>test_contract_surface_exact</code> 固化，增删皆红。消费端只经此处，未来切 v3 只改顶层路径一处。</p>
+
+<div class="card">
+<h3 style="margin-top:0">求值（3）</h3>
+<span class="chip">eval_panel</span><span class="chip">evaluate</span><span class="chip">normalize_data_keys</span>
+<h3>表达式对象（1）</h3>
+<span class="chip">AstExpression</span>
+<h3>解析与结构自省（4）</h3>
+<span class="chip">parse_expression</span><span class="chip">ast_depth</span><span class="chip">ast_node_count</span><span class="chip">walk_nodes</span>
+<h3>造树 · GP 用（6）</h3>
+<span class="chip">make_var</span><span class="chip">make_const</span><span class="chip">make_compare</span><span class="chip">make_boolop</span><span class="chip">make_unaryop</span><span class="chip">make_ifexp</span>
+<h3>注册与搜索空间（11）</h3>
+<span class="chip">register</span><span class="chip">register_function</span><span class="chip">register_variable</span><span class="chip">unregister_function</span><span class="chip">unregister_variable</span><span class="chip">FUNC_REGISTRY</span><span class="chip">FUNC_CATEGORIES</span><span class="chip">SAFE_CONSTANTS</span><span class="chip">VALID_VAR_PREFIXES</span><span class="chip">VALID_FUNC_CATEGORIES</span><span class="chip">is_valid_variable</span>
+<h3 style="color:#b42318">读声明的唯一口径（1）· 2026-10-02 新增</h3>
+<span class="chip" style="background:#fdecea;border-color:#f0b4ae;color:#8a1c13"><b>spec_param_layout</b></span>
+<h3>LLM 语法出口（1）</h3>
+<span class="chip">grammar_spec_compact</span>
+<h3>错误类型（2）</h3>
+<span class="chip">DSLSecurityError</span><span class="chip">DSLSyntaxError</span>
+</div>
+
+<div class="note note-i">
+<b>为什么 <code>spec_param_layout</code> 必须是公共名、不能暴露 <code>_infer_params</code>：</b>
+<code>constraints.py</code> 属外部功能层，按「核心边界」<b>不得反向依赖 ast.v2 内部件</b>；但它<b>可以</b>import 契约面公共名。
+出口若是私有名，收敛 <code>TypeConstraint</code> 就会破坏边界。<b>这条边界是对的，它缺的只是一个配套出口。</b>
+</div>
+</section>
+
+<section id="single">
+<h2><span class="n">⑥</span>spec_param_layout —— 把 9 个解读点收敛到 1 个</h2>
+<p class="lead">ast v2 能交出声明、交不出行为。同一份 <code>FunctionSpec</code> 曾被 9 个解读点各自翻译，漏一处就坏一处。</p>
+
+<div class="stack">
+<div class="layer lvx" style="background:#fdecea;border-color:#f0b4ae">
+<span class="tag" style="background:#fff">改前 · 5 处各写一份</span>
+<div class="files">
+#1 registry（参照实现）&nbsp;·&nbsp;#3 TypeConstraint._n_window&nbsp;·&nbsp;#4 gp/v51.tree_gen（生成 + 变异 ×2）&nbsp;·&nbsp;#7 mcts/v2.actions._get_func_arity<br>
+#5 gp/v6.tree_gen&nbsp;·&nbsp;#6 gp/v5.tree_gen&nbsp;·&nbsp;#8 mcts/v1.actions &nbsp;<b>← 三份逐字复制（冻结层）</b><br>
+<b>#2 解析期 arity 闸：根本不存在</b>（P1-2）&nbsp;·&nbsp;<b>#9 原语内核值域校验：根本不存在</b>（P1-17）
+</div></div>
+<div class="arrow">▼</div>
+<div class="layer lv3">
+<span class="tag">改后 · 单一出口</span>
+<div class="ttl"><code>spec_param_layout(spec) → (n_data, n_pool, n_ranges)</code></div>
+<div class="files">主线三处已收敛（#3 / #4 / #7），parity 事前+事后各测一次均 <b>90/90 全等 ⇒ 零行为变更</b><br>
+冻结批 #5/#6/#8 <b>未做，待授权</b>（逐字复制<b>不因出口存在而自然消失</b>）</div></div>
+</div>
+
+<table>
+<tr><th>条目</th><th>真相</th><th>处置</th></tr>
+<tr><td><b>P2-30</b></td><td>解读点 #3 <b>写漏了</b> param_ranges ⇒ 合法调用误拒、少参调用放行（双向错）</td><td><span class="p p-ok">已修</span></td></tr>
+<tr><td><b>P1-15</b></td><td>解读点 #7 <b>写漏了</b>（MCTS 只读 param_pool）</td><td><span class="p p-part">arity 已收敛，值域仍欠账</span></td></tr>
+<tr><td><b>P1-17</b></td><td>解读点 #9 <b>根本不存在</b>（内核零值域校验）</td><td><span class="p p-todo">未做</span> 行为变更</td></tr>
+<tr><td><b>P1-2</b></td><td>解读点 #2 <b>根本不存在</b>（解析期无 arity 闸）</td><td><span class="p p-todo">未做</span> 新建闸 = 行为变更</td></tr>
+<tr><td><b>P1-16</b></td><td><b>没有任何解读点会去检查这件事</b>（死形参）</td><td><span class="p p-todo">未做</span></td></tr>
+</table>
+
+<div class="note note-w">
+<b>五个 bug，一个根因。</b>逐条修会第 6 次复发——「新增原语 + 忘记同步解读器」原样复发。
+现已加入 <b>parity 守卫</b>：遍历全部 90 个 spec，断言出口与 registry 参照口径逐项相等，
+<b>防出口自己成为第 10 个漂移点</b>。
+</div>
+</section>
+
+<section id="path">
+<h2><span class="n">⑦</span>升级路径</h2>
+<p class="lead">Phase 表 15 行。待办按<b>发现顺序</b>组织，不反映紧急度——判断先后请用 §0.5 判读框架。</p>
+
+<div class="metrics">
+  <div class="metric" style="border-color:#a8d9be"><b style="color:var(--ok)">6</b><span>✅ 已完成</span></div>
+  <div class="metric" style="border-color:#e8d08a"><b style="color:var(--warn)">4</b><span>🔶 部分</span></div>
+  <div class="metric"><b>4</b><span>⬜ 未做</span></div>
+  <div class="metric"><b>1</b><span>❌ 已否决</span></div>
+  <div class="metric" style="border-color:#f0b4ae"><b style="color:var(--dec)">1</b><span>🔒 外部阻塞</span></div>
+</div>
+
+<table>
+<tr><th>Phase</th><th>内容</th><th>状态</th></tr>
+<tr><td><b>0</b></td><td>P1-8 补 <code>utils/__init__.py</code>；依赖声明 numba/ta-lib/openpyxl</td><td><span class="p p-part">部分</span> P1-8 ✅（收集 0→34）· 依赖声明 ⬜</td></tr>
+<tr><td><b>1a</b></td><td>P0-2 逐位一致批：persist / expanding_median / expanding_percentile / ema / wilder_smooth 改 numba</td><td><span class="p p-ok">已完成</span> 2026-09-30</td></tr>
+<tr><td><b>1b</b></td><td>P0-2：expanding_mean / expanding_std / hv 闭式改写</td><td><span class="p p-ok">已完成</span> <b>原「只能吃 1 ulp」的论断已证伪</b>，416 条对拍 max|diff|=0</td></tr>
+<tr><td><b>1b′</b></td><td>P1-11 补回 numba 丢失的浮点告警（379 条消失，176 条结果仍含有限值）</td><td><span class="p p-ok">已完成</span> 漏报 0</td></tr>
+<tr><td><b>0b</b></td><td>P1-12 修回归探针的元组传参（6 个原语真实路径从未被覆盖）</td><td><span class="p p-ok">已完成</span> 异常差异 84→0</td></tr>
+<tr><td><b>1c</b></td><td>P0-2 决策项：<code>ts_ar_resid</code></td><td><span class="p p-dec">已否决</span> 法方程路线；QR 转 P2-24</td></tr>
+<tr><td><b>1d</b></td><td>P0-1 可观测性与文档（10 个 TA 特征永久失效且不可观测，<b>不改数值</b>）</td><td><span class="p p-todo">未做</span></td></tr>
+<tr><td><b>1e</b></td><td>P1-13 宏参数契约 · P2-30 TypeConstraint 补 ranges · P1-2 参数双闸 · P1-7 权重 0</td><td><span class="p p-part">部分</span> P1-13 / P2-30 ✅ · P1-2 / P1-7 ⬜</td></tr>
+<tr><td><b>2</b></td><td>P1-3 <code>_node_depth</code> · P1-6 MCTS 诊断隔离 · P1-1 NaN 政策文档化</td><td><span class="p p-todo">未做</span> P1-1 <b>需决策</b></td></tr>
+<tr><td><b>2b</b></td><td>搜索侧纪律：P1-14 MCTS 第二道闸 · P1-15 ParamRange · P2-31 监控器 · P2-32 宏夹带 · P2-36 变量闭集</td><td><span class="p p-todo">未做</span> §0.5 重排后 P1-14 居首</td></tr>
+<tr><td><b>1f</b></td><td>原语参数契约：P1-17 值域由 ParamRange <b>生成</b> · P1-16 死形参断言 · P2-37 ddof 写进描述</td><td><span class="p p-todo">未做</span> 与 P1-2 同批最省</td></tr>
+<tr><td><b>0c</b></td><td>P2-33 对拍护栏入库 · P2-35 失败计数</td><td><span class="p p-part">部分</span> 两条全池守卫 + FailureCounter 已入库 · <code>tmp/</code> 25+ 探针仍 0 跟踪</td></tr>
+<tr><td><b>0d</b></td><td>解读点收敛：<code>spec_param_layout</code> 上契约面</td><td><span class="p p-part">部分</span> 主线批 ✅（#3/#4/#7）· #2 ⬜ · 冻结批 ⬜ 待授权</td></tr>
+<tr><td><b>3</b></td><td>列批量化 → 进程级并行 → 差分测试固化 → nogil + 线程</td><td><span class="p p-todo">未做</span></td></tr>
+<tr><td><b>4</b></td><td>Python 3.15 的 6 道闸</td><td><span class="p p-dec">阻塞</span> G1 numba 0.68 正式版未发 · G2 ta-lib 无 cp315 wheel ⇒ <b>今日 NO-GO</b></td></tr>
+</table>
+
+<h3>2026-10-02 落地的 6 个批次</h3>
+<table>
+<tr><th>commit</th><th>内容</th><th>验收</th></tr>
+<tr><td><code>655aefe</code></td><td>补 <code>utils/__init__.py</code> → <b>P1-8 消掉</b></td><td>pytest 收集 0 → 34</td></tr>
+<tr><td><code>c606d28</code></td><td><b>主线批</b>：<code>spec_param_layout</code> 上契约面 + #3/#4/#7 收敛</td><td>parity 90/90 零行为变更 · 32→34</td></tr>
+<tr><td><code>211ed67</code></td><td><b>Phase 0c</b>：全池「声明可执行」+ 参数敏感性下限守卫</td><td>执行覆盖 15/90 → <b>90/90</b> · 34→36</td></tr>
+<tr><td><code>1cc40a5</code></td><td><b>P2-35 / 提案 E′</b>：<code>FailureCounter</code> 上 <code>utils.search</code></td><td>失败率可测 · 零行为变更有用例锁 · +4</td></tr>
+<tr><td><code>3eaecec</code></td><td>gp升级方案 §5 / §5.6 交叉比对</td><td>文档</td></tr>
+<tr><td><code>feb5512</code></td><td>P2-35 落地 + 新增 <b>P1-18</b></td><td>文档 · 两套合计 <b>40 passed</b></td></tr>
+</table>
+
+<h3>验证基础设施（今天的主要产出）</h3>
+<div class="grid2">
+<div class="card"><b>原语级执行覆盖 15/90 → 90/90</b><br>
+<span style="color:var(--mut);font-size:13px">P2-33 全池「声明可执行」守卫：由 <code>spec_param_layout</code> 从声明构造调用并求值，含 <code>done == 90</code> 硬断言（防空检查恒真）</span></div>
+<div class="card"><b>参数敏感性下限 1.5%</b><br>
+<span style="color:var(--mut);font-size:13px">66 个带参原语中改参后输出不变者 ≤15%。唯一异常项 <code>cs_winsorize</code> 属<b>数据依赖假阳性</b>（正态序列上 ±5σ 不裁任何值）</span></div>
+<div class="card"><b>失败率可测（P2-35）</b><br>
+<span style="color:var(--mut);font-size:13px">GP 5 个静默 <code>-999.0</code> 分支全部分类计数；失败率进 <code>summary()</code>/<code>SearchReport</code>/<code>run()</code> 收尾</span></div>
+<div class="card"><b>pytest 可收集（P1-8 根因）</b><br>
+<span style="color:var(--mut);font-size:13px"><code>utils/</code> 缺 <code>__init__.py</code> ⇒ pytest 把测试模块解析成 <code>ast.v2.*</code>，撞标准库 <code>ast</code></span></div>
+</div>
+</section>
+
+<section id="todo">
+<h2><span class="n">⑧</span>待办 —— 10 条 P1 级</h2>
+<p class="lead"><b>今天的 4 批全部是「验证层」，一条 P1 都没动。</b>它们要么是行为变更、要么根本不在 ast v2 里。</p>
+
+<table>
+<tr><th>#</th><th>问题</th><th>性质</th><th>归属</th></tr>
+<tr><td><b>P1-18</b> ⭐</td><td><b>GP v51 同 seed 不可复现</b> —— <code>config.py:176</code> <code>random.Random</code> 无参构造用系统熵 ⇒ <code>random_seed</code> 对树生成无效。实测同 seed 两次 run <b>0.0459 / 0.0430</b></td><td>使 4 处「同 seed 对照」验收失效</td><td><b>GP v51</b> · <span class="p p-dec">待拍板</span></td></tr>
+<tr><td><b>P1-17</b></td><td>参数值域<b>零运行时强制</b> —— <code>cs_winsorize(CLOSE,-3)</code> 静默压成未定义常数 287.302；<code>ema(CLOSE,-3)</code> 发散到 1.015e+62</td><td>🔴 静默算错</td><td>ast v2 + 消费端</td></tr>
+<tr><td><b>P1-2</b></td><td>参数只有生成侧一道闸（解析期 arity 闸不存在）</td><td>🔴 静默放行</td><td>ast v2（行为变更）</td></tr>
+<tr><td><b>P1-14</b></td><td>MCTS 完全没有第二道闸，实测越界 <b>57.6%</b>；<code>add_condition</code> 硬编码 <code>ts_mean</code>/<code>ts_std</code>/<code>ts_roc</code></td><td>🔴 契约7 违规</td><td><b>MCTS</b>（非 ast v2）</td></tr>
+<tr><td><b>P1-15</b></td><td>MCTS <code>param_ranges</code> 是纯装饰；<code>change_param</code> 浮点走高斯噪声，不经 ParamRange</td><td>⚠️ 与 GP 口径不一致</td><td><b>MCTS</b></td></tr>
+<tr><td><b>P1-1</b></td><td>滚动原语 NaN 政策同族内自相矛盾</td><td>⚠️ <b>需决策</b>（改 = 改回测结果）</td><td>ast v2</td></tr>
+<tr><td><b>P1-3</b></td><td><code>_node_depth</code> 不是深度（双重独立复现）—— P2-31(b) 依赖它</td><td>⚠️ 连带 P2-31</td><td>ast v2</td></tr>
+<tr><td><b>P1-6</b></td><td>MCTS 明文白名单可绕过诊断隔离；<code>non_searchable_functions()</code> 零调用者</td><td>⚠️ 隔离被绕</td><td><b>MCTS</b></td></tr>
+<tr><td><b>P1-7</b></td><td>显式权重 0 在集合档仍被视为「允许」</td><td>⚠️ 声明不兑现</td><td>ast v2</td></tr>
+<tr><td><b>P1-16</b></td><td><code>vol_ratio</code> 的 <code>close</code> 形参从未被使用却强制 <code>data_vars</code> —— GP 白花预算生成输出恒等的子树</td><td>⚠️ 挑战 §6.14 决策</td><td>ast v2</td></tr>
+</table>
+
+<div class="note note-i">
+<b>§0.5 的判读框架 —— 按「坏的是哪个契约」排，而不是按发现顺序：</b>
+<br>· <b>软偏置</b>（契约 A = 效率）：丢的是用户偏好，只是效率打折 ⇒ <b>最不紧急</b>（P2-36 var_weights）
+<br>· <b>硬边界</b>（契约 B = 正确性）：声明与实际不符且无人知道 ⇒ <b>最紧急</b>（P1-14 / P1-15 / P1-17）
+<br>· <b>区分标准</b>：这个过滤服务于「用户声明了什么」（范围层）还是「原语本身是什么」（参数层）。
+当前 6 个静默失效中，2 个属前者、4 个属后者。
+</div>
+
+<div class="note note-w">
+<b>硬编码计数漂移（实测 5 处未修）</b>：<code>signals/AI.md</code> ×2 写「88 原语」、<code>README.md</code> ×2 写「85 原语」、
+<code>factor/v5/llm/prompts.py:70</code> 写「88 函数」—— 实测全部为 <b>90</b>。
+第 5 处最刺眼：那行注释写着「原语表取自 ast.v2, <b>保证与引擎完全一致</b>」，而注释自己写着 88。
+AGENTS.md 已明令「不写死数字常量，一律指向权威文件」，<b>规则已定、从未执行</b>。
+</div>
+</section>
+
+<section id="bug">
+<h2><span class="n">⑨</span>已知缺陷与踩坑记录</h2>
+
+<div class="note note-d">
+<b>① evaluator 形态 —— 被 P2-35 当场抓出。</b>GP v51 要求 <code>evaluator</code> 是<b>可调用对象</b> <code>evaluator(tree)</code>；
+写成「带 <code>.evaluate()</code> 方法的对象」会 100% 静默失败、<code>best_fitness</code> 恒 −999 且不可见。
+该错误<b>跨多轮探针未被发现</b>——这正是 P2-35 最有说服力的价值证明。
+</div>
+
+<div class="note note-d">
+<b>② <code>evaluate()</code> 对 2D 无守卫（P2-29）。</b>契约面公开 API，docstring 写「仅限 1D」，但传 2D 面板<b>不报错</b>——
+<code>ts_*</code> 沿错误轴滑窗。同一种错误实测给出 <b>4 种不同报错</b>。正确入口是 <code>eval_panel</code>。
+</div>
+
+<div class="note note-d">
+<b>③ GP v51 同 seed 不可复现（P1-18）。</b><code>TreeGenConfig.rng</code> 的默认工厂是
+<code>random.Random</code>（无参 ⇒ 系统熵）。引擎的 <code>np.random.default_rng(random_seed)</code> 被播种了，
+但生成侧真正用的 <code>tree_config.rng</code> <b>每次构造都是新种子</b>。
+后果：<code>random_seed</code> 对树生成完全无效，文档里 4 处「同 seed 对照」在 GP v51 侧不成立。
+<b>未修</b>——修则改全部历史结果，需版本切点。
+</div>
+
+<div class="note note-w">
+<b>④ 多智能体共同维护 ⇒ 结论更新后不回填下游（今天 4 次）。</b>
+① astv2 Phase 1b 行写「⬜ 待决策（1 ulp）」，而 §6.4 已推翻该论断并完成；
+② Phase 0d 把「内核值域校验（#9）」列入出口职责，<b>违反 §0.5 自己写明的覆盖边界</b>；
+③ Phase 0d 写「逐字复制会自然消失」，而 §0.5 早已更正为「不会因出口存在而消失」；
+④ <code>gp升级方案.md</code> §5.6 的「pytest 收集 ERROR / 32/32」——<b>我自己写于修复前、同日即失效</b>。
+<br><b>教训</b>：可测数字（契约面计数、回归条数）应由测试自动断言，而不是靠人工同步。
+</div>
+
+<div class="note note-ok">
+<b>⑤ 验证工具本身必须先被验证。</b>P2-33 守卫带 <code>done == 90</code> 硬断言——否则空集让检查恒真，<b>静默通过的空检查比没有检查更危险</b>。
+同理，<code>reeval_coverage</code> 按「原语名出现在字符串字面量」扫描，<b>看不见动态构造</b>，
+今天新增守卫后它<b>仍报 15/90</b>——是已失真的下界代理，真正的闸是 <code>done == 90</code>。
+</div>
+</section>
+
+<section id="cmd">
+<h2><span class="n">⑩</span>复现命令</h2>
+<div class="card"><div class="flow" style="font-size:12.6px">
+<span class="k"># 环境（Windows PowerShell）</span>
+$env:PYTHONUTF8='1'; $env:PYTHONIOENCODING='utf-8'
+$env:OPENBLAS_NUM_THREADS='1'; $env:OMP_NUM_THREADS='1'
+$env:NUMBA_CACHE_DIR="$env:TEMP\nbcache-ft2"
+$env:NUMBA_CACHE_LOCATOR_CLASSES='numba.core.caching.UserProvidedCacheLocator'
+
+<span class="k"># 回归套件（两套，合计 40）</span>
+python -m pytest utils/ast/v2/regression_test.py utils/search/regression_test.py -q
+python utils/ast/v2/regression_test.py          <span class="d"># 期望 36/36（不经 pytest 的旧路径）</span>
+
+<span class="k"># 关键探针（tmp/ 已 gitignore）</span>
+python tmp/probe_param_layout_parity.py       <span class="d"># 事前 parity：三处解读点 vs registry 口径</span>
+python tmp/probe_convergence_acceptance.py    <span class="d"># 事后验收：新实现 vs 改前内联口径 90/90</span>
+python tmp/probe_p233_decl_executable.py      <span class="d"># 全池声明可执行原型</span>
+python tmp/probe_failure_counter.py           <span class="d"># P2-35 七条判据</span>
+python tmp/reeval_coverage_20261002.py        <span class="d"># 覆盖盘点（注意：指标已失真）</span>
+</div></div>
+
+<div class="note note-i" style="margin-top:18px">
+<b>探针的环境坑：</b><code>tmp/</code> 在 <code>.gitignore</code> 里（<code>git ls-files tmp/</code> 返回 <b>0</b>），
+且对 Python 进程<b>不可写</b>（ACL 限制）；<code>probe_v51_replaceable.py</code> 打印 ✅/❌，
+默认 GBK 编码下会 <code>UnicodeEncodeError</code> 直接崩，须 <code>PYTHONUTF8=1</code>。
+<br><b>⚠️ tmp/ 里多份探针的 evaluator 形态是错的</b>（见 ⑨①）——复用前先按 ⑨① 修正。
+</div>
+</section>
+
+<footer>
+ast v2 架构与升级路径 · 数据快照 2026-10-02 · 90 原语 / 契约面 29 名 / 回归 40 passed<br>
+本文档为静态快照，权威来源以源码与 <code>astv2升级.md</code> 为准
+</footer>
+
+</div>
+</body>
+</html>
