@@ -19,6 +19,8 @@
          + 声明即契约 (形参必须全被宏体引用, 杜绝死参数) + 签名内省
   P2-30  TypeConstraint arity 含 param_ranges (改前双向错: 合法调用误拒、
          少参调用放行)
+  P2-33  全池「声明可执行」闭环: 由 spec_param_layout 从声明构造调用并求值
+         (原语级覆盖 15/90 → 90/90; 含执行计数守卫, 防空检查恒真)
 
 设计:
   · 主体用"注入变量法": 直接读 _CSVisitor 注入的 `_CS_RESOLVED_*` 预计算值,
@@ -40,8 +42,16 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(
 import numpy as np
 
 from utils.ast.v2 import (
-    evaluate, eval_panel, parse_expression,
+    evaluate, eval_panel, parse_expression, FUNC_REGISTRY,
 )
+
+# [新增] 2026-10-02 P2-33：**内置原语集合的导入期快照**。
+#   本文件有用例会往 FUNC_REGISTRY 注册探针（如 P2-N4 的 `p2n4_probe`），
+#   若 P2-33 守卫在用例之后遍历注册表，就会把探针当原语跑 ⇒ 结果依赖**测试
+#   顺序**（实测：探针 spec 的 param_pool 非标值会让 parse_expression 抛
+#   `int > dict`）。本模块只被 import 一次，故此处取值即为**内置原语**，
+#   且守卫与执行顺序解耦。
+_BUILTIN_PRIMITIVES = tuple(sorted(FUNC_REGISTRY))
 # [收口] 2026-09-30 契约面收口: 内部件移出顶层, 内部测试按 AGENTS.md
 #   版本边界例外走子模块路径 (本文件是唯一有资格深路径 import 的文件)
 from utils.ast.v2.resolver import CsResolver
@@ -550,6 +560,150 @@ def test_spec_param_layout_spotcheck():
     class _Bare:
         pass
     assert spec_param_layout(_Bare()) == (1, 0, 0), '缺字段时未安全回落'
+
+
+# ============================================================
+# P2-33 全池「声明可执行」闭环（原语级覆盖 15/90 → 90/90）
+# ============================================================
+
+def _p233_panel(T=120, N=6):
+    """构造确定性合成面板。6 条**互不相同**的序列是刻意的：
+    给 granger_f / reg_* 喂同一序列会恒退化（全 NaN / 输出不变），
+    使「参数敏感性」检验产生假阳性。"""
+    r = np.random.default_rng(0)
+    px = 100.0 + np.cumsum(r.normal(0, 1, (T, N)), axis=0)
+    return {
+        'CLOSE': px,
+        'OPEN': px + r.normal(0, .3, (T, N)),
+        'HIGH': px + np.abs(r.normal(0, .5, (T, N))),
+        'LOW': px - np.abs(r.normal(0, .5, (T, N))),
+        'VOLUME': np.abs(r.normal(1e6, 1e5, (T, N))),
+        'AMOUNT': np.abs(r.normal(1e7, 1e6, (T, N))),
+    }
+
+
+def _p233_build_args(spec, distinct):
+    """**由声明**构造实参列表 —— 用的就是契约面出口 spec_param_layout。
+
+    这正是 P2-33 要闭环的那一环：ast v2 只交出声明，此前**没有任何测试
+    验证过这份声明本身可不可执行**。
+    """
+    from utils.ast.v2 import spec_param_layout
+    n_data, n_pool, n_rng = spec_param_layout(spec)
+    args = (list(spec.data_vars) if spec.data_vars
+            else [distinct[i % len(distinct)] for i in range(max(n_data, 1))])
+    pool = spec.param_pool
+    if pool and n_pool:
+        first = pool[0]
+        args.extend(first if isinstance(first, (tuple, list)) else [first])
+    for pr in (spec.param_ranges or []):
+        args.append(pr.pool[0] if getattr(pr, 'pool', None) else
+                    (pr.min_val if pr.min_val is not None else 1))
+    return args
+
+
+def test_p233_all_primitives_declaration_executable():
+    """[新增] 2026-10-02 P2-33：**每个**注册原语都必须能被求值。
+
+    背景：本套件 32 条用例只用到 15/90 个原语（`math`/`trend`/`diagnostic`
+    三类 100% 未覆盖），原语级覆盖仅 16.7%。P1-12 的历史教训正是「6 个原语的
+    **真实调用路径**从未被全量对拍覆盖，而它们的元数据看起来是齐的」。
+
+    守卫三件事：
+      ① **执行计数**（防空检查恒真 —— astv2 七次误判之一「验证工具本身未被验证」）
+      ② 逐个求值不抛异常 + 形状与输入等长
+      ③ 二次求值逐位一致（防 numba/缓存/随机性导致的不确定）
+    """
+    from utils.ast.v2 import (FUNC_REGISTRY, spec_param_layout,
+                              parse_expression, eval_panel)
+
+    total = len(FUNC_REGISTRY)
+    assert total > 0, '注册表为空 —— 本用例形同虚设'
+    panel = _p233_panel()
+    distinct = ['CLOSE', 'OPEN', 'HIGH', 'LOW', 'VOLUME', 'AMOUNT']
+    done = 0
+    for name in _BUILTIN_PRIMITIVES:
+        spec = FUNC_REGISTRY[name]
+        args = _p233_build_args(spec, distinct)
+        expr = '%s(%s)' % (name, ', '.join(str(a) for a in args))
+        out = eval_panel(parse_expression(expr), panel)
+        arr = np.asarray(out, dtype=float)
+        assert arr.ndim == 2, '%s 输出非二维: shape=%s' % (name, arr.shape)
+        assert arr.shape[0] == panel['CLOSE'].shape[0], \
+            '%s 输出长度 %s != 输入 %s' % (name, arr.shape[0], panel['CLOSE'].shape[0])
+        assert np.isfinite(arr).any(), '%s 输出全非有限值: %s' % (name, expr)
+        again = np.asarray(eval_panel(parse_expression(expr), panel), dtype=float)
+        assert np.array_equal(arr, again, equal_nan=True), \
+            '%s 同输入二次求值不逐位一致（不确定性）: %s' % (name, expr)
+        done += 1
+    assert done == total, \
+        '只跑了 %d/%d 个原语 —— 守卫自身有静默跳过（空检查比没检查更危险）' % (done, total)
+
+
+def test_p233_param_sensitivity_floor():
+    """[新增] 2026-10-02 P2-33 参数敏感性下限（P1-16 类死参数检测的廉价代理）。
+
+    声明里有参数、但内核根本不引用它 ⇒ GP 每次都花预算生成、变异、产出不同
+    结构签名而**输出完全不变**（P1-16 `vol_ratio` 即此类）。
+
+    ⚠️ **为什么是「下限」而不是「全中」**：敏感性天然**依赖数据**。例如
+    `cs_winsorize(x, ±σ)` 在无离群点的正态序列上，放宽到 ±7σ 也不裁任何值 ⇒
+    输出逐位不变，这是**正确行为**而非缺陷。故此处只断言一个下限并打印
+    异常项供人复核，不把数据依赖的假阳性当成红线。
+
+    P1-16 的**真**检测手段是「注册期断言形参名出现在函数体源码」，属 P1-16
+    第 1 档，不在本用例范围。
+    """
+    from utils.ast.v2 import FUNC_REGISTRY, spec_param_layout, parse_expression, eval_panel
+
+    panel = _p233_panel()
+    distinct = ['CLOSE', 'OPEN', 'HIGH', 'LOW', 'VOLUME', 'AMOUNT']
+    tested = insensitive = 0
+    offenders = []
+    for name in _BUILTIN_PRIMITIVES:
+        spec = FUNC_REGISTRY[name]
+        n_data, n_pool, n_rng = spec_param_layout(spec)
+        if n_pool + n_rng == 0:
+            continue
+        args = _p233_build_args(spec, distinct)
+        base_expr = '%s(%s)' % (name, ', '.join(str(a) for a in args))
+        base = np.asarray(eval_panel(parse_expression(base_expr), panel), dtype=float)
+
+        # 取一个**声明域内**的不同值，不用域外值（域外会产生假阳性）
+        # 优先改「最后一个 pool 参数」；无 pool 则改「最后一个 range 参数」
+        n_data = len(args) - n_pool - n_rng
+        alt, changed, cand = list(args), False, []
+        if n_pool:
+            idx = n_data + n_pool - 1
+            first = spec.param_pool[0]
+            if isinstance(first, (tuple, list)):
+                cand = [v for v in first if v != args[idx]]
+            else:
+                cand = [v for v in spec.param_pool if v != args[idx]]
+        else:
+            idx = n_data + n_rng - 1
+            pr = spec.param_ranges[-1]
+            hi = pr.max_val if pr.max_val is not None else args[idx] + 1
+            cand = [hi] if hi != args[idx] else []
+        if cand:
+            alt[idx] = cand[-1]
+            changed = True
+        if not changed:
+            continue
+        tested += 1
+        alt_expr = '%s(%s)' % (name, ', '.join(str(a) for a in alt))
+        other = np.asarray(eval_panel(parse_expression(alt_expr), panel), dtype=float)
+        if np.array_equal(base, other, equal_nan=True):
+            insensitive += 1
+            offenders.append(name)
+
+    assert tested > 0, '带参数的原语为 0 —— 本用例形同虚设'
+    ratio = insensitive / tested
+    print('\n[P2-33] 参数敏感性: %d 个带参原语中 %d 个改参输出不变 (%.1f%%)%s'
+          % (tested, insensitive, ratio * 100,
+             ('，异常项: %s' % offenders) if offenders else ''))
+    assert ratio <= 0.15, \
+        '改参后输出不变的原语过多 (%.1f%%): %s —— 疑似新增死参数（P1-16 类）' % (ratio * 100, offenders)
 
 
 # ============================================================
