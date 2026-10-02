@@ -3,6 +3,7 @@ utils/gp/v51/population.py — 种群管理器 + 协议
 =============================================================================
 [新增] 2026-08-10 从 v5 engine._fill_one_population / _next_generation 等提取。
 [新增] 2026-08-25 提取 PopulationStrategy Protocol，使种群管理可替换。
+[新增] 2026-10-02 P2-35/E′：持有可选 FailureCounter，把评估失败变成可测量量。
 """
 
 from typing import List, Optional, Callable, Any, Protocol, runtime_checkable
@@ -10,6 +11,8 @@ import ast as _ast
 import copy
 import logging
 import numpy as np
+
+from utils.search import FailureCounter
 
 from .config import Individual, TreeGenConfig
 from .evaluator import evaluate_individual
@@ -58,7 +61,8 @@ class PopulationManager:
     def __init__(self, tree_config: TreeGenConfig, rng: np.random.Generator,
                  evaluator: Any, fitness: Any, quick_filter: Any,
                  constraint_manager=None, parsimony_penalty: float = 0.001,
-                 max_depth: int = 6):
+                 max_depth: int = 6,
+                 failure_counter: Optional['FailureCounter'] = None):
         self.tree_config = tree_config
         self.rng = rng
         self.evaluator = evaluator
@@ -69,6 +73,8 @@ class PopulationManager:
         self.max_depth = max_depth
         # [新增] 2026-08-17 评估计数，供 SearchReport.evaluations 读取
         self.evaluation_count = 0
+        # [新增] 2026-10-02 P2-35/E′ 评估失败计数器（可选；None = 零开销零行为变更）
+        self.failure_counter = failure_counter
 
     def fill_population(self, target_size: int, seed_ratio: float = 0.1,
                         seeds: List = None,
@@ -287,6 +293,9 @@ class PopulationManager:
         # [重构] 2026-08-17 单段式 evaluator.evaluate(data, ind, engine) 改为
         # 两段式 evaluate_individual：evaluator(tree)→面板 + fitness.compute(面板)→分数
         # [收敛] 2026-08-17 去掉 data 透传：evaluator 已闭包 data。
+        # [新增] 2026-10-02 P2-35/E′：把失败计数器透传给 evaluate_individual，
+        #   使「评估失败」可度量。计数器为 None 时行为与改前逐位一致。
         self.evaluation_count += 1
         return evaluate_individual(self.evaluator, self.fitness, individual,
-                                   self.parsimony_penalty)
+                                   self.parsimony_penalty,
+                                   failure_counter=self.failure_counter)

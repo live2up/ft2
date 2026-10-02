@@ -88,6 +88,11 @@ class GPEngineV51:
                  population_manager: PopulationManager = None,
                  diversity=None,     # 契约5 DiversitySpec（注入 best_tracker 时生效）
                  archive=None,       # 契约6 ExpressionArchive
+                 # [新增] 2026-10-02 P2-35/E′：评估失败可观测性。
+                 #   None = 自动创建（**推荐**：失败率是后续一切搜索侧改进的
+                 #   度量口径，不装就没法判断改进是否有效）。
+                 #   传 False 可**关闭**（零计数开销，回到改前行为）。
+                 failure_counter=True,
                  # ── 5. 运行参数（值类型，可选）──
                  evo_config: EvolutionConfig = None,
                  seeds: List[SeedSpec] = None,   # 契约1 List[SeedSpec]
@@ -104,6 +109,16 @@ class GPEngineV51:
         self.seeds = list(seeds) if seeds else []
         self.metric = metric
         self.rng = np.random.default_rng(random_seed)
+
+        # ── [新增] 2026-10-02 P2-35/E′ 评估失败可观测性 ──
+        # failure_counter=True（默认）→ 自动创建；None/False → 关闭（零开销）
+        if failure_counter is True:
+            from utils.search import FailureCounter
+            self.failure_counter = FailureCounter()
+        elif failure_counter in (None, False):
+            self.failure_counter = None
+        else:
+            self.failure_counter = failure_counter      # 调用方自带实例（可跨代共享）
 
         # ── 策略注入 ──
         s_cfg = self.evo_config
@@ -162,7 +177,12 @@ class GPEngineV51:
             quick_filter=self.quick_filter,
             constraint_manager=self.constraint_manager,
             parsimony_penalty=s_cfg.parsimony_penalty,
-            max_depth=s_cfg.max_depth)
+            max_depth=s_cfg.max_depth,
+            # [新增] 2026-10-02 P2-35/E′ 透传计数器
+            failure_counter=self.failure_counter)
+        # 外部注入的 population 若自带计数器，以它为准（调用方可能跨代复用同一个）
+        if getattr(self.population, 'failure_counter', None) is None:
+            self.population.failure_counter = self.failure_counter
         # [新增] 2026-09-14 双道闸同步：外部注入的 population_manager 若未带约束，
         #   继承引擎级 constraint_manager（契约7 §8.8：验证侧是共同底线）
         if getattr(self.population, 'constraint_manager', None) is None:
@@ -265,6 +285,12 @@ class GPEngineV51:
                 print(f'  Gen {gen:3d} | best={best_f:.4f} | '
                       f'pop={len(flat_pop)} | stagnant={stagnant} | {gen_et:.1f}s')
 
+        # [新增] 2026-10-02 P2-35/E′：收尾时把失败率打出来。失败率过高 ⇒
+        # 「best 上不去」多半不是搜索质量差，而是大量表达式根本没跑起来 ——
+        # 这正是改前无法区分的那两件事。
+        if verbose and self.failure_counter is not None and self.failure_counter.attempts:
+            print('  ' + self.failure_counter.summary())
+
         # 3. 收尾
         total_et = time.time() - start_time
         self._elapsed = total_et  # [修复] 2026-08-17 to_search_report 需要真实耗时
@@ -317,7 +343,11 @@ class GPEngineV51:
             # elapsed_sec 原硬编码 0，改为 run() 里记录的 self._elapsed。
             evaluations=getattr(self.population, 'evaluation_count', self._gen + 1),
             elapsed_sec=getattr(self, '_elapsed', 0.0),
-            config=dataclasses.asdict(self.evo_config),  # [适配] 2026-08-13 全量快照，对齐 mcts/v2
+            # [新增] 2026-10-02 P2-35/E′ 失败统计并入 config 快照（纯附加键，
+            #   EvolutionConfig 的既有字段语义不变）
+            config=dict(dataclasses.asdict(self.evo_config),
+                        **({'failure_stats': self.failure_counter.as_dict()}
+                           if self.failure_counter is not None else {})),
             engine='gp/v51',
             metric=metric,
         )
@@ -325,7 +355,7 @@ class GPEngineV51:
     def summary(self) -> str:
         """生成引擎配置摘要（对标 v5 summary）"""
         s = self.evo_config
-        return (
+        base = (
             f"GPEngineV51(pop={s.population_size}, gen={s.generations}, "
             f"depth={s.max_depth}, select={self.selection.name}, "
             f"crossover={self.crossover.name}, mutation={self.mutation.name}, "
@@ -333,8 +363,11 @@ class GPEngineV51:
             f"fitness={getattr(self.fitness, 'name', 'injected')}, "
             f"quick_filter={self.quick_filter.name}, "
             f"islands={s.num_islands}, motif={'on' if self.motif_library else 'off'}, "
-            f"stagnation={s.stagnation_threshold}gen)"
-        )
+            f"stagnation={s.stagnation_threshold}gen)")
+        # [新增] 2026-10-02 P2-35/E′：失败率与配置并列，一眼看出「跑不动」是
+        # 配置问题还是质量问题。
+        return base + ' | ' + (self.failure_counter.summary() if self.failure_counter
+                                else '[失败计数] 未启用')
 
     # ════════════════════════════════════════════════════════════════════════
     # 内部方法
@@ -380,7 +413,7 @@ class GPEngineV51:
     def _build_report(self, elapsed: float) -> Dict[str, Any]:
         """构建运行报告"""
         best = self.best_tracker.global_best
-        return {
+        report = {
             'best_fitness': best.fitness if best else -999.0,
             'best_expression': _expr_str(best.tree) if best else 'N/A',
             'best_pool_size': len(self.best_tracker.best_pool),
@@ -390,6 +423,10 @@ class GPEngineV51:
             'stagnant_gens': self.stagnation_detector._stagnant_gens,
             'engine_version': 'v51',
         }
+        # [新增] 2026-10-02 P2-35/E′ 失败可观测性随报告一并出去
+        if self.failure_counter is not None:
+            report['failure_stats'] = self.failure_counter.as_dict()
+        return report
 
     def _print_summary(self, report: Dict[str, Any]):
         print(f"\n{'='*60}")

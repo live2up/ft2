@@ -10,11 +10,18 @@ utils/gp/v51/evaluator.py — 评估协议 + QuickFilter + 评估编排
   - 实现由调用方注入（复用 factor/v5 的 evaluator + fitness），引擎零 factor 依赖
 [收敛] 2026-08-17 Evaluator 签名统一为 evaluator(tree)（data 由调用方闭包），
   对齐契约3 标准与 mcts/v2 的 evaluator(node.tree) 形态，消除 data 透传。
+[新增] 2026-10-02 P2-35 / 提案 E′：求值失败**分类计数**（失败率 + 分类 +
+  样本）。原实现在 5 处静默 `return -999.0`，导致「系统性失败」与「搜索质量
+  差」不可区分（astv2 实测 18.5% 的生成表达式抛 numba TypingError）。
+  **计数器是可选注入的**（failure_counter=None 时行为与改前**逐位一致**，
+  零性能开销）；不参与任何搜索决策，不改变 fitness 数值。
 """
 
-from typing import Protocol
+from typing import Optional, Protocol
 import numpy as np
 import re
+
+from utils.search import FailureCounter, FAILURE_SENTINEL
 
 from .config import Individual
 
@@ -107,45 +114,73 @@ class Fitness(Protocol):
 
 
 def evaluate_individual(evaluator, fitness, individual,
-                        parsimony_penalty: float = 0.001) -> float:
+                        parsimony_penalty: float = 0.001,
+                        failure_counter: Optional[FailureCounter] = None,
+                        _expr_str_fn=None) -> float:
     """两段式评估编排（对齐 v5 _evaluate_individual 的完整链路）。
 
     [重构] 2026-08-17 从 DefaultGPFEvaluator 的残缺单段式迁移而来，补齐 v5 的
     完整评估链：evaluator → NaN 检查 → 常数检查 → fitness → parsimony 惩罚。
     不再 import factor/d2，实现全部由调用方注入（消除反向依赖）。
     [收敛] 2026-08-17 evaluator 签名统一为 evaluator(tree)，data 由调用方闭包。
+    [新增] 2026-10-02 P2-35/E′：可选 `failure_counter` 把 5 个静默 -999.0
+    分支**分类计数**。`failure_counter=None` 时行为与改前**逐位一致**。
 
-    返回标量 fitness；任一环节失败/判负返回 -999.0。
+    返回标量 fitness；任一环节失败/判负返回 FAILURE_SENTINEL（-999.0，沿用
+    既有口径不改数值）。
     """
     if evaluator is None or fitness is None:
-        return -999.0
+        if failure_counter is not None:
+            failure_counter.record_attempt()
+            failure_counter.record('missing_pipeline')
+        return FAILURE_SENTINEL
+
+    # 失败样本要留可复现的表达式；取不到就留 None（不为此增加一次 unparse 开销）
+    expr = None
+    if failure_counter is not None:
+        failure_counter.record_attempt()
+        if _expr_str_fn is None:
+            try:
+                from utils.ast.surgery import _expr_str as _es
+                _expr_str_fn = _es
+            except Exception:
+                _expr_str_fn = lambda t: None       # noqa: E731
+        try:
+            expr = _expr_str_fn(individual.tree)
+        except Exception:
+            expr = None
+
+    def _fail(reason, exc=None):
+        if failure_counter is not None:
+            failure_counter.record(reason, expr, exc=exc)
+        return FAILURE_SENTINEL
 
     try:
         factor_values = evaluator(individual.tree)
-    except Exception:
-        return -999.0
+    except Exception as e:
+        return _fail('eval_exception', e)
 
     fv = np.asarray(factor_values, dtype=float)
     if fv.size == 0:
-        return -999.0
+        return _fail('empty_panel')
 
     # NaN 检查：有效值占比 < 50% → 窗口过大或全停牌（对齐 v5 2026-07-20 修复）
     valid_mask = np.isfinite(fv)
     valid_ratio = valid_mask.sum() / valid_mask.size
     if valid_ratio < 0.5:
-        return -999.0
+        return _fail('nan_ratio')
 
     # 常数检查：只看有效值区域（排除预热 NaN 干扰）
     valid_vals = fv[valid_mask]
     if np.allclose(valid_vals, valid_vals[0], atol=1e-10):
-        return -999.0
+        return _fail('constant_panel')
 
     try:
         score = fitness.compute(factor_values)
-    except Exception:
-        return -999.0
+    except Exception as e:
+        return _fail('fitness_exception', e)
     if not np.isfinite(score) or score < -998.0:
-        return -999.0
+        return _fail('non_finite_score')
 
     # parsimony 惩罚（复用 Individual.node_count，未计则现场算）
     node_count = getattr(individual, 'node_count', 0) or 0

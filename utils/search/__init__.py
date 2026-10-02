@@ -64,6 +64,8 @@ from .archive import (
 )
 # [新增] 2026-08-25 引擎插件协议（非契约，消费契约1/2）
 from .engine_spec import SearchEngine, IndividualLike
+# [新增] 2026-10-02 评估失败可观测性（契约7 P2-35 / gp 方案提案 E′）
+from .failure_counter import FailureCounter, FAILURE_SENTINEL
 
 __all__ = [
     # 契约1
@@ -84,4 +86,6 @@ __all__ = [
     'ExpressionRecord', 'ExpressionArchive', 'InMemoryArchive',
     # 引擎协议
     'SearchEngine', 'IndividualLike',
+    # 评估失败可观测性（契约7）
+    'FailureCounter', 'FAILURE_SENTINEL',
 ]

@@ -57,6 +57,9 @@ class MCTSEngine:
                  constraint_manager: Optional[ConstraintManager] = None,
                  subtree_monitor: Optional[FrequentSubtreeMonitor] = None,
                  cache=None,  # FitnessCache Protocol 实现，None=SimpleFitnessCache
+        # [新增] 2026-10-02 P2-35/E′：评估失败可观测性。True=自动创建（默认）/
+        #   None|False=关闭 / 传实例=跨调用共享。纯观测，不改 score。
+        failure_counter=True,
 
                  # ── 3. 状态管理器（Protocol，可选，None=默认）──
                  best_tracker: Optional[BestTracker] = None,
@@ -84,6 +87,15 @@ class MCTSEngine:
 
         # 参数
         self.config = config or EngineConfig()
+
+        # [新增] 2026-10-02 P2-35/E′ 评估失败可观测性（与 GP v51 同一设施）
+        if failure_counter is True:
+            from utils.search import FailureCounter
+            self.failure_counter = FailureCounter()
+        elif failure_counter in (None, False):
+            self.failure_counter = None
+        else:
+            self.failure_counter = failure_counter
 
         # 契约6 因子归档（可选）
         self.archive = archive
@@ -258,6 +270,10 @@ class MCTSEngine:
 
         # 1. 查缓存
         cached = self._cache.get(sig)
+        if self.failure_counter is not None:
+            # 三条路径（缓存命中 / 抛异常 / 正常）都必须记 attempt，
+            # 否则 failures 可能超过 attempts、失败率失真。
+            self.failure_counter.record_attempt()
         if cached is not None:
             node.fitness, node.train_fitness, node.valid_fitness = cached
             return node.fitness
@@ -266,8 +282,14 @@ class MCTSEngine:
         try:
             evaluated = self.evaluator(node.tree)
             score = self.fitness.compute(evaluated)
-        except Exception:
+        except Exception as e:
             score = -999.0
+            # [新增] 2026-10-02 P2-35/E′：此前这里把异常整个吞掉，与「搜索质量
+            # 差」表现完全一样。改为分类计数 —— 不改 score、不抛、不阻断。
+            if self.failure_counter is not None:
+                self.failure_counter.record('eval_exception',
+                                            _expr_str(node.tree), exc=e,
+                                            engine='mcts/v2')
 
         # 3. AlphaCFG 相似度折扣（v1 对齐：池≥10 且 深度≥3）
         if (self.config.enable_similarity_discount
@@ -435,7 +457,11 @@ class MCTSEngine:
             best_pool=best_pool,
             evaluations=sum(t.total_evaluations for t in self.trees),
             elapsed_sec=elapsed,
-            config=dataclasses.asdict(self.config),
+            # [新增] 2026-10-02 P2-35/E′ 失败统计随报告出去（纯附加字段，
+            #   SearchReport 既有字段语义不变）
+            config=dict(dataclasses.asdict(self.config),
+                        **({'failure_stats': self.failure_counter.as_dict()}
+                           if self.failure_counter is not None else {})),
             engine='mcts/v2',
             metric=metric,
         )
