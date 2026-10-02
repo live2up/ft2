@@ -383,6 +383,7 @@ P1-15 的域内采样修复是叠加的行为变更，走 P1-15 自己的条目�
 | **P1-15** ⭐新 | **MCTS 侧 `param_ranges` 是纯装饰** —— `_get_func_arity`(:53-69) 与 `_get_param_candidates`(:72-80) 只读 `param_pool`；`change_param`(:114-153) 对浮点常量走**通用高斯噪声**（`v + rng.gauss(0,\|v\|*0.1+0.01)`），**完全不经 `ParamRange`**。精确隔离实测（各 2000 次）：`signed_power.exponent` 越域 0.00% / `cs_scale.scale` 0.00% / `cs_winsorize.std` 0.05%（下探到 1.8564）。**更正**：此前记为「恒取默认值、从未探索」**不成立** —— 探索确实发生，只是无约束 | `mcts/v2/actions.py:53-80,114-153` | 连续参数变异后仍落在声明域内 | ❌ **待拍板**（与 GP 侧 `_mutate_param` 口径不一致） |
 | **P1-16** ⭐新 | **`vol_ratio` 的 `close` 形参从未被使用，却强制 `data_vars=['CLOSE','VOLUME']`** —— 函数体 12 行内 `close` 出现 **0 次**（仅在签名里）。实测 **4 个结构签名互不相同的实参（`CLOSE`/`OPEN`/`ts_roc(CLOSE,20)`/`ts_mean(CLOSE,5)`）输出逐位相同** ⇒ GP 每次都花预算生成 CLOSE 子树、变异它、产出不同结构签名，而输出完全不变；结构签名去重无法折叠。**与宏侧 1b 已修的「声明即契约」是同一缺陷类** | `functions.py:2265-2275`；`registry.py:419` | `vol_ratio(CLOSE,…) == vol_ratio(OPEN,…)` 不再成立，或改声明。**声明修正须与统一杠杆档 1 断言同批**（见 §0.5）：`data_args 2→1` 改 GP 生成形态与 LLM 语法出口，历史 4 实参表达式仍可求值（Python 签名未动）→ 记版本切点 | ❌ **待拍板**（**直接挑战 §6.14「原语侧死参数检查不做」的决策**，见该节更正） |
 | **P1-17** ⭐新 | **原语参数值域零运行时强制（静默算错）** —— `ParamRange` 声明了域但内核不校验。实测：`cs_winsorize(CLOSE,-3)`（声明 [2,5]）使 `lo=273.973 > hi=-5.329`，逐元素双条件先命中者决定结果，**整行压成未定义常数 287.302**（既非 `lo`、也非 `hi`、更非正确裁剪值 -5.329）；`ema(CLOSE,-3)` 发散到 `max\|值\|=1.015e+62` 且 200/200 全有限、无异常；`wilder_smooth(CLOSE,-3)` → `1.176e+26`；`cs_scale(CLOSE,0)` → 整行 0。**实际入口是手写表达式 / `grammar_spec_compact()` 的 LLM 出口 / signals 原始串**（GP/MCTS 采样实测越界 0） | `functions.py:1851-1858, 2027-2116` | 非法参数抛明确异常而非返回错值 | ❌ **待拍板**（与 P1-2 参数双闸同批做最省） |
+| **P1-18** ⭐⭐新<br>2026-10-02 | **GP v51 同 seed 不可复现 —— 本文件多处验收方式因此失效**。`config.py:176` `rng: random.Random = field(default_factory=random.Random)` —— **无参构造用系统熵播种**。引擎侧的 `np.random.default_rng(random_seed)` 确实被播种了，但**生成侧真正使用的 `tree_config.rng` 每次构造都是新种子** ⇒ `random_seed` **对树生成完全无效**。实测：同 `random_seed=7`、同配置、同 evaluator/fitness，两次 `run()` 得 **0.0459 / 0.0430**。<br>**为何标 P1 级**：本文件把「MCTS/GP 同 seed 对照」「逐位一致」当作多处验收手段（P1-6 `:378`、Phase 2 `:1217`、P1-3 验收 `:688`、§7 遗留 `:2423`）——**这些验收在 GP v51 侧当前不成立**。由 P2-35 的失败计数装置顺带抓出（此前完全不可见） | `gp/v51/config.py:176`；`gp/v51/engine.py:111` | 两次 `run(random_seed=X)` 的 `best_fitness` 逐位一致；`random_seed` 对 `tree_config.rng` 真正生效 | ❌ **待拍板**：修它**会改变所有历史结果**（属破兼容 + 版本切点），且**先修还是后修会改变后续所有改动的验收成本**——建议在动 P1-17/P1-2 之前先决策。**在此之前，消费端验收一律走「函数级对拍」**（同一表达式对象，带/不带改动逐位比较），不要用引擎级两次 run 对照 |
 
 ### P2 —— 一致性 / 潜在坑（原 18 条 + 1；复核轮后至 P2-26；架构评估轮后至 P2-29；**验收复核轮后至 P2-30**）
 
@@ -423,7 +424,7 @@ P1-15 的域内采样修复是叠加的行为变更，走 P1-15 自己的条目�
 | **P2-32** ⭐新 | **宏可夹带 diagnostic 原语绕过三条封死路径** —— 范围声明以「函数名」为最小单位，而宏是**内含其他原语的复合节点**。实测：`register_macro('smuggled','granger_f(x,y,d,d2)','math')` 注册放行 → `ScopeSpec.flat({'smuggled'})` 解析通过 → `SyntaxConstraint.check('smuggled(...)')` 放行 → 求值期经宏输出与裸调 `granger_f` **逐位一致**（564 个有限值）。对照：直接声明 `granger_f` → `ScopeError`。即 P2-18 从「范围不闭合」升级为「**物理硬边界可被绕过**」 | `registry.py:465-467`（beta 依赖 ts_cov+ts_std）；`constraints.py:970-998` | 宏体内不得出现 diagnostic 类原语 | ⚠️ **待拍板**：A 注册期拒绝 / B 范围层展开依赖 / C 仅告警 |
 | **P2-33** ⭐新 | **全池逐位对拍护栏未入库** —— 25+ 个探针脚本（`strict_probe`/`macro_dc_compare`/`audit_recheck`/`recheck_*`）全在 `tmp/`，而 `tmp/` 在 `.gitignore` 里，`git ls-files tmp/` **返回 0**。版本控制内的测试只有 `regression_test.py`，其**原语覆盖仅 15/90 = 16.7%**（`math`/`trend`/`diagnostic` 三类 **100% 未覆盖**）。即「验证资产与被验证对象同生共死于一个被忽略的目录」。**2026-10-02 部分落地**：新增两条**入库**守卫 —— ① `test_p233_all_primitives_declaration_executable`：由 `spec_param_layout` 从**声明**构造调用并逐个求值，**执行覆盖 15/90 → 90/90**（含 `done == 90` 硬断言防空检查恒真；另测同输入二次求值逐位一致）；② `test_p233_param_sensitivity_floor`：66 个带参原语改参后输出不变者 ≤ 15%（实测 **1.5%**，唯一异常项 `cs_winsorize` 属**数据依赖假阳性** —— 正态序列上 ±5σ 不裁任何值，输出不变是正确行为）。**未做**：`tmp/` 里 25+ 探针仍 0 跟踪，**原条目主体未完成**。⚠️ 另注：`reeval_coverage` 按「原语名出现在字符串字面量」扫描**仍报 15/90** —— 该指标只认字面量、看不见动态构造，是**下界代理且已失真**，真正的闸是守卫内的 `done == 90` | `tmp/` 全目录；`regression_test.py` | 关键原语的差分对拍进版本控制 | 🔶 **部分完成 2026-10-02**：已入库「全池声明可执行 + 参数敏感性下限」两条；`tmp/` 探针仍在版本控制外 |
 | **P2-34** ⭐新 | **契约面 2 个死条目** —— `register`（7 处消费全在 `tmp/`）与 `DSLSyntaxError`（唯一消费在 `tmp/`）零主线消费。`test_contract_surface_exact` 只锁 `__all__` 集合相等 + 禁入名单，**不检查「每名须有消费方」**，死条目进不来也出不去。文档口径自相矛盾（**2026-10-02 已统一为 29 名 / 27-29**，此前本文件 §0 写「28 名全部有具名消费」，§2/P3 写「26/28」——**该矛盾即本条所指的成因，已消除，但死条目仍在**） | `v2/__init__.py`；`regression_test.py::test_contract_surface_exact` | 死条目清零或补消费方 | ⚠️ 低成本纪律修补 |
-| **P2-35** ⭐新 | **求值异常一律静默转 -999，无计数器无日志** —— GP/MCTS 两侧均如此。实测 18.5% 的生成表达式抛 numba `TypingError`（`_build_call_args` 会把标量常量当多参原语的数据实参，如 `ts_cov(2.0, VOLUME, 5)` → `TypingError: Failed in nopython mode pipeline`）。「系统性评估失败」与「搜索质量差」不可区分 | `gp/v51/evaluator.py:123-148`；`mcts/v2/engine.py:266-270`；`gp/v51/tree_gen.py:102-119` | 失败率可观测 | ⚠️ **待拍板**（不修则后续所有搜索侧改进都无法验证效果） |
+| **P2-35** ✅ | ~~求值异常一律静默转 -999，无计数器无日志~~ ✅ **已修 2026-10-02**（commit `1cc40a5`，对应 gp 升级方案提案 E′）：新增 `utils/search/failure_counter.py` 的 `FailureCounter` + `FAILURE_SENTINEL`，上 `utils.search` 契约面。GP 侧 5 个静默 `-999.0` 分支（`evaluator.py`）**全部分类计数**（`eval_exception`/`empty_panel`/`nan_ratio`/`constant_panel`/`fitness_exception`/`non_finite_score`），MCTS 侧 `engine.py` 同一处同样接线；失败率进入 `summary()` / `SearchReport` / `run()` 收尾。**零行为变更有专门用例锁**（带/不带计数器同一表达式分数逐位一致） | `utils/search/failure_counter.py`；`gp/v51/evaluator.py`；`gp/v51/population.py`；`gp/v51/engine.py`；`mcts/v2/engine.py`；`utils/search/regression_test.py` | 失败率可观测 | ✅ **已完成**。⚠️ 装上后**当场抓出两个既有缺陷**（均非本次引入）：① 本文件多轮探针把 `evaluator` 写成「带 `.evaluate()` 方法的对象」，而 v51 要求**可调用对象** `evaluator(tree)` ⇒ 评估 100% 静默失败、`best_fitness` 恒 -999 且不可见；② **GP v51 同 seed 不可复现**（见 P1-18 新增条目）。**MCTS 的 `archive.register` 路径仍是 `except Exception: pass`，本批未动** |
 | **P2-36** ⭐新 | **GP `_unbiased_cfg` 丢弃用户的 `var_weights`** —— 只透传 `var_allowlist` 硬闭集，导致 ε-greedy 探索通道与子树替换变异（权重最高的变异算子）重新打开默认 6 变量池；验证侧 `SyntaxConstraint` 只查函数**从不查变量** ⇒ 无人拦截。实测 `var_weights={'CLOSE':1.0}` 时主通道变量 `{CLOSE}`，探索/变异通道 `{AMOUNT,CLOSE,HIGH,LOW,OPEN,VOLUME}`（**越界 5/6**）；改用 `var_allowlist` 则闭合 | `gp/v51/tree_gen.py:238-306`；`constraints.py:143-161` | 变量闭集在所有生成通道闭合 | ⚠️ **待拍板** |
 | **P2-37** ⭐新 | **`ts_std`/`stddev` 与 `ts_var`/`var` 同名不同 ddof（精确实测）** —— 比值恒为 `sqrt(20/19)=1.025978` 与 `20/19=1.052632`。二者同属 `volatility` 类、`param_pool` 都是 `[10,20,60]`，互换后数值静默偏 2.6% / 5.3%。`descriptions.py` 只写「talib 对齐版」未标 ddof；**`审核报告.md` 断言的「ddof 约定全部一致」结论不成立** | `functions.py:320-340, 2130-2133, 2253-2256`；`registry.py:327,402,417` | 两者口径统一或文档标注差异 | ⚠️ **待拍板**（先改描述，不动数值） |
 | **P2-38** ⭐新 | **原语池 8 项代理报告缺陷（本轮仅部分复核，暂不逐条入 P1）** —— ① 11 个 `ts_*` 跳过 `_validate_window`（`ts_mean(-3)` 抛清晰 `ValueError` 但 `ts_zscore/ts_scale/ts_corr/ts_cov/ts_skew/ts_kurt/ts_argmax/ts_argmin/reg_*(-3)` **静默全 NaN**，`ts_rank(-3)` 抛 numba 内部消息）；② `ts_median/ts_rank/ts_quantile` 每 bar `np.sort` 重排，实测 25–29x 慢于同族；③ `cs_quantile` 是 6 个 `cs_*` 里唯一未 njit 的，实测 45x 慢于 `cs_zscore`；④ `cs_normalize` 的 `use_std` 搜索侧永不可达（`data_args=1` 且无 pool），恒等于 `cs_scale(x,1.0)`；⑤ `ts_quantile` 非法 `p` 静默钳到极值（与在案的 P2-26 同族）；⑥ `ts_delta/ts_delay` 的 NaN 传播与同族 `ts_mean` 等不一致（停牌日结论相反）；⑦ `ts_scale/ts_zscore` 的 `1e-10` **绝对**阈值破坏尺度不变性；⑧ `hv` 在前一日收盘为 0 时把除数静默换成 1 | `functions.py` 多处 | 逐条复核后再定级 | ⏳ **待独立复核**（代理报告，附可跑脚本 `tmp/audit_*.py`） |
@@ -876,7 +877,7 @@ pytest utils/ast/v2/regression_test.py -q
 → Interrupted: 1 error during collection            ← 中断整个 pytest 会话
 ```
 
-仓库无 `pytest.ini` / `pyproject.toml` / `setup.cfg` / `conftest.py`。~~手工 `python utils/ast/v2/regression_test.py`~~ **2026-10-02 起 pytest 路径也可用**（Phase 0-1 补 `utils/__init__.py`，P1-8 已修，commit `655aefe`）→ **34/34 通过**。
+仓库无 `pytest.ini` / `pyproject.toml` / `setup.cfg` / `conftest.py`。~~手工 `python utils/ast/v2/regression_test.py`~~ **2026-10-02 起 pytest 路径也可用**（Phase 0-1 补 `utils/__init__.py`，P1-8 已修，commit `655aefe`）→ **36/36 通过**（36 = 32 存量 + Phase 0d 守卫 2 + Phase 0c 全池守卫 2）。**另有 `utils/search/regression_test.py` 4 条（`pytest utils/search/ utils/ast/v2/regression_test.py` ⇒ 合计 40 passed）**。
 **「增删皆红」只在手工跑脚本时成立，标准测试路径上等于不存在。** 修法：加空 `utils/__init__.py`（子代理在等价目录树验证：加上即 `2 passed`），需过「命名空间包 → 常规包」兼容闸门。
 **这是所有其它修复的前置条件**——没有可跑的套件，后面的修复都没有护栏。
 
@@ -1038,7 +1039,7 @@ pytest utils/ast/v2/regression_test.py -q
       └─ 3.15 把 `ast` 构造器"缺必填字段/未知 kwarg"从 DeprecationWarning 升级为 TypeError。
          静态扫描只能覆盖"未知 kwarg"（已 0 命中），"缺字段"那一半必须运行期判定。
 [7] 在独立 conda 环境（不要动 py314）装 3.15 + 上述版本，跑：
-      · python utils/ast/v2/regression_test.py        → 34/34
+      · python utils/ast/v2/regression_test.py        → 36/36
       · 差分测试（附录 B 的 cs_rank×scipy 300 组 + 核心窗口原语×pandas）
       · 因子值逐位比对：固定数据 + 一组代表性表达式，与 3.14 基线 allclose(atol=0)
 [8] 预期副作用（numba 0.68，见 §3.1 注）：
@@ -1123,7 +1124,7 @@ pytest utils/ast/v2/regression_test.py -q
 
 **结论**：`utils/ast/v2/functions.py` 的 `nogil/parallel/prange` **全为 0**，所以 `eval_colwise` 的每一列都要重新获取 GIL；**只加 `nogil=True` 不够**（1.48x），必须把列循环也搬进 nopython（2.11x，且真实内核计算量更大时更接近线性）。
 **动作**：按热度给 5–10 个最常用内核（`ts_mean/ts_std/ts_rank/_cs_rank_core/...`）加 `nogil=True`，并提供 2D 入口让 `eval_colwise` 一次调用而非 N 次。
-**验收**：4 路线程加速比 > 2x；单线程无回退；`regression_test.py` 34/34。
+**验收**：4 路线程加速比 > 2x；单线程无回退；`regression_test.py` 36/36。
 > ⚠ 这条在 §4.0 的排序里已降到第 4 位。**先做 §4.0 的 ①②③，否则你是在给 205 ms 的纯 Python 循环做并行化。**
 
 **①-bis 慢原语改写（§4.0 顺位 ①，优先级最高）**
@@ -1206,7 +1207,7 @@ pytest utils/ast/v2/regression_test.py -q
 
 | **阶段** | **内容** | **验收** | **状态** |
 |---|---|---|---|
-| **Phase 0** | P1-8 加 `utils/__init__.py`；`requirements.txt` 补 `numba`/`ta-lib`/`openpyxl` | pytest 收集成功且 34/34 | 🔶 **部分完成 2026-10-02**（commit `655aefe`）：P1-8 ✅（收集 0→34，34 passed）；依赖声明 ⬜ 未做 |
+| **Phase 0** | P1-8 加 `utils/__init__.py`；`requirements.txt` 补 `numba`/`ta-lib`/`openpyxl` | pytest 收集成功且 36/36 | 🔶 **部分完成 2026-10-02**（commit `655aefe`）：P1-8 ✅（收集 0→34）；依赖声明 ⬜ 未做。**套件数后随 Phase 0c 推进到 36，另 `utils/search/regression_test.py` 新增 4 条，两套合计 40** |
 | **Phase 1a** | **P0-2 逐位一致批**：`persist` / `expanding_median` / `expanding_percentile` / `ema` / `wilder_smooth` 改 numba | 与 git HEAD 逐位对拍 + 26/26 | ✅ **已执行 2026-09-30**（见 §6） |
 | **Phase 1b** | **P0-2 1-ulp 批**：`expanding_mean` / `expanding_std` / `hv` 闭式改写 | 与 git HEAD 逐位对拍 | ✅ **已完成 2026-09-30**（§6.4）：**原「只能吃 1 ulp」的论断已证伪** —— numpy 用 pairwise 求和，逐窗复刻结合顺序即完全一致；416 条对拍 `max\|diff\|=0`，3.5–6.0x / 66–77x。**本行原写「⬜ 待决策（1 ulp，非逐位一致）」系结论更新后未回填下游表格，2026-10-02 修正** |
 | **Phase 1c** | ~~**P0-2 决策项**：`ts_ar_resid`~~ | — | ❌ **已否决**（法方程路线，见 §6.5.1）；QR 路线转 P2-24 |
@@ -1217,10 +1218,10 @@ pytest utils/ast/v2/regression_test.py -q
 | **Phase 2** | P1-3 `_node_depth`；P1-6 MCTS 诊断隔离；P1-1 文档化 | 每个 bug 一条固化用例；MCTS 同 seed 对照 | ⬜ 未做（P1-4 已随方案 C 完成；**P1-5 已 obsolete 不进本阶段**，见下变更记录） |
 | **Phase 2b** ⭐新 | **搜索侧纪律缺口**（第三轮复核新增，判读见 §0.5）：**P1-14** MCTS 补第二道闸 + `add_condition` 去硬编码；**P1-15** MCTS 接 `ParamRange`；**P2-31** 监控器 (a)+(b) 同时修；**P2-32** 宏禁夹带 diagnostic；**P2-36** GP `_unbiased_cfg` 变量闭集 | 越界节点数 = 0；`freq_table` 非空断言；宏体依赖闭合 | ⬜ 未做（**§0.5 重排后 P1-14 居首**——契约7 在 MCTS 侧的根本缺口；P2-36 丢的是**软偏置**，排末位） |
 | **Phase 1f** ⭐new | **原语参数契约**（第三轮复核新增，判读框架见 §0.5「统一杠杆三档」）：**P1-17** 第 2 档 —— 值域校验**由 `ParamRange` 生成**而非手写在 kernel（治本：现在 11 个 `ts_*` 漏写、20+ 个写了）；**P1-16** 第 1 档 —— 注册期断言形参名在函数体源码出现；**P2-37** 第 3 档 —— ddof 口径写进描述 | 非法参数抛明确异常；`vol_ratio(CLOSE,…) != vol_ratio(OPEN,…)`；11 个漏校验的 `ts_*` 全部纳入 | ⬜ 未做（**与 P1-2 参数双闸同批最省**——同一处加校验，生成侧+验证侧+内核三类入口一次覆盖） |
-| **Phase 0c** ⭐新 | **P2-33 对拍护栏入库** —— 把关键原语的差分对拍从 `tmp/`（被 gitignore，0 跟踪）移进版本控制；顺带补 P2-35 失败计数（否则搜索侧改进无法验证效果） | `regression_test.py` 执行覆盖 90/90 | 🔶 **部分完成 2026-10-02**：新增**全池声明可执行**（执行覆盖 15/90 → **90/90**，含 `done == 90` 硬断言防空检查恒真）+ **参数敏感性下限**（66 个带参原语，不敏感者 ≤ 15%，实测 1.5%）两条守卫，套件 34→36。**`tmp/` 的 25+ 逐位差分探针仍未入库（0 跟踪）**；P2-35 失败计数 ⬜ 未做（另见 gp 升级方案提案 E′） |
+| **Phase 0c** ⭐新 | **P2-33 对拍护栏入库** —— 把关键原语的差分对拍从 `tmp/`（被 gitignore，0 跟踪）移进版本控制；顺带补 P2-35 失败计数（否则搜索侧改进无法验证效果） | `regression_test.py` 执行覆盖 90/90 | 🔶 **部分完成 2026-10-02**：新增**全池声明可执行**（执行覆盖 15/90 → **90/90**，含 `done == 90` 硬断言防空检查恒真）+ **参数敏感性下限**（66 个带参原语，不敏感者 ≤ 15%，实测 1.5%）两条守卫，套件 34→36。**`tmp/` 的 25+ 逐位差分探针仍未入库（0 跟踪）**；**P2-35 失败计数 ✅ 已完成**（commit `1cc40a5`，`FailureCounter` 上 `utils.search` 契约面，失败率进 `summary()`/`SearchReport`，零行为变更有专门用例锁） |
 | **Phase 0d** ⭐⭐新 | **解读点收敛（§0.5「更深一层」）** —— 把 `_infer_params` 口径提为契约面公共函数 `spec_param_layout(spec) -> (n_data, n_pool, n_ranges)`，9 个解读点全部改为调用它：`constraints.TypeConstraint` / `gp v51·v6·v5.tree_gen` / `mcts v2·v1.actions`。**覆盖边界（勿越界）**：出口返回**计数**，覆盖 arity 类（#1/#3/#4/#5/#6/#8）；**#2 解析期闸与 #9 内核值域校验不在内**（#2 尚不存在；#7 的域内采样需读 `ParamRange` 对象） | 新增原语时**只改一处**；主线三份散落降为一份 | 🔶 **主线批 ✅ 2026-10-02**（commit `c606d28`，契约面 `__all__` 28→29）：#3 `TypeConstraint._n_window` / #4 `gp/v51.tree_gen`（`_build_call_args` + `_mutate_param`）/ #7 `mcts/v2.actions._get_func_arity` 已改调出口。**parity 事前 + 事后各测一次，均 90/90 全等 ⇒ 零行为变更**；回归 32→34（+2 守卫：parity 防出口自己成第 10 个解读点、spotcheck 防退化实现）。**#2 ⬜ 未做** —— 新建闸是**行为变更**（原本放行的表达式开始被拒），与本批「零行为变更」冲突，走 P1-2 自己的条目与版本切点。**冻结批 #5/#6/#8 ⬜ 未做，待授权** —— 逐字复制**不因出口存在而消失**，原文「顺带会自然消失」已废（见 §0.5「覆盖边界·实施分两批」） |
 | **Phase 3** | ① 列批量化 → ② 进程级并行 → ③ 差分测试固化 → ④ `nogil`+线程 | 列批量化后单表达式 < 50 ms | ⬜ 未做 |
-| **Phase 4** | §3.3 的 6 道闸（**G1 numba 0.68 正式版 / G2 ta-lib cp315**） | 3.15 环境上 34/34 + 逐位一致 | ⬜ 阻塞于 G1/G2 |
+| **Phase 4** | §3.3 的 6 道闸（**G1 numba 0.68 正式版 / G2 ta-lib cp315**） | 3.15 环境上 36/36 + 逐位一致 | ⬜ 阻塞于 G1/G2 |
 
 **Phase 内容变更记录（2026-10-02 验收复核轮）**：
 
@@ -1244,7 +1245,8 @@ pytest utils/ast/v2/regression_test.py -q
 ```powershell
 $env:OPENBLAS_NUM_THREADS=1; $env:OMP_NUM_THREADS=1
 $env:NUMBA_CACHE_DIR="$env:TEMP\nbcache"; $env:NUMBA_CACHE_LOCATOR_CLASSES='numba.core.caching.UserProvidedCacheLocator'
-python utils/ast/v2/regression_test.py            # 期望 34/34（32 条存量 + Phase 0d 的 2 条守卫）
+python utils/ast/v2/regression_test.py            # 期望 36/36（32 存量 + Phase 0d 的 2 条 + Phase 0c 的 2 条）
+python -m pytest utils/search/regression_test.py  # 期望 4/4（P2-35 FailureCounter，该层首个入库护栏）
 pytest utils/ast/v2/regression_test.py -q         # ✅ Phase 0 已完成（commit 655aefe），此路径现可用
 # P0-2 专用：全池成本复测（§4.0 的脚本）→ 期望「一次函数调用的期望成本」从 205 ms 降到 < 20 ms
 ```
@@ -2252,14 +2254,19 @@ NaN → NaN）/ Pow-clip / 逐元素 min-max —— **同一语义两个行为�
 ### 建议的处置顺序
 
 1. **Phase 0c（提前）**：P2-33 对拍护栏入库 —— P1-8 的论证「没有可跑的套件，后面的修复
-   都没有护栏」在此同样成立，且 P2-35（静默 -999）不修则**后续所有搜索侧改进都无法
-   验证效果**。
-2. **Phase 2b 优先做 P1-14**：契约7 明文要求双道闸，MCTS 缺第二条且实测 57.6% 越界。
-3. **Phase 2b 其次做 P2-31**：`AI.md` 向 LLM 承诺的能力从未生效，且 (a)(b) 必须同修，
+   都没有护栏」在此同样成立。**2026-10-02 状态：P2-33 已部分落地（两条全池守卫入库，
+   `tmp/` 探针仍 0 跟踪）；P2-35 ✅ 已完成（commit `1cc40a5`）**。即「后续所有搜索侧
+   改进都无法验证效果」这个前提**已解除**。
+2. **（2026-10-02 新增）P1-18 GP v51 同 seed 不可复现 —— 建议在动 P1-17/P1-2 之前先决策**。
+   它不修，本文件所有「同 seed 对照」类验收在 GP v51 侧都不可信；而修它会改变全部历史
+   结果、需版本切点。**先修 = 后续验收成本大幅下降；后修 = 前面几批的验收只能走函数级对拍。**
+   这是一个**排序决策**，不是实现细节。
+3. **Phase 2b 优先做 P1-14**：契约7 明文要求双道闸，MCTS 缺第二条且实测 57.6% 越界。
+4. **Phase 2b 其次做 P2-31**：`AI.md` 向 LLM 承诺的能力从未生效，且 (a)(b) 必须同修，
    修完需补「`freq_table` 非空」断言。
-4. P2-32 视是否引入第三方宏决定：现状唯一内置宏 `beta` 不涉及 diagnostic，
+5. P2-32 视是否引入第三方宏决定：现状唯一内置宏 `beta` 不涉及 diagnostic，
    **无实际泄露**，但守卫缺口是实的。
-5. **（2026-10-02 新增）Phase 0d 主线批已落地**（commit `c606d28`，见 §5 Phase 表）。
+6. **（2026-10-02 新增）Phase 0d 主线批已落地**（commit `c606d28`，见 §5 Phase 表）。
    剩余两件按顺序：**① 冻结批 #5/#6/#8 是否授权**（注释级 or 收敛级，需你拍板）；
    **② #2 解析期闸** —— 它不是「收敛」而是**新建**，属行为变更，须与 P1-2 合批走版本切点。
    P1-15 的域内采样同属行为变更，**独立条目**，不要与本批混记。
@@ -2342,7 +2349,8 @@ $env:OPENBLAS_NUM_THREADS=1; $env:OMP_NUM_THREADS=1
 $env:NUMBA_CACHE_DIR="$env:TEMP\nbcache"; $env:NUMBA_CACHE_LOCATOR_CLASSES='numba.core.caching.UserProvidedCacheLocator'
 
 # 1) 回归套件
-python utils/ast/v2/regression_test.py                       # 34/34
+python utils/ast/v2/regression_test.py                       # 36/36
+python -m pytest utils/search/regression_test.py -q          # 4/4
 
 # 2) cs_rank vs scipy 差分（300 组随机面板，含并列/NaN/全 NaN 行/inf）→ maxdiff 0.000e+00
 # 3) 核心窗口原语 vs pandas.rolling(min_periods=d) → ts_mean/std/sum/min/max/median 逐位一致
@@ -2402,7 +2410,10 @@ python utils/ast/v2/regression_test.py                       # 34/34
 - 搜索链路收口：GP v51 / MCTS v2 经注入式 `evaluator(tree)`，消费方全部走 `FactorExpression` → `eval_panel`，无手写求值残留
 - 契约面精确：`__all__` **29** 名（2026-10-02 由 28 增 `spec_param_layout`）= 守卫白名单逐字相等；29 个「移出」名字 29/29 不在顶层、29/29 可在子模块取到（无幻影名）
 - **[新增] 2026-10-02 Phase 0 主线批已落地**（commit `c606d28`）：解读点 #3/#4/#7 收敛到契约面出口 `spec_param_layout`；**parity 事前 + 事后各测一次均 90/90 全等 ⇒ 零行为变更**；回归 +2 守卫（`test_spec_param_layout_parity` 防出口自己成为第 10 个解读点 / `test_spec_param_layout_spotcheck` 防退化实现）。**未做**：#2 解析期闸（新建闸 = 行为变更）、冻结批 #5/#6/#8（待授权）、#7 值域采样（P1-15，行为变更）
-- **[新增] 2026-10-02 Phase 0-1 已落地**（commit `655aefe`）：补 `utils/__init__.py`，**P1-8 根因**（pytest `prepend` 模式把测试模块解析成 `ast.v2.*`，撞标准库 `ast`）—— 收集 0 → 34，34 passed
+- **[新增] 2026-10-02 Phase 0-1 已落地**（commit `655aefe`）：补 `utils/__init__.py`，**P1-8 根因**（pytest `prepend` 模式把测试模块解析成 `ast.v2.*`，撞标准库 `ast`）—— 收集 0 → 34
+- **[新增] 2026-10-02 P2-35 ✅ 已落地**（commit `1cc40a5`）：`utils/search/failure_counter.py` 的 `FailureCounter` 上 `utils.search` 契约面；GP 5 个静默 `-999.0` 分支全部分类计数、MCTS 同处接线；失败率进 `summary()`/`SearchReport`/`run()` 收尾。**零行为变更有专门用例锁**（带/不带计数器，同一表达式分数逐位一致）。新增 `utils/search/regression_test.py`（该层首个入库护栏，4 条）—— 两套套件合计 **40 passed**
+- **[新增] 2026-10-02 P1-18 ⭐ GP v51 同 seed 不可复现**：`config.py:176` `random.Random` 无参构造 ⇒ 系统熵播种，`random_seed` 对树生成无效（实测同 seed 两次 run 0.0459 / 0.0430）。**由 P2-35 的失败计数装置顺带抓出**，此前完全不可见。影响：本文件 P1-6 / Phase 2 / P1-3 三处验收手段在 GP v51 侧当前不成立。**未修**（修则改全部历史结果，需版本切点）
+- ⚠️ **2026-10-02 探针自伤的留痕**：本轮多处探针把 `evaluator` 写成「带 `.evaluate()` 方法的对象」，而 v51 要求**可调用对象** `evaluator(tree)` ⇒ 评估 100% 静默失败、`best_fitness` 恒 -999 且不可见，被 P2-35 计数装置当场抓住。**这是 P2-35 最有说服力的价值证明**：改前这类错误能连续跨多轮探针而不被发现。
 - **实测**（AST 扫描，排除 `__pycache__`/`.git`/`.numba_cache`/`.codebuddy`/`pytest-cache-files-*`）：`from utils.ast.v2 import ...` **81 处**、`from utils.ast.v2.<子模块> import ...` **109 处**、`from utils.ast[.signature/.constraints/.surgery] import ...` **56 处**。深路径来源集中在 `tmp/`（10 个文件）+ `utils/ast/v2/regression_test.py`(5) + `utils/ast/v2/tmp/` + `utils/search/tmp/` → **主线生产代码 0 处深路径**
   > 注：早先审计报告给的是 84/115/61（排除集不同），结论一致；此处采用我自己的扫描口径。
 - 3.15 的 `ast` 旧别名移除**无影响**（全库 0 命中）；`pkg_resources`/`importlib.resources`/`sre_`/`getargspec`/`datetime.utcnow`/`platform.dist`/`sysconfig`/`gc`/`multiprocessing` 全部 0 命中
