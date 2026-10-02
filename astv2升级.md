@@ -6,11 +6,15 @@
 > **复核轮（同日第二轮，§6.12）**：独立对拍 7448 条（基线 `e8ea147` 源码直载，不复用既有探针）—— 真实数值差异 0 / 正常参数异常差 0 / 告警漏报 0，两轮优化再次站得住。**新发现**（均未动代码，待拍板）：P2-26（`expanding_percentile` 的 `p=NaN/±inf` 静默极值）、P3 死代码（`_rolling`/`_expanding`）、58 条位级口径注记（±0.0 符号位 / NaN payload，非缺陷）。
 > **架构评估轮（同日第三轮，消费接口标准化专项）**：全库实测确认收口质量——22 个消费文件 100% 走顶层契约面、深路径导入目录外零残留、29 个移出名零 ImportError 残留、契约守卫测试双向防漂移；**结论：分层架构（门面→编排→语法→注册→numba）无更优替代范式，无需换方案**。新发现 3 项（均未动代码，待拍板）：**P2-27**（spec.py 反向 reach-in resolver 私有件 + `_has_cs/_is_outer_cs_rank` 死属性）、**P2-28**（signals/v5 `generate()` 绕过门面，inf→NaN 求值政策对信号 1D 路径不生效）、**P2-29**（`evaluate()` 无 2D 守卫）；另 P3 两条（路径 B deepcopy 性能注记、契约守卫测试第三条腿）。详见 §2 P2 详述。
 > **宏求值方案C 轮（同日第四轮，§6.13）**：宏从「exec 编译进独立命名空间」重构为「复用 `dsl._eval_node` 内核」——根治 P1-4（宏体除零 ±inf 伪装有效值 vs 等价 DSL 表达式 NaN 的语义分叉，实测 754/1200 点），`_MACRO_NAMESPACE`/P2-N6 增量同步/线程阶段约定三件套整类消灭，宏体 arity 注册期拦截；单宏解释开销仅 +9%。回归 28/28。
-> **生成日期**：2026-09-30
+> **验收复核轮（2026-10-02）**：抽查 19 条条目，18 条属实，**1 条过期**（P1-5）、**1 条定性需更正**（P2-28）、**1 条验收有盲区**（P1-4）、**1 组新发现未入册**（P1-13）。处置：P1-5 标记 obsolete（重测四项全过）、P1-4 改为「求值语义已修 / 参数契约未验收」、P2-28 改为「语义变更需过闸门」、**新增 P1-13 + P2-30 并入 Phase 1e**。详见 P1-13 / P1-5 / P2-28 / P2-30 条目与 §5 变更记录。
+> **第三轮全面复评（2026-10-02，§6.15）**：3 个只读审计代理（契约面 / 搜索侧 / 原语池）+ 8 个自建探针。**架构层结论不变**（分层范式无更优替代、契约面 28 名与实际导出一致、目录外 `.py` 深路径违规 0、`skills/` 零违规、全池 90 个原语均可求值），**但搜索侧纪律大面积缺口**：MCTS 完全没有第二道闸（越界节点 57.6%）、频繁子树监控**从未工作过**、宏可夹带 `granger_f` 绕过诊断隔离、全池对拍护栏在 gitignore 内零跟踪（套件原语覆盖仅 16.7%）。**新增 P1-14/15、P2-31~36**，并**更正**此前 P2-30 注记中「恒取默认值」的错误机制描述。
+> **生成日期**：2026-09-30（**最后修订 2026-10-02** · 验收复核轮）
 > **评估对象**：`utils/ast`（v2 主线）+ 其对外契约面 `utils/ast/v2/__init__.py`
 > **当前环境**：CPython 3.14.7 / numba 0.67.0 / numpy 2.5.2 / scipy 1.18.1 / pandas 3.0.5 / ta-lib 0.7.1
 
 ## 0. 怎么读这份文档
+
+**本文档是 ast v2 升级方案的唯一权威版本**（2026-10-02）。原同名的 `utils/ast/v2/astv2升级.md` 专稿因重名造成修订歧义，**其内容已全部并入本文档 P1-13 条目并删除该文件**（2026-10-02）。
 
 **怎么读**
 
@@ -28,7 +32,15 @@
 
 **结论措辞约定**：`P0` = 正常使用下静默失效/静默算错；`P1` = 现实边界条件下出错或契约缺环；`P2` = 一致性/可维护性/潜在坑；`P3` = 文档与卫生。
 
-**一句话结论（2026-09-30 更新）**
+**一句话结论（2026-10-02 复核更新）**
+
+> ⚠️ **先说本轮复核的结论（19 抽查 / 18 属实）**：四轮优化与方案 C 站得住，但**「已修」的判定有一条被放大** —— P1-4 实际只覆盖了**求值语义**（算符分叉），**参数契约层从未验收**，而那层有一项**静默算错**（宏吞掉多余实参，输出照常）；另有一条 P1-5 因方案 C 删除了其证据载体（`_MACRO_NAMESPACE`）而**过期**，重测四项全过、无需改码。新增 **P1-13**（宏参数契约 4 项）与 **P2-30**（`TypeConstraint` 漏算 `param_ranges`），连同 P1-2 一并进 **Phase 1e**。
+>
+> 🔴 **本轮唯一需要立即处置的静默算错是 P1-13 第 ① 项**：宏 `f(a, b, d, 5)` 静默吞掉第 4 个实参并**输出与正确调用逐位一致** —— 手写表达式与 LLM 生成路径下无任何信号，且「语法出口明写 `kw=val`」使 LLM 有理由写出当前必然抛错的调用。次重是第 ④ 项（声明形参未被宏体引用 → 死参数进 GP 池），**这是唯一在搜索主线上真实生效的缺陷**。
+>
+> ⚠️ **P2-28 的定性已从「统一」改为「语义变更，不是重构」**：改走 `eval_panel` 会让产出 inf 的历史信号由「假做多」变为「无信号」，**改变回测结果**，不得按纯重构合入。
+
+**前四轮结论（2026-09-30 原版，保留）**
 
 > **接口标准化是这轮评估里最健康的一块**：契约面 28 名全部有具名消费，GP v51 / MCTS v2 / factor v5·v6 / signals v5 **100% 走 `from utils.ast.v2 import` 顶层**，深路径 import 只有包内测试 5 处；契约7 的「双道闸」是真双闸 —— 同一范围声明在生成侧与验证侧实测完全一致，池外表达式全部被明确拒绝，原则V 变量收窄的剔除原因逐条可见，诊断类 `granger_f` 三条路径封死；参数契约按**参数性质**正确分工（离散窗口走 `param_pool` 65 个 / 连续参数走 `param_ranges` 4 个 / 无参 24 个，交叉扫描只剩 1 个真漏）。
 >
@@ -65,6 +77,8 @@
 | # | 问题 | 位置 | 验收 | 决策? |
 |---|---|---|---|---|
 | **P0-1** | 10 个 TA 类特征遇一次缺失后**永久失效**且**完全不可观测**（数值本身是 TA-Lib 既定语义，ft2 侧 9 个纯直通无代码可改） | `functions.py:1598-1806` | 覆盖率报告能区分 `rsi`（永久失效）与 `hv`（能恢复） | ❌ **不决策**：只补可观测性 + 文档，**不改数值** |
+| **P1-14** ⭐新 | **MCTS 侧完全没有第二道闸** —— `MCTSEngine.cm` 默认 `None` 且**从不自动构建**，`ActionConfig.from_scope` 也不保留 `_resolved`，引擎无从取范围。GP 侧有 `_build_scope_constraint` 自动接线，**两引擎不对称**。叠加 `add_condition` 硬编码 `ts_mean`/`ts_std`/`ts_roc`，实测 **57.6% 节点是范围外原语且无闸拦截** | `mcts/v2/engine.py:57,83`；`mcts/v2/actions.py:277/285/296` | 声明式范围在 MCTS 生效：越界节点数 = 0 | ❌ **待拍板**（契约7 明文要求双道闸） |
+| **P1-15** ⭐新 | **MCTS 侧 `param_ranges` 是纯装饰** —— `_get_func_arity`/`_get_param_candidates` 只读 `param_pool`；`change_param` 对浮点常量走**通用高斯噪声**、完全不经 `ParamRange`。实测越域 0~0.05%，但**声明域对 MCTS 无约束力** | `mcts/v2/actions.py:53-80, 114-153` | 连续参数变异后仍落在声明域内 | ❌ **待拍板**（与 GP 侧口径不一致） |
 | **P0-2a** | ~~7 个纯 Python 慢原语~~ → **5 个已改 numba**（逐位一致，41–967x） | `functions.py` 5 处 | 与 git HEAD 逐位对拍 max\|diff\|=0 | ✅ 已完成，见 §6.1 |
 | **P0-2b** | ~~`expanding_mean`/`expanding_std`/`hv`~~ → **已改 numba 且逐位一致**（3.5–6.0x / 66–77x）；原判「无法逐位一致、只能吃 1 ulp」**已证伪** | `functions.py` 3 处 | 416 条对拍 max\|diff\|=0 | ✅ 已完成，见 §6.4 |
 | **P0-2b′** ✅ | ~~全池期望成本表需重测~~ → **已重测**（2026-09-30，与优化前 `e8ea147` 同口径对比）。修正了测量口径（`param_pool` 逐值 + `param_ranges` 连续采样）。**结论：全池 229.17 → 109.78 ms（2.09x）**；且 §4.0「占 47%」**在两个状态下都不成立**（实测优化前 39.86% / 优化后 82.28%） | 文档 §4.0 / §6.1 / §6.5 | ✅ 已完成，见 §6.5 |
@@ -76,19 +90,24 @@
 
 | # | 问题 | 位置 | 验收 | 决策? |
 |---|---|---|---|---|
-| **P1-11** ✅ | **numba 化会丢失 numpy `RuntimeWarning`** —— `njit` 内部运算不走 numpy 浮点错误检查。严格复测实测 **379 条警告消失**，其中 **176 条（46%）返回值仍含有限值**（结果「看着正常」但基线明确警告了浮点异常）。**已于 2026-09-30 修复**：新增 `_warn_degenerate()`，按超集条件补发聚合告警，接入 `expanding_mean`/`expanding_std`/`ema`/`wilder_smooth`/`hv` 五个原语 | 8 个已 numba 化的原语 | ✅ **漏报 0 / 数值 0 差异 / 开销 0.1–0.3%**，见 §6.7 |
-| **P1-12** ✅ | **回归探针的 `param_pool` 元组传参错误** —— `call()` 把元组（如 `expanding_percentile` 的 `(0.1, 20)`）当**单个**位置参数传入。**影响 6 个原语**：`amt_ratio`/`expanding_percentile`/`granger_f`/`macd`/`ts_autocorr`/`vol_ratio`，它们的真实调用路径从未被全量对拍覆盖过 | `tmp/strict_probe.py` | ✅ **已完成**（§6.9）：6 个原语全部走通真实路径，数值差 0，异常行为差异归零 |
+| **P1-11** ✅ | **numba 化会丢失 numpy `RuntimeWarning`** —— `njit` 内部运算不走 numpy 浮点错误检查。严格复测实测 **379 条警告消失**，其中 **176 条（46%）返回值仍含有限值**（结果「看着正常」但基线明确警告了浮点异常）。**已于 2026-09-30 修复**：新增 `_warn_degenerate()`，按超集条件补发聚合告警，接入 `expanding_mean`/`expanding_std`/`ema`/`wilder_smooth`/`hv` 五个原语 | 8 个已 numba 化的原语 | 漏报 0 / 数值 0 差异 / 开销 0.1–0.3% | ✅ **已修 2026-09-30**，见 §6.7 |
+| **P1-12** ✅ | **回归探针的 `param_pool` 元组传参错误** —— `call()` 把元组（如 `expanding_percentile` 的 `(0.1, 20)`）当**单个**位置参数传入。**影响 6 个原语**：`amt_ratio`/`expanding_percentile`/`granger_f`/`macd`/`ts_autocorr`/`vol_ratio`，它们的真实调用路径从未被全量对拍覆盖过 | `tmp/strict_probe.py` | 6 个原语走通真实路径，数值差 0，异常行为差异归零 | ✅ **已完成**（§6.9） |
 | **P1-10** ✅ | **版本边界覆盖范围** —— **架构已定**：`constraints.py` / `surgery.py` 属**外部层**，不进 ast.v2 核心 | `utils/ast/` | 规则文本写明外部层归属 | ✅ **已定 2026-09-30**；**已写入 `utils/ast/AI.md`「核心边界」节**；剩余动作仅 P2-20（已核实，只记录） |
 | P1-1 | 滚动原语 NaN 政策同族内自相矛盾（会改变「停牌股能否进组合」） | `dsl.py` + 各原语 | 统一政策或写进 `AI.md` | ⚠️ **需决策** |
-| P1-2 | 参数只有生成侧一道闸 | `tree_gen.py:102-148` | 验证侧也拒越界参数 | ❌ |
+| P1-2 | 参数只有生成侧一道闸 | `tree_gen.py:102-148` | 验证侧也拒越界参数 | ❌（含 2026-10-02 补充的 3 点细节） |
 | P1-3 | `_node_depth` 不是深度（双重独立复现） | `spec.py` | 定向用例 | ❌ |
-| P1-4 | 宏体走原生 Python 语义，DSL 算子语义全丢 | `registry.py` 宏引擎 | 固化用例 | ❌ |
-| P1-5 | `register()` 失败**不原子**，污染活着的宏命名空间 | `registry.py` | 失败后命名空间不变 | ❌ |
+| P1-4 | 宏体走原生 Python 语义，DSL 算子语义全丢 | `registry.py` 宏引擎 | 固化用例 | ✅ **已修 2026-09-30**（方案 C，§6.13）；**但参数契约层未验收** → 见 **P1-13** |
+| ~~P1-5~~ | ~~`register()` 失败**不原子**，污染活着的宏命名空间~~ | ~~`registry.py`~~ | — | 🗑️ **obsolete（2026-10-02 重测）**：证据机制已被方案 C 删除，详见 P1-5 详述 |
 | P1-6 | MCTS v2 白名单可绕过诊断隔离，`non_searchable_functions()` 零调用者 | `mcts/v2/` | 同 seed 对照 | ❌ |
 | P1-7 | 显式权重 0 在集合档仍被视为「允许」 | `constraints.py` | 定向用例 | ❌ |
 | P1-8 | 唯一回归套件无法被 pytest 收集 | `utils/ast/v2/` | `pytest -q` 收集成功且 26/26 | ❌（Phase 0） |
+| **P1-13** | ✅ **已修 2026-10-02**（§6.14）：装 `inspect.Signature` + 死参数注册期拦截，4 项全部与原语同构；回归 32/32 | `registry.py:686-692` | 4 项逐条固化用例 + 对称性断言 | ✅ 已完成，见 §6.14 |
+| **P1-14** ⭐新 | **MCTS 侧完全没有第二道闸** —— `MCTSEngine.cm` 默认 `None` 且**从不自动构建**，`ActionConfig.from_scope` 不保留 `_resolved`，引擎无从取范围；GP 侧 `_build_scope_constraint` 自动接线，**两引擎不对称**。叠加 `add_condition`（`actions.py:277/285/296`）**硬编码** `ts_mean`/`ts_std`/`ts_roc`、不取自 `allowed_functions`，实测 `allowed_functions={'ts_roc','rsi','ts_rank'}` 跑 400 轮**越界节点 682/1185 = 57.6%**，且 UCB 正常评估无任何告警 | `mcts/v2/engine.py:57,83`；`mcts/v2/actions.py:262-311`；对照 `gp/v51/engine.py:25-35,145-148` | 声明式范围在 MCTS 生效：越界节点数 = 0 | ❌ **待拍板**（契约7 明文要求双道闸，MCTS 缺第二条） |
+| **P1-15** ⭐新 | **MCTS 侧 `param_ranges` 是纯装饰** —— `_get_func_arity`(:53-69) 与 `_get_param_candidates`(:72-80) 只读 `param_pool`；`change_param`(:114-153) 对浮点常量走**通用高斯噪声**（`v + rng.gauss(0,\|v\|*0.1+0.01)`），**完全不经 `ParamRange`**。精确隔离实测（各 2000 次）：`signed_power.exponent` 越域 0.00% / `cs_scale.scale` 0.00% / `cs_winsorize.std` 0.05%（下探到 1.8564）。**更正**：此前记为「恒取默认值、从未探索」**不成立** —— 探索确实发生，只是无约束 | `mcts/v2/actions.py:53-80,114-153` | 连续参数变异后仍落在声明域内 | ❌ **待拍板**（与 GP 侧 `_mutate_param` 口径不一致） |
+| **P1-16** ⭐新 | **`vol_ratio` 的 `close` 形参从未被使用，却强制 `data_vars=['CLOSE','VOLUME']`** —— 函数体 12 行内 `close` 出现 **0 次**（仅在签名里）。实测 **4 个结构签名互不相同的实参（`CLOSE`/`OPEN`/`ts_roc(CLOSE,20)`/`ts_mean(CLOSE,5)`）输出逐位相同** ⇒ GP 每次都花预算生成 CLOSE 子树、变异它、产出不同结构签名，而输出完全不变；结构签名去重无法折叠。**与宏侧 1b 已修的「声明即契约」是同一缺陷类** | `functions.py:2265-2275`；`registry.py:419` | `vol_ratio(CLOSE,…) == vol_ratio(OPEN,…)` 不再成立，或改声明 | ❌ **待拍板**（**直接挑战 §6.14「原语侧死参数检查不做」的决策**，见该节更正） |
+| **P1-17** ⭐新 | **原语参数值域零运行时强制（静默算错）** —— `ParamRange` 声明了域但内核不校验。实测：`cs_winsorize(CLOSE,-3)`（声明 [2,5]）使 `lo=273.973 > hi=-5.329`，逐元素双条件先命中者决定结果，**整行压成未定义常数 287.302**（既非 `lo`、也非 `hi`、更非正确裁剪值 -5.329）；`ema(CLOSE,-3)` 发散到 `max\|值\|=1.015e+62` 且 200/200 全有限、无异常；`wilder_smooth(CLOSE,-3)` → `1.176e+26`；`cs_scale(CLOSE,0)` → 整行 0。**实际入口是手写表达式 / `grammar_spec_compact()` 的 LLM 出口 / signals 原始串**（GP/MCTS 采样实测越界 0） | `functions.py:1851-1858, 2027-2116` | 非法参数抛明确异常而非返回错值 | ❌ **待拍板**（与 P1-2 参数双闸同批做最省） |
 
-### P2 —— 一致性 / 潜在坑（原 18 条 + 1；复核轮后至 P2-26；架构评估轮后至 P2-29）
+### P2 —— 一致性 / 潜在坑（原 18 条 + 1；复核轮后至 P2-26；架构评估轮后至 P2-29；**验收复核轮后至 P2-30**）
 
 | # | 问题 | 位置 |
 |---|---|---|
@@ -120,8 +139,17 @@
 | **P2-25** ✅ | **`ts_ar_resid` 描述错误会直接影响 GP 生成质量** —— `descriptions.py:39` 写「**AR(1)**」，实际是 **AR(p)，默认 order=5** | `utils/ast/v2/descriptions.py:39` | ✅ **已改**（§6.9）：改为「AR(p) 自回归残差 (order 决定阶数 p, 默认 5; 窗口自动推导)」。**改描述优先于改实现** —— 原语零业务调用，改动零风险，而错误描述持续误导 GP 生成 |
 | **P2-26** ⭐新 | **`expanding_percentile` 的 `p=NaN/±inf` 从报错变静默极值**（复核轮 §6.12）—— 基线 `int(np.ceil(p·cnt))` 对 NaN/inf 抛 `ValueError/OverflowError`；numba 化后 `int(NaN)`→INT64_MIN，`k` 回绕截到 `m-1`，**静默返回窗口最大值**。与 P2-13 同族（解析期不校验参数值）；仅病态输入可达（GP 参数池全有限） | `functions.py` `_exp_percentile_core` | ⚠️ **待拍板**：修 = wrapper 前置校验 `np.isfinite(p)`（符合「不钳位」原则）；或不修仅记录 |
 | **P2-27** ⭐新 | **规格层反向 reach-in 编排层私有件 + 表达式对象背死属性**（架构评估轮）—— `spec.py:31` `from .resolver import _has_any_cs, _is_outer_cs_rank_call` 仅用于预计算 `AstExpression._has_cs/_is_outer_cs_rank`（:96-97）；**grep 全库（含冻结层 factor/v5）该两属性零消费**——旧记录「仅 factor/v5 消费」已随 09-30 收口失效，现仅 `regression_test.py:422-423` 自证断言 | `spec.py:31/96-97` | ⚠️ **待拍板**：删（属性 + 导入 + 回归断言同步改，已过 grep 消费点闸门）；次选把两个纯 AST 谓词搬进 dsl.py 断开 spec→resolver 私有依赖 |
-| **P2-28** ⭐新 | **signals/v5 `generate()` 绕过 eval_panel 门面，inf→NaN 求值政策对信号 1D 路径不生效**（架构评估轮）—— `expression.py:37` 直调 `dsl.evaluate`；eval_panel 的 1D 路径（`resolver.py:102-106`）有 `inf→NaN`，直调保留 inf → 表达式产出 inf 时信号侧 `>0` 判真（假做多）。runtime 文档只豁免「NaN→0 属信号语义」未豁免 inf —— 5 路收口后唯一残留语义分叉 | `signals/v5/expression.py:37` | ⚠️ **待拍板**：generate() 改走 eval_panel（数据全 1D 时除 inf 外逐位兼容）；或仅在 evaluate docstring 标注差异 |
+| **P2-28** ⭐新 | **signals/v5 `generate()` 绕过 eval_panel 门面，inf→NaN 求值政策对信号 1D 路径不生效**（架构评估轮）—— `expression.py:37` 直调 `dsl.evaluate`；eval_panel 的 1D 路径（`resolver.py:102-106`）有 `inf→NaN`，直调保留 inf → 表达式产出 inf 时信号侧 `>0` 判真（假做多）。runtime 文档只豁免「NaN→0 属信号语义」未豁免 inf —— 5 路收口后唯一残留语义分叉 | `signals/v5/expression.py:37` | 🔴 **不是统一，是语义变更，必须过闸门**（2026-10-02 更正定性）：① grep 全库信号表达式是否有 **inf 暴露路径**（`1/0`、极小分母、`log(0)`、溢出 `**`/`signed_power`）；② 记**版本切点**，不按纯重构合入；③ 或退回保守方案 —— 仅在 `evaluate` docstring 标注差异，零行为变更 |
 | **P2-29** ⭐新 | **`evaluate()` 对 2D 输入无守卫（静默算错）**（架构评估轮）—— 契约面公开 API，docstring 写「仅限单品种 1D」但传 2D 面板不报错，ts_* 窗口函数沿错误轴滑窗静默出错；违反 AGENTS.md「失败形态是静默算错必须先消除」。内部路径不受影响（eval_colwise 传 1D 列、resolver 1D 路径数据全 1D） | `dsl.py:310-324` | ⚠️ **待拍板**：入口一次性 ndim>1 → raise |
+| **P2-30** ✅ | **`TypeConstraint` 的 arity 推导漏算 `param_ranges`** —— `_n_window` 只数 `param_pool`，**双向错**（合法调用误拒 / 少参调用放行）。**宏与原语对担**，带 `param_ranges` 的 spec **现存 4 个**（`ts_quantile.p`/`cs_winsorize.std`/`cs_scale.scale`/`signed_power.exponent`；P2-19 的 `cs_quantile.q` 补齐后为 5）。**是 P1-2 (a)「唯一真相必须复用」的反面教材** ★ | `constraints.py:341-348` | ✅ **已修 2026-10-02**（§6.14 批次 2） |
+| **P2-31** ⭐新 | **频繁子树监控完全失效（静默）** —— **两个独立缺陷叠加**。(a) **键空间不匹配**：注册端 `extract_all_subtrees` 只登记深度 2~4 的子树，查询端 MCTS 传的是**整树 hash**，而整树是深度 0 ⇒ 按定义永不相交，`is_frequent()` 恒 `False`、`get_avoidance_weight()` 恒 `1.0`。(b) **P1-3 的 `_node_depth` 错**：登记进来的那批子树也选错（实测 `ts_var(CLOSE,10)` 真深度 3 被判 10 → 窗口外丢弃）。**两者都修才有效**：只修 (b) 整树仍被 `min_depth=2` 挡住；只修 (a) 登记的仍是错批子树 | `signature.py:122-148`；`mcts/v2/tree.py:113-119`；`gp/v51/engine.py:175` | 「注册 N 次后 `freq_table` 非空」+「查询真频繁子树能命中」两条断言 | ❌ **待拍板**（`AI.md` 向 LLM 承诺的能力，实测恒返回空） |
+| **P2-32** ⭐新 | **宏可夹带 diagnostic 原语绕过三条封死路径** —— 范围声明以「函数名」为最小单位，而宏是**内含其他原语的复合节点**。实测：`register_macro('smuggled','granger_f(x,y,d,d2)','math')` 注册放行 → `ScopeSpec.flat({'smuggled'})` 解析通过 → `SyntaxConstraint.check('smuggled(...)')` 放行 → 求值期经宏输出与裸调 `granger_f` **逐位一致**（564 个有限值）。对照：直接声明 `granger_f` → `ScopeError`。即 P2-18 从「范围不闭合」升级为「**物理硬边界可被绕过**」 | `registry.py:465-467`（beta 依赖 ts_cov+ts_std）；`constraints.py:970-998` | 宏体内不得出现 diagnostic 类原语 | ⚠️ **待拍板**：A 注册期拒绝 / B 范围层展开依赖 / C 仅告警 |
+| **P2-33** ⭐新 | **全池逐位对拍护栏未入库** —— 25+ 个探针脚本（`strict_probe`/`macro_dc_compare`/`audit_recheck`/`recheck_*`）全在 `tmp/`，而 `tmp/` 在 `.gitignore` 里，`git ls-files tmp/` **返回 0**。版本控制内的测试只有 `regression_test.py`，其**原语覆盖仅 15/90 = 16.7%**（`math`/`trend`/`diagnostic` 三类 **100% 未覆盖**）。即「验证资产与被验证对象同生共死于一个被忽略的目录」 | `tmp/` 全目录；`regression_test.py` | 关键原语的差分对拍进版本控制 | ❌ **待拍板**（与 P1-8 同理：无护栏则后续修复无保障） |
+| **P2-34** ⭐新 | **契约面 2 个死条目** —— `register`（7 处消费全在 `tmp/`）与 `DSLSyntaxError`（唯一消费在 `tmp/`）零主线消费。`test_contract_surface_exact` 只锁 `__all__` 集合相等 + 禁入名单，**不检查「每名须有消费方」**，死条目进不来也出不去。文档口径自相矛盾：本文件 §0 写「28 名全部有具名消费」，§2/P3 写「26/28」 | `v2/__init__.py`；`regression_test.py::test_contract_surface_exact` | 死条目清零或补消费方 | ⚠️ 低成本纪律修补 |
+| **P2-35** ⭐新 | **求值异常一律静默转 -999，无计数器无日志** —— GP/MCTS 两侧均如此。实测 18.5% 的生成表达式抛 numba `TypingError`（`_build_call_args` 会把标量常量当多参原语的数据实参，如 `ts_cov(2.0, VOLUME, 5)` → `TypingError: Failed in nopython mode pipeline`）。「系统性评估失败」与「搜索质量差」不可区分 | `gp/v51/evaluator.py:123-148`；`mcts/v2/engine.py:266-270`；`gp/v51/tree_gen.py:102-119` | 失败率可观测 | ⚠️ **待拍板**（不修则后续所有搜索侧改进都无法验证效果） |
+| **P2-36** ⭐新 | **GP `_unbiased_cfg` 丢弃用户的 `var_weights`** —— 只透传 `var_allowlist` 硬闭集，导致 ε-greedy 探索通道与子树替换变异（权重最高的变异算子）重新打开默认 6 变量池；验证侧 `SyntaxConstraint` 只查函数**从不查变量** ⇒ 无人拦截。实测 `var_weights={'CLOSE':1.0}` 时主通道变量 `{CLOSE}`，探索/变异通道 `{AMOUNT,CLOSE,HIGH,LOW,OPEN,VOLUME}`（**越界 5/6**）；改用 `var_allowlist` 则闭合 | `gp/v51/tree_gen.py:238-306`；`constraints.py:143-161` | 变量闭集在所有生成通道闭合 | ⚠️ **待拍板** |
+| **P2-37** ⭐新 | **`ts_std`/`stddev` 与 `ts_var`/`var` 同名不同 ddof（精确实测）** —— 比值恒为 `sqrt(20/19)=1.025978` 与 `20/19=1.052632`。二者同属 `volatility` 类、`param_pool` 都是 `[10,20,60]`，互换后数值静默偏 2.6% / 5.3%。`descriptions.py` 只写「talib 对齐版」未标 ddof；**`审核报告.md` 断言的「ddof 约定全部一致」结论不成立** | `functions.py:320-340, 2130-2133, 2253-2256`；`registry.py:327,402,417` | 两者口径统一或文档标注差异 | ⚠️ **待拍板**（先改描述，不动数值） |
+| **P2-38** ⭐新 | **原语池 8 项代理报告缺陷（本轮仅部分复核，暂不逐条入 P1）** —— ① 11 个 `ts_*` 跳过 `_validate_window`（`ts_mean(-3)` 抛清晰 `ValueError` 但 `ts_zscore/ts_scale/ts_corr/ts_cov/ts_skew/ts_kurt/ts_argmax/ts_argmin/reg_*(-3)` **静默全 NaN**，`ts_rank(-3)` 抛 numba 内部消息）；② `ts_median/ts_rank/ts_quantile` 每 bar `np.sort` 重排，实测 25–29x 慢于同族；③ `cs_quantile` 是 6 个 `cs_*` 里唯一未 njit 的，实测 45x 慢于 `cs_zscore`；④ `cs_normalize` 的 `use_std` 搜索侧永不可达（`data_args=1` 且无 pool），恒等于 `cs_scale(x,1.0)`；⑤ `ts_quantile` 非法 `p` 静默钳到极值（与在案的 P2-26 同族）；⑥ `ts_delta/ts_delay` 的 NaN 传播与同族 `ts_mean` 等不一致（停牌日结论相反）；⑦ `ts_scale/ts_zscore` 的 `1e-10` **绝对**阈值破坏尺度不变性；⑧ `hv` 在前一日收盘为 0 时把除数静默换成 1 | `functions.py` 多处 | 逐条复核后再定级 | ⏳ **待独立复核**（代理报告，附可跑脚本 `tmp/audit_*.py`） |
 
 ### P3 —— 文档与卫生
 
@@ -150,6 +178,7 @@
 - **契约面措辞宽松**：28 名全部有具名消费，但排除 `tmp/` 后仅 **26/28**（`DSLSyntaxError`/`register` 的消费方全在 `tmp/`）
 - `_simplify_ast` 声称「不改变语义」，但 `x/x→1.0`、`x-x→0.0` 在 NaN/0 处改变语义
 - `constraints.py:995` 把用户自定义黑名单命中的**普通**原语也标为「诊断类永不进池」，误导排障
+- **✅（2026-10-02）两份同名 `astv2升级.md` 并存 —— 已处置**：根目录 `astv2升级.md`（本文档，主方案）与 `utils/ast/v2/astv2升级.md`（P1-13 专稿）曾同名并存，**导致一次评审指向歧义**（评审稿的 P0-1…P2-29 / Phase 0-4 全部来自主方案，与专稿无关）。处置：专稿内容并入本文档 P1-13 条目（根因 / 四项实测 / 可达面 / 修法 / 明确不做 / 影响面 / 批次 / 兼容性闸门 / 回归清单 / 文档同步 / 证据脚本），**专稿已删除**。教训：写文档前先确认目标文件是否已存在——glob 输出被截断时不能当作"不存在" ★
 - **⭐（架构评估轮 2026-09-30）路径 B 每次求值 `copy.deepcopy(work_tree)`**：cs_* 表达式每次求值都深拷贝树（`resolver.py:126`），GP 热循环的潜在开销。**性能注记非缺陷**，当前规模可接受；若未来 profiling 显热点，可在 eval_panel 层利用表达式对象不可变性缓存已解析结果
 - **⭐（架构评估轮）契约守卫测试可加第三条腿**：`test_contract_surface_exact` 已钉住白名单 + 禁入名单，再加「全库无 `utils.ast.v2.<子模块>` 深路径导入」的仓库扫描断言（秒级），把目前靠纪律维持的版本边界固化为测试
 
@@ -357,7 +386,17 @@ signed_power(CLOSE, 100.0)          →  1.27e130（声明 exponent∈[0.5,4]）
 `ParamRange` 全库**只在** `utils/gp/*/tree_gen.py`（采样侧）被读，`utils/ast/constraints.py` 里 **0 处引用**。
 这是契约 7「一份声明、两道闸」在**参数维度**缺第二道闸 —— 与已修过的 P0-1「缺失伪装极值」同类。
 
-**修法**：`dsl.py:205-214`（`_check_node_safety`）对 `ast.Call` 增加 arity（`data_args + _count_pool_args + len(param_ranges)`）与值域校验，越界抛 `DSLSecurityError`（**不钳位**）；`eval_colwise` 的 `except Exception` 收窄到数据类异常，`TypeError/AttributeError` 视为契约错误上抛。
+**修法**：`dsl.py:205-214`（`_check_node_safety`）对 `ast.Call` 增加 arity 与值域校验，越界抛 `DSLSecurityError`（**不钳位**）；`eval_colwise` 的 `except Exception` 收窄到数据类异常，`TypeError/AttributeError` 视为契约错误上抛。
+
+**2026-10-02 补充的 3 点细节**（原修法方向正确，落地前必须补齐，否则会造出第二套口径）：
+
+| # | 补充 | 理由 |
+|---|---|---|
+| (a) | **arity 计数器的唯一真相 = `registry._callee_arity(spec)`**（内部走 `_infer_params`，口径 `data + pool + ranges`）。**不得在 `dsl.py` 里另写 `data_args + _count_pool_args(...)`** | 宏的 callee **没有 Python 签名**（`macro_func(*vals)`），只能从 spec 推导；`TypeConstraint._n_window` 已经栽过一次同样的坑（只数 `param_pool`、漏 `param_ranges`，详见 P2-30）——同一纪律不能散落三处。注意 `dsl.py ← registry` 是单向依赖，**查 spec 不违反**，但反向 import 不行 |
+| (b) | **值域校验只对「字面常量实参」可行**，须在方案文本写明这一边界 | 实参是子树（`cs_winsorize(ts_mean(CLOSE,5), 0.5)`）时静态不可知。处置：**常量越界 → 报错；非常量实参 → 不校验**（不静默通过、不钳位、不猜测），并在错误文案里说明为何放行。`ParamRange.pool` 存在时按集合判定，非 pool 才用 `min_val/max_val` |
+| (c) | **只修 parse 侧不够，宏闭包自身的参数契约是 Python 调用层问题** | 宏调宏是 `_eval_node` → `func(*args)` **直呼 callable**，宏体在注册期已过 `_check_node_safety` 一次，但**调用期的实参绑定不再经过它**。所以 parse 侧 arity 闸只能拦住「宏出现在表达式里」的那一层；`macro_func(*vals)` 闭包仍会静默吞参。**两处必须一起修**，且第 (c) 项即 P1-13 的修法 A |
+
+> 补充说明 (c) 的边界：只要 P1-13 修法 A 落地（`macro_func` 装 `inspect.Signature`），闭包侧就与原语同源，`_check_node_safety` 侧只需补「表达式顶层」这一层；反之若只做 P1-2 不做 P1-13，**宏路径仍是单道闸**，P1-2 的验收必须显式声明这一残余缺口。
 
 #### P1-3 · `_node_depth` 不是深度（我 + 子代理 C 双重独立复现）
 
@@ -371,20 +410,158 @@ signed_power(CLOSE, 100.0)          →  1.27e130（声明 exponent∈[0.5,4]）
 | 修法 | 一次 O(n) 建 `id(node)→depth` 表替换逐节点 O(n²) 实现；`_note_samples` 同步改用同一张表（它现在把 `2 <= d <= 4` 硬编码了一遍，与 `extract_all_subtrees` 的默认参数重复 → 改默认值即静默分叉） |
 | 验收 | 对已知结构的表达式断言每个节点的真实 depth；修复后跑一次同 seed MCTS 对照，确认回避集合变化符合预期 |
 
-#### P1-4 · 宏体走**原生 Python 语义**，DSL 算子语义全丢（**已复核**）
+#### P1-4 · 宏体走**原生 Python 语义**，DSL 算子语义全丢（**求值语义已修，参数契约未验收**）
 
 | 项 | 内容 |
 |---|---|
-| 位置 | `registry.py:621-642`（`exec(compile("def f(...): return <body>"))`）；校验在 `:546-618`，用的是 DSL 白名单 |
+| 位置 | ~~`registry.py:621-642`（`exec(compile(...))`）~~ → **已随方案 C 移除**，现行实现见 §6.13 |
 | 证据 | **实测**：`m_and(x,y)` → `ValueError: 数组真值歧义`，而**同一表达式内联走 DSL** → `[1., -1., -3.]`；`x ** 15` 宏给 32768 而 DSL 给 **1024**（`dsl.py:155` 底数钳 ±1e6、指数钳 ±10）；`x / y`（y=0）宏给 `inf` 而 DSL 给 `nan`（`_safe_div`） |
 | 影响 | `AI.md:147` 承诺宏「自动继承原语 NaN/冷启动政策」——**原语调用层成立，算符层不成立**。「`**` 静默钳位」本是我的独立发现（GP 不生成 `**`、compact 语法出口也不 advertise，故当时只判 P3 潜在坑），**但宏是它的活暴露路径** |
-| 修法 | 宏体改为经 `dsl._eval_node` 求值（形参映射进 `data` + 并入 `SAFE_CONSTANTS`）；退一步至少在注册期拒绝 `BoolOp/IfExp/UnaryOp(Not)` 并在 `AI.md` 写明 `** / % //` 分歧 |
+| 修法 | ✅ **已修 2026-09-30（方案 C，§6.13）**：宏体改为经 `dsl._eval_node` 求值，宏体与 DSL 求值层共用同一份算子实现；`test_macro_semantic_parity` 锁定「宏 vs 手写展开**位级一致**」（含退化数据） |
 
-#### P1-5 · `register()` 失败**不原子**，会污染活着的宏命名空间（**已复核**）
+##### ⚠️ 验收盲区（2026-10-02 复核发现）
 
-- 位置：`registry.py:255-275`（**先 compile，后校验 category/arity**，异常路径无回滚）
-- 证据 **实测**：一次抛 `ValueError` 的 `register('ts_mean','x*0+123','ts_function',...)` 之后，先前正常的 `m_uses_mean` 立刻变成 `TypeError: ts_mean() takes 1 positional argument but 2 were given`
-- 修法：category/arity 校验前移；或编译进临时 dict，全部校验通过后再合并
+**方案 C 锁住的是「求值语义」，不是「参数契约」。** 两者是不同层面，方案 C 未触及后者，而回归套件**没有一条覆盖参数层**（现有 3 条宏用例分别是：`test_macro_semantic_parity` 求值位级一致 / `test_macro_body_arity_checked` 宏**体内部**调用的 arity / `test_p2_n6_macro_hot_register_visibility` 热注册可见性 —— **全是宏注册期与求值期，没有一条测「调用方怎么传实参」**）。
+
+因此「P1-4 已修」是**不完整的**。缺口的 4 项已入册为 **P1-13**，根因与修法见 P1-13 详述。**验收脚本**：`tmp/probe_macro_contract_20261002.py`（4 项逐条实测）+ `tmp/eval_macro_param_consistency.py`。
+
+> 这类盲区的通用教训：一个修复项的「已修」判定必须区分**它声称修的层**与**同一对象上相邻的层**。方案 C 的 docstring 与测试名（`test_macro_semantic_parity`）其实已经诚实地限定在求值语义，是汇总表在引用时把范围放大了。
+
+#### ~~P1-5~~ · ~~`register()` 失败**不原子**，会污染活着的宏命名空间~~ → 🗑️ **obsolete（2026-10-02 重测）**
+
+**原记录**：位置 `registry.py:255-275`（**先 compile，后校验 category/arity**，异常路径无回滚）；证据 `一次抛 ValueError 的 register('ts_mean','x*0+123','ts_function',...) 之后，先前正常的 m_uses_mean 立刻变成 TypeError: ts_mean() takes 1 positional argument but 2 were given`。
+
+**为什么过期**：原缺陷的**载体就是 `_MACRO_NAMESPACE`** —— 那时宏体被 `exec` 编译进一个独立命名空间并持有 `FUNC_REGISTRY` 快照，失败注册写坏的是那份快照。**2026-09-30 方案 C 已把 `_MACRO_NAMESPACE` 硬删除**（`registry.py:118` 留痕），宏体改经 `dsl._eval_node` 直查 `FUNC_REGISTRY` —— **没有第二个可失同步的命名空间，也就没有可污染的对象**。原证据的机制整类消失。
+
+**2026-10-02 重测**（`tmp/recheck_p1_5_20261002.py`，四项全过）：
+
+| 核查项 | 结果 |
+|---|---|
+| ① 污染载体是否还在 | `hasattr(registry, '_MACRO_NAMESPACE')` → **False**（方案 C 已删） |
+| ② **原复现脚本原样重跑** | 失败注册照常抛 `ValueError: 无效函数分类 'ts_function'`；但 `m_uses_mean` 失败前后求值**逐位一致** → **不再复现污染** |
+| ③ 全局状态残留 | 四类失败注册（宏体 arity 不符 / 引用未注册函数 / 引用数据变量 / 语法错误）逐一触发后，`FUNC_REGISTRY` **新增=无 丢失=无**，`FUNC_CATEGORIES` **变化=无** |
+| ④ 覆写既有宏的原子性 | 失败覆盖后 `m_atomic` 仍可求值且逐位一致 |
+
+**代码路径复核**（与重测互证）：`registry.register()` 的 `data_args` 规范化（:259）→ 宏体校验/编译（:261-266）→ category 校验（:272-279）→ arity 校验（:281）→ **`FUNC_REGISTRY[...] = FunctionSpec(...)`（:285）**，**全部抛错点都在赋值之前**；`_compile_macro`（:646-692）只构造闭包 + 设 `__name__/__doc__`，**无任何全局写**。
+
+**结论**：🗑️ **标记 obsolete，不进 Phase 2**。原修法（校验前移 / 临时 dict）**已被方案 C 的架构变更顺带解决**，无需再做任何代码改动。
+**留档理由**（防同类误判复犯）：本次是我自己的记录过期 —— 它写于 exec 时代，方案 C 落地时**没有回头核对它**。**架构级变更（删除共享状态载体）会让一批「非架构性」缺陷记录集体失效，必须逐条重测而不是默认继承。**
+
+#### P1-13 ⭐新 · 宏的 DSL 调用参数契约与原语不同构（2026-10-02 实测）
+
+**背景**：P1-4 的方案 C 修的是**求值语义**（算符分叉），本项是**参数契约**（调用方怎么传实参）—— 两个层面，方案 C 未触及。根因与 P1-4 同源于 `registry.py`，但表现与修法完全独立。
+
+**唯一根因**：`registry.py:686` 的 `macro_func(*vals)` 是**无签名闭包**。原语走 `func(*args, **kwargs)` 由 Python 解释器承担实参绑定，宏走这个 varargs 闭包 —— **没有任何一层做绑定校验**，且 `_check_param_arity`（:217）见 VAR_POSITIONAL 即 `return`，注册期也不拦。
+
+```python
+# utils/ast/v2/registry.py:686-687
+    def macro_func(*vals):
+        return _eval_node(body_node, dict(zip(keys, vals)))
+```
+
+**四项实测**（对照同形态原语 `ts_cov(x,y,d)` 与内置宏 `beta(x,y,d)`，`tmp/probe_macro_contract_20261002.py`）：
+
+| # | 调用形态 | 原语 `ts_cov` | 宏 `beta` | 判定 |
+|:--|:--|:--|:--|:--|
+| 1 | `f(CLOSE, VWAP, 20, 5)` | `TypeError: takes 3 positional arguments but 4 were given` | **OK，输出与正确 3 参调用逐位一致** | ❌ **静默算错** |
+| 2 | 形参声明了但宏体不用 | `lambda x,d: x+1` + `param_pool=[20,60]` 注册放行，20/60 逐位一致 | 同样放行，`(HIGH,20)`==`(HIGH,60)` | ❌ **主线生效**（对 2 原语对称） |
+| 3 | `f(CLOSE, VWAP)` | `TypeError: missing 1 required positional argument: 'd'` | `KeyError: "变量 '_mp_d' 不在数据字典中…"` | ❌ **内部名泄漏** |
+| 4 | `f(x=CLOSE, y=VWAP, d=20)` | OK | `TypeError: got an unexpected keyword argument 'x'` | ❌ **契约缺口** |
+
+**可达面已核**（避免高估）：① GP / MCTS **不会**触发 1/3/4 —— 两者都按 spec 布局 `[data][pool][ranges]` 精确造参，实测 GP 生成 `beta(...)` 的实参个数集合恒为 `{3}`；② **第 2 项是唯一在搜索主线上真实生效的缺陷**，且触发门槛极低（作者改宏体远比改函数体频繁，删掉宏体里的 `d` 却忘删 `param_pool` 即中招；宏还会被选为自身子树目标，形成与参数完全无关的死搜索路径）；③ 第 4 项的前提成立 —— `spec.py:451` 语法出口原文就是 `Functions: func(arg1, arg2, kw=val)`，LLM 看得见宏名 + 看得见 `kw=val`。
+
+**修法（一次改动消 1/3/4）**：
+
+```python
+    # [修复] 2026-10-02 P1-13: 无签名闭包是调用契约的唯一根因。
+    #   原 macro_func(*vals) 三宗罪: 多余实参被 zip 静默截断 / 缺参报出内部
+    #   `_mp_` 绑定名 / 关键字无处安放。改由 inspect.Signature 承担绑定 ——
+    #   报错形态与原语 (Python 自己的绑定规则) 同源, __signature__ 顺带修好
+    #   「消费方内省 spec.func 签名退化」的缺口。
+    #   热路径 (GP 生成的精确 arity 位置调用) 不进 bind 分支, 开销与改前逐字相同。
+    n_params = len(params)
+    sig = inspect.Signature([
+        inspect.Parameter(p, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+        for p in (p_.lower() for p_ in params)   # 与 keys 的 lower() 口径一致
+    ])
+
+    def macro_func(*vals, **kwargs):
+        if kwargs or len(vals) != n_params:
+            bound = sig.bind(*vals, **kwargs)   # 违规 → TypeError, 与原语同形态
+            vals = bound.args
+        return _eval_node(body_node, dict(zip(keys, vals)))
+
+    macro_func.__name__ = name
+    macro_func.__signature__ = sig             # 消费方内省拿到具名形参
+```
+
+**修法（第 2 项，需独立改动）**：`_validate_macro_body` 的校验是**单向**的 —— 只验「引用的名字 ⊆ 声明的形参」（:633），不验反向。补一条「声明的形参必须全部被宏体引用」，否则 `param_pool` / `param_ranges` 变成**死参数**（GP 花权重采出不影响输出的值）。**对称性说明**：原语侧有同款缺口，但原语函数体是 Python 代码，判定「形参未使用」需字节码分析（`co_varnames` 只给形参名、`co_names` 只给全局名），成本远超收益 → **只对宏设卡**，原语侧记为已知限制。
+
+**明确不做**（防范围蔓延）：不给宏加 `**kwargs` 自由转发（会打破 `AI.md:182`「参数封闭」纪律，且让宏体可引用未声明名字 —— 正是第 2 项的病根）；不删 `FunctionSpec.macro_body` 字段（`is_macro`/`list_macros`/`macro_to_str` 与 `mcts/v1/config.py:47` 的判据）；不借机统一 `mcts/actions._get_func_arity` 的 `(n_data, n_window)` 二元组口径（语义不同，合并会引入新偏差）。
+
+**验收**：① 4 项逐条固化用例（含一条断言**报错消息中不出现 `_mp_`**）；② 与同形态原语的**对称性断言**（4 种调用形态双方行为一致）；③ `beta` 宏 vs 手写展开 `ts_cov/(ts_std**2)` 须 `max|diff| = 0`（1D 与 2D 面板两路）；④ GP 参数域 4000 次生成 + 3000 次变异**越界数须仍为 0**（`tmp/probe_gp_macro_filter_20261002.py`）；⑤ 兼容性闸门结论：全库 `macro_body` 仅 `registry.py` + `mcts/v1/config.py`（只读判断），宏名 `beta(` 零业务调用 → **不破兼容，历史 SR 不受影响**。
+
+**影响面与优先级**（定 Phase 1e 内的排序依据）：
+
+| 编号 | 级别 | 失败形态 | 可达路径 | 影响 |
+|:--|:--|:--|:--|:--|
+| ① 多余实参 | **P1** | 🔴 **静默算错** | 手写表达式 / LLM 生成 | 写错 arity 却不报错，错误表达式正常进入回测与搜索，无任何信号 |
+| ② 死参数 | **P1** | 🟠 无声降质 | **GP / MCTS 主线** | 死参数消耗 GP 权重预算；宏成为自身子树目标，形成与参数完全无关的死搜索路径 |
+| ③ 缺参 `_mp_` | P2 | 🟡 明确报错但不可读 | 手写 / LLM | 报错泄露内部绑定前缀 `_mp_`，消费端无法据此定位问题 |
+| ④ 关键字不支持 | P2 | 🟡 明确报错 | 手写 / LLM | 语法出口 `spec.py:451` 明写 `func(arg1, arg2, kw=val)`，LLM 看得见宏名 + 看得见 `kw=val`，写了必炸 |
+
+**实施批次**（「装签名」一处改动同时消掉多余实参 / 缺参 / 关键字三项；「死参数」需独立改动）：
+
+| 批次 | 内容 | 文件 | 消除 | 可独立回退 |
+|:--|:--|:--|:--|:--:|
+| **1a** | 装 `inspect.Signature`（含快路径守卫） | `utils/ast/v2/registry.py::_compile_macro` | 多余实参 / 缺参 / 关键字 三项 | ✅ |
+| **1b** | 形参必须全被引用的注册期校验 | `utils/ast/v2/registry.py::_validate_macro_body` | 死参数 | ✅ 与 1a 互不依赖 |
+| **2** | `TypeConstraint` 补 `param_ranges` | `utils/ast/constraints.py::_n_window` | P2-30 | ✅ |
+
+批次 1（1a+1b）单独交付即消除全部静默算错与主线降质项；批次 2 为潜伏项，可择期。三者无数据迁移、无持久化状态、无注册表文件变更，回退无残留。
+
+**兼容性闸门（AGENTS.md 2026-09-17）**：
+
+| 项 | 结论 |
+|:--|:--|
+| ① grep 全库调用点 | `macro_body` 仅 `registry.py` + `mcts/v1/config.py:47`（只读判断）；宏名 `beta(` 仅 `AI.md:165` 的 `macro_to_str` 示例（非调用）；`register_macro` 调用点仅 `regression_test.py`（3 个临时宏均合规）；`TypeConstraint` 构造点仅 `constraints.py:542`。**无「主线业务代码 / 冻结层 / `skills/` / 文档示例 / 用户脚本」命中破坏面** |
+| ② 回测结果可比性 | 合法 arity 位置调用**不进 `bind` 分支**，代码路径与改前逐字相同 → **历史 SR 与既有结论不作废**；死参数检查只作用于注册期，现存唯一内置宏 `beta` 三参数全引用，合规 → 零影响；`TypeConstraint` 潜伏未启用 → 对 GP/MCTS 零影响。**✅ 不破** |
+| ③ 失败形态 | ① 静默吞参 → `TypeError`（**静默算错已消除**，闸门第 ③ 条硬要求）；② 注册放行 → 注册期报错；P2-30 拒绝合法 + 放行非法 → 两端都正确。**三处均改善** |
+| ④ 回退成本 | `registry.py` 两个单函数 + `constraints.py` 单静态方法；**无数据结构变更、无注册表格式变更、无跨模块签名变更**，逐条 revert 即可，回退无残留 |
+
+**回归验证清单**（新增用例写入 `utils/ast/v2/regression_test.py`）：
+
+| 用例名 | 断言 |
+|:--|:--|
+| `test_macro_call_contract_parity` | 同形态 (宏, 原语) 对照 4 种调用形态：① 正常 3 参**逐位一致**；② 多 1 参 → 双方均 `TypeError`；③ 缺 1 参 → 双方均 `TypeError` 且消息含缺失形参名；④ `d=20` 关键字 → 双方均成功且逐位一致。**且断言报错消息中不出现 `_mp_`** |
+| `test_macro_declared_params_all_used` | `register_macro(..., data_args=1, param_pool=[20])` 配宏体 `'x + 1'` → 注册期 `DSLSecurityError`；改宏体为 `'ts_zscore(x, d)'` → 注册成功 |
+| `test_macro_signature_introspection` | `inspect.signature(spec.func)` 对宏返回具名形参 `(x, y, d)`，与同形态原语一致 |
+| `test_type_constraint_arity_with_ranges` | TYPED 层：`ts_quantile(CLOSE,20,0.5)` **通过**；`ts_quantile(CLOSE,20)` **拒绝** |
+
+> **落实提醒（两条断言互为条件，缺一不可）**：
+> ③ 缺参这条要**同时**断言两件事 —— 消息**含**明文形参名（`'d'`）、消息**不含**内部绑定前缀（`_mp_`）。`sig.bind` 天然满足前者（产出 `missing a required argument: 'd'`，与原语 `missing 1 required positional argument: 'd'` 同一信息量），**天然满足后者**（不再经 `dict(zip(keys, vals))` 缺项 → 无 `_mp_d` 查表失败路径）。两条都写死，防止将来有人为"提速"把 `bind` 换成手写 arity 比较而悄悄退化回 `KeyError: '_mp_d'`。
+
+**不得破坏的既有回归**：`test_macro_semantic_parity`（宏 vs 手写位级一致，含退化数据）/ `test_macro_body_arity_checked`（宏体 arity 注册期拦截）/ `test_p2_n6_macro_hot_register_visibility`（热注册可见性）/ 契约面守卫 `test_contract_surface_exact`。
+
+**文档同步项**（随实施一并完成）：
+
+| 文件 | 动作 |
+|:--|:--|
+| `utils/ast/AI.md` 宏准入纪律（§L178-195） | ✅ **已改**：插入新第 3 条 **「声明即契约」**，原 3–8 条顺延为 4–9；第 7 条（拼写纪律）的大小写限制改写为「已被纪律 3 夹逼」；新增「宏的调用契约（与原语完全同构）」小节含 4 种调用形态示例 + 原语侧不对称说明 |
+| `utils/ast/AI.md` 宏系统（§L154-168） | ✅ **已改**：调用契约已并入上方新增小节「宏的调用契约（与原语完全同构）」 |
+| `utils/ast/v2/审核报告.md` | ✅ **已改**：追加「宏调用契约轮」小节，登记 N21–N25 的修复留痕（该文档是问题台账，本文档只负责修法） |
+
+**证据脚本**（全部可复跑）：
+
+| 脚本 | 覆盖 |
+|:--|:--|
+| `tmp/probe_macro_contract_20261002.py` | **本条 4 项差异逐条实测** |
+| `tmp/probe_dead_param_sym_20261002.py` | ② 的原语侧对称性核查 + GP 可达面核查 |
+| `tmp/probe_macro_equiv_20261002.py` / `probe_macro_equiv2_20261002.py` / `probe_macro_panel_20261002.py` | 宏/原语 FunctionSpec 同构、位级一致性、`cs_*` 边界、多值参数池、面板路径 |
+| `tmp/probe_gp_macro_filter_20261002.py` | GP 参数域（生成 + 变异）越界数、变量闭集两层过滤 |
+| `tmp/recheck_p1_5_20261002.py` | P1-5 obsolete 的重测证据 |
+
+> 运行环境备注：本机沙箱下子进程无工作区写权限，numba `cache=True` 的 `__pycache__` 落盘会失败。跑这些脚本需设 `NUMBA_CACHE_DIR` 指向可写目录（如系统 temp），否则 import `functions.py` 即报 `cannot cache function ... no locator available`。
 
 #### P1-6 · MCTS v2 明文白名单可绕过诊断类隔离，`non_searchable_functions()` **零调用者**（**已复核**）
 
@@ -473,7 +650,16 @@ pytest utils/ast/v2/regression_test.py -q
 | P2-18 | **宏体不参与范围解析** | `constraints.py:961-981`；`beta` 在生效集合内而它调用的 `ts_std` 不在 → 范围对「求值期真正用到的原语集合」不闭合 |
 | **P2-26** ⭐ | **`expanding_percentile` 的 `p=NaN/±inf` 静默极值**（复核轮） | `functions.py` `_exp_percentile_core`；基线 ValueError/OverflowError → 现静默窗口最大值，详见 §6.12 ★（复核轮实测） |
 | **P2-27** ⭐ | **规格层 reach-in 编排层私有件 + 死属性**（架构评估轮） | `spec.py:31` 导入 resolver 私有名 `_has_any_cs/_is_outer_cs_rank_call` 预计算 `AstExpression._has_cs/_is_outer_cs_rank`（:96-97）；**grep 全库**（含冻结层）两属性零消费，仅 `regression_test.py:422-423` 自证断言——旧记录「仅 factor/v5 消费」已随 09-30 收口失效 ★ |
-| **P2-28** ⭐ | **signals 1D 路径在 inf→NaN 求值政策之外**（架构评估轮） | `signals/v5/expression.py:36-37` `generate()` 直调 `dsl.evaluate`；对比 `resolver.py:102-106`（eval_panel 1D 路径 `np.where(isinf→nan)`）→ 同一表达式单品种路径保留 inf、多品种路径转 NaN；inf 在信号侧 `>0`=真 → 假做多 ★ |
+| **P2-28** 🔴 | **signals 1D 路径在 inf→NaN 求值政策之外**（架构评估轮；**2026-10-02 更正定性**） | `signals/v5/expression.py:36-37` `generate()` 直调 `dsl.evaluate`；对比 `resolver.py:102-106`（eval_panel 1D 路径 `np.where(isinf→nan)`）→ 同一表达式单品种路径保留 inf、多品种路径转 NaN；inf 在信号侧 `>0`=真 → 假做多。<br>**⚠️ 改走 eval_panel 是语义变更不是重构**：改后 `inf → NaN → 无信号`（方向正确，消灭假做多），但**会改变任何产出 inf 的历史信号的回测结果**。按 AGENTS.md 闸门须：① grep 现有信号表达式的 inf 暴露路径（`1/0`、极小分母、`log(0)`、溢出 `**`/`signed_power`）；② 记**版本切点**；③ 保守替代方案 = 仅在 `evaluate` docstring 标注差异，零行为变更 ★ |
+| **P2-30** ⭐新 | **`TypeConstraint` 的 arity 推导漏算 `param_ranges`**（2026-10-02 实测）—— `constraints.py:341-348` 的 `_n_window` 只数 `param_pool`。失败形态**双向错**：合法调用被判违规（`ts_quantile(CLOSE,20,0.5)` 报「期望 1+1」），**少参调用反而放行** —— 静默算错家族。**宏与原语对担**，带 `param_ranges` 的 spec **现存 4 个**（`ts_quantile.p` / `cs_winsorize.std` / `cs_scale.scale` / `signed_power.exponent`）<br>**修法** = 口径对齐 `registry._infer_params`（`data + pool + ranges`），保持零引擎依赖（仍用 `getattr` 鸭子取，不 import registry）<br>**现状** = ⬜ 验证侧潜伏未爆（`gp/v51/engine.py:33` 只开 `ConstraintLevel.SYNTAX`，`TypeConstraint` 需显式传 `get_spec`）；**但生成侧已在生效**（见下注记）<br>**教训** = 这是 P1-2 (a)「唯一真相必须复用」的反面教材：同一纪律第二处散落 ★ | `constraints.py:341-348` |
+
+> **注记（2026-10-02 复核补入 · 生成侧同病，非纯验证侧潜伏项）**：`utils/mcts/v2/actions.py:61-68` 的 `_get_func_arity` 与 `:72-80` 的 `_get_param_candidates` **同样只读 `param_pool`**，不读 `param_ranges`。前者使 `(n_data, n_window)` 对这 4 个原语返回 `(1, 0)`，`_funcs_with_same_arity` 因此把它们判成「无窗口参数」而与别的单参函数互换。
+> **本批次不动它**（与 P1-13「明确不做」同理由：`_get_func_arity` 返回 `(n_data, n_window)` 二元组服务于「同 arity 函数互换」，与 P2-30 的 arity 推导**语义不同**，合并会引入新偏差）。但**不能因此把 P2-30 记成"纯验证侧潜伏"** —— 修完 P2-30 后，MCTS 侧仍有一个独立的口径缺口，须单独立项。
+> **依赖顺序提示**：本项若与 **P2-19**（`cs_quantile.q` 补声明）合并处理，收益更完整 —— 补声明与修计数是同一件事的两端，只修一端会留下「声明了但不计数」或「计数了但没声明」的新分叉。
+>
+> ⚠️ **【第三轮复核更正】本条原写的机制描述有误，已改**：原文称 4 个连续参数原语在 MCTS 下「**恒取默认值**，搜索侧从未探索其值域」。**实测不成立** —— `change_param`（`actions.py:114-153`）对浮点常量走**通用高斯噪声**分支（`v + rng.gauss(0, |v|*0.1+0.01)`），探索**确实发生**，只是**完全不经 `ParamRange`**。
+> 精确隔离实测（每表达式仅含 1 个浮点常量，各 2000 次变异）：`signed_power.exponent` 域 [0.5,4] 越域 **0.00%**；`cs_scale.scale` 域 [0.5,2] 越域 **0.00%**；`cs_winsorize.std` 域 [2,5] 越域 **0.05%**（实测下探到 1.8564）。对照 GP 侧 `_mutate_param` 走 `ParamRange` 采样，越域 0。
+> **准确表述应为「无约束改写」而非「恒取默认值」** —— 机制不同则修法不同：不是「把 `_get_param_candidates` 接上就完事」，而是 `change_param` 须按 `ParamRange` 采样。严重度也远低于原表述的暗示（越域 0~0.05% 而非「从未探索」），但「**声明域在 MCTS 侧是纯装饰**」这一事实成立，且与 GP 侧口径不一致。详见 **P1-15**。
 | **P2-29** ⭐ | **`evaluate()` 无 2D 守卫**（架构评估轮） | `dsl.py:310-324` 直接 `_eval_node(tree.body, data)`；「仅限 1D」只是 docstring 约定，传 2D 面板不报错、ts_* 静默沿错误轴滑窗算错（违反 AGENTS.md「静默算错必须先消除」）★ |
 
 ---
@@ -750,10 +936,23 @@ pytest utils/ast/v2/regression_test.py -q
 | **Phase 1b′** ✅ | **P1-11 补回 numba 丢失的浮点告警** —— 379 条 `RuntimeWarning` 消失，其中 176 条结果仍含有限值 | 8 个 `*_core` + wrapper | ✅ **已完成**（§6.7）：漏报 0、数值 0 差异、开销 0.1–0.3% |
 | **Phase 0b** ✅ | **P1-12 修回归探针的元组传参** —— 多参数原语真实路径从未被全量覆盖 | `tmp/strict_probe.py` | ✅ **已完成**（§6.9）：6 个原语数值差 0，异常差异 84→0 |
 | **Phase 1d** | P0-1 的**可观测性与文档**部分（覆盖率报告 + `AI.md` 语义表，**不改数值**） | 覆盖率报告能区分 `rsi` 与 `hv` | ⬜ 未做 |
-| **Phase 1e** | P1-2 参数双闸；P1-7 权重 0 | 定向用例 + 全量回归 | ⬜ 未做 |
-| **Phase 2** | P1-3 `_node_depth`；P1-6 MCTS 诊断隔离；P1-4/P1-5 宏引擎；P1-1 文档化 | 每个 bug 一条固化用例；MCTS 同 seed 对照 | ⬜ 未做 |
+| **Phase 1e** | P1-2 参数双闸（含 (a)(b)(c) 三细节）；P1-7 权重 0；**P1-13 宏参数契约**；**P2-30** `TypeConstraint` 补 `param_ranges` | 定向用例 + 全量回归 | 🔶 **部分完成 2026-10-02**：P1-13（批次 1a+1b）与 P2-30（批次 2）✅ 已落地并 32/32 回归通过；P1-2 与 P1-7 ⬜ 未做 |
+| **Phase 2** | P1-3 `_node_depth`；P1-6 MCTS 诊断隔离；P1-1 文档化 | 每个 bug 一条固化用例；MCTS 同 seed 对照 | ⬜ 未做（P1-4 已随方案 C 完成；**P1-5 已 obsolete 不进本阶段**，见下变更记录） |
+| **Phase 2b** ⭐新 | **搜索侧纪律缺口**（第三轮复核新增）：**P1-14** MCTS 补第二道闸 + `add_condition` 去硬编码；**P1-15** MCTS 接 `ParamRange`；**P2-31** 监控器 (a)+(b) 同时修；**P2-32** 宏禁夹带 diagnostic；**P2-36** GP `_unbiased_cfg` 变量闭集 | 越界节点数 = 0；`freq_table` 非空断言；宏体依赖闭合 | ⬜ 未做（**建议先做 P1-14 与 P2-31**——前者是契约7 在 MCTS 侧的根本缺口，后者是已承诺能力从未工作） |
+| **Phase 1f** ⭐new | **原语参数契约**（第三轮复核新增）：**P1-17** `ParamRange` 值域运行时强制（`cs_winsorize`/`ema`/`wilder_smooth`/`cs_scale`）；**P1-16** 源码零引用形参注册期断言（`vol_ratio`）；**P2-37** ddof 口径统一或标注 | 非法参数抛明确异常；`vol_ratio(CLOSE,…) != vol_ratio(OPEN,…)` | ⬜ 未做（**P1-17 与 P1-2 参数双闸同批最省**——同一处加校验，两类入口一起覆盖） |
+| **Phase 0c** ⭐新 | **P2-33 对拍护栏入库** —— 把关键原语的差分对拍从 `tmp/`（被 gitignore，0 跟踪）移进版本控制；顺带补 P2-35 失败计数（否则搜索侧改进无法验证效果） | `regression_test.py` 覆盖率从 15/90 提升 | ⬜ 未做（**建议提前**——P1-8 的论证「没有可跑的套件，后面的修复都没有护栏」在此同样成立） |
 | **Phase 3** | ① 列批量化 → ② 进程级并行 → ③ 差分测试固化 → ④ `nogil`+线程 | 列批量化后单表达式 < 50 ms | ⬜ 未做 |
 | **Phase 4** | §3.3 的 6 道闸（**G1 numba 0.68 正式版 / G2 ta-lib cp315**） | 3.15 环境上 26/26 + 逐位一致 | ⬜ 阻塞于 G1/G2 |
+
+**Phase 内容变更记录（2026-10-02 验收复核轮）**：
+
+| 项 | 变更 | 依据 |
+|---|---|---|
+| **P1-4** | ✅ **移出 Phase 2** —— 求值语义已随方案 C 落地（§6.13），`test_macro_semantic_parity` 锁定位级一致 | 2026-09-30 执行记录 |
+| **P1-5** | 🗑️ **移出 Phase 2** —— 标记 obsolete。证据载体 `_MACRO_NAMESPACE` 已随方案 C 硬删除，2026-10-02 重测四项全过（`tmp/recheck_p1_5_20261002.py`）：载体不在 / 原复现脚本不再复现 / 全局状态零残留 / 覆写仍原子。**无需任何代码改动** | 2026-10-02 重测 |
+| **P1-13** | ⭐ **新增进 Phase 1e** —— 4 项宏参数差异（其中「多余实参静默截断」是**静默算错**、P1-2 (c) 指出宏闭包侧不在 `_check_node_safety` 管辖内），优先级高于 P1-2 本身 | 2026-10-02 实测 |
+| **P2-30** | ⭐ **新增进 Phase 1e** —— 与 P1-13 同属「同一纪律的第二处散落」，一并修可避免再留第三个口径 | 2026-10-02 实测 |
+| **P2-28** | 🔴 **定性升级：从「统一」改为「语义变更」** —— 改走 `eval_panel` 会让产出 inf 的历史信号由「假做多」变为「无信号」，**改变回测结果**。不得按纯重构合入，须 grep inf 暴露路径 + 记版本切点；保守替代 = 仅补 docstring 标注 | 2026-10-02 更正 |
 
 **关于 1a/1b/1c 的拆分理由**：P0-2 的 7 个慢原语**不是同一类**——
 - `persist`/`expanding_median`/`expanding_percentile`/`ema`/`wilder_smooth` 的输出是**布尔值、排序数组里的实际值、或纯递推**，**可以做到逐位一致** → 直接做，无兼容成本（1a 已完成）
@@ -1586,6 +1785,221 @@ NaN → NaN）/ Pow-clip / 逐元素 min-max —— **同一语义两个行为�
 
 ---
 
+## 6.14 P1-13 + P2-30：宏调用契约与类型层 arity（2026-10-02，已实施）
+
+### 问题
+
+§6.13 把宏从 exec 迁到 `_eval_node`，锁住了**求值语义**；但**参数契约层**无人负责 ——
+`macro_func(*vals)` 是无签名闭包，实参绑定完全缺失。叠加 `TypeConstraint._n_window`
+只数 `param_pool` 漏算 `param_ranges`，四处失败形态（详见 P1-13 / P2-30 条目）。
+
+其中「多余实参静默截断」是本轮**唯一新增的静默算错**：宏 `f(a,b,d,5)` 不报错且
+**输出与正确调用逐位一致**，表达式照常进回测与搜索。
+
+### 改动（三处，各自可独立 revert）
+
+| 处 | 文件 | 内容 |
+|:--|:--|:--|
+| 批次 1a | `registry.py::_compile_macro` | 装 `inspect.Signature`（`__signature__` 一并暴露），闭包改 `macro_func(*vals, **kwargs)` + 快路径守卫：精确 arity 位置调用不进 `bind`，违规路径交回 Python 绑定 |
+| 批次 1b | `registry.py::_validate_macro_body` | 新增校验 6「声明即契约」：`ast.walk` 收集 Load 态 `Name`，与 `param_set` 求差集，非空则 `DSLSecurityError` 并列出未使用形参 |
+| 批次 2 | `constraints.py::TypeConstraint._n_window` | `n = pool 计数 + len(param_ranges)`，仍用 `getattr` 鸭子取，**不 import registry**（外部功能层不得反向依赖 ast.v2 内部件） |
+
+### 验证
+
+- **`regression_test.py` 28/28 → 32/32**（新增 4 条，见下表）
+- **四项缺陷逐条消除**（`tmp/verify_p1_13_20261002.py`）：
+
+  | 项 | 改后 | 与原语是否同构 |
+  |:--|:--|:--|
+  | 多余实参 | `TypeError: too many positional arguments` | ✅ 原语 `TypeError: takes 3 positional arguments but 4 were given` |
+  | 死参数 | 注册期 `DSLSecurityError: 宏体声明了未被引用的形参: ['d']` | —（原语侧不做，见下） |
+  | 缺参 | `TypeError: missing a required argument: 'd'`，**不含 `_mp_`** | ✅ 信息量与原语相同 |
+  | 关键字 | 成功且与位置调用 `tobytes` 一致 | ✅ |
+  | 签名内省 | `(x, y, d)` | ✅ 与 `ts_cov` 形参名逐一对应 |
+
+- **数值不变性**（`tmp/diagnose_panel_nan_20261002.py`）：`beta` vs 手写展开
+  `ts_cov/(ts_std**2)` —— 1D `max|diff| = 0.0`、2D 面板 `max|diff| = 0.0`
+  且 **NaN 位置逐格一致**。合法调用未进 `bind` 分支，代码路径与改前逐字相同。
+- **GP 侧零影响**（`tmp/probe_gp_macro_filter_20261002.py`）：生成 4000 次 +
+  变异 3000 次**越界数仍为 0**，窗口取值集合仍恰为 `[5,10,20,60]`，
+  范围参 `[0.252, 3.998]` 与改前基线一致；变量闭集剔除文案逐字不变；
+  3000 次采样越界变量 0；点名式冲突仍抛 `ScopeError`。
+- **性能无回退**（`tmp/bench_guard_20261002.py`，9 轮交替 T=3000）：
+  全流程中位 39.37 → 41.08 µs，但**逐轮配对差中位仅 +0.30 µs**（9 轮中 6 轮为正，
+  半正态 ⇒ 噪声主导）；隔离测量守卫判定 **0.113 µs**，反而**低于**它替代的
+  `dict(zip(keys, vals))` 0.291 µs ⇒ 绑定部分净开销为**负**。
+  守卫把 `bind` 挡在热路径外的设计目标达成。
+
+### 新增回归用例
+
+| 用例 | 锁什么 |
+|:--|:--|
+| `test_macro_call_contract_parity` | **成对**断言（宏, 同形态原语）4 种调用形态；缺参一条同时断言消息含形参名 + 不含 `_mp_` |
+| `test_macro_declared_params_all_used` | 死参数注册期拦截 + 反例（形参用全则放行） |
+| `test_macro_signature_introspection` | `inspect.signature(spec.func)` 宏返回具名形参，与原语逐一对应 |
+| `test_type_constraint_arity_with_ranges` | TYPED 层 `ts_quantile(CLOSE,20,0.5)` 通过 / `ts_quantile(CLOSE,20)` 拒绝 + `param_pool` 路径无回归 |
+
+> 成对断言而非单边快照的理由：用户红线是「宏对外就是一个原语」。单边断言锁不住
+> **两者之间的差异**这个维度 —— 改前若只断言「宏多传参数会报错」，改后若有人
+> 把原语改坏同样能过。首版用例曾误把 `beta` 与裸 `ts_cov` 对拍（两个不同表达式），
+> 已被位级断言当场抓住并修正为「宏体 = 被测原语本体」。
+
+### 文档同步
+
+- `utils/ast/AI.md`：宏准入纪律插入新第 3 条「声明即契约」（原 3–8 顺延为 4–9）；
+  第 7 条拼写纪律的大小写限制改写为「已被纪律 3 夹逼」；新增「宏的调用契约」
+  小节（4 种调用形态示例 + 原语侧不对称说明）
+- `utils/ast/v2/审核报告.md`：追加「宏调用契约轮」留痕
+
+### 遗留（明确不做，已记入文档）
+
+1. **原语侧死参数检查不做** —— 判定 Python 函数体形参是否被使用需字节码分析，
+   成本远超收益。`AI.md` 已记为已知不对称。
+   > **⚠️ 【第三轮复评更正】此决策的前提被实测推翻，已提为 P1-16**：代理审计发现
+   > `vol_ratio` 的 `close` 形参在函数体中**出现 0 次**，而注册却强制
+   > `data_vars=['CLOSE','VOLUME']`。实测 4 个结构不同的 CLOSE 实参输出**逐位相同**。
+   > **我当时的论证混淆了两类情况**：
+   > ① 「形参用了但影响可忽略」—— 需要字节码分析才能判，**这部分结论仍成立**；
+   > ② 「形参在源码里根本没被引用」—— **读源码即可判定，无需字节码分析**，
+   >    而 `vol_ratio` 属此类，且它不是理论问题而是**每次 GP 生成都在真实浪费预算**。
+   > **修正后的立场**：不做通用的原语死参数检测；但**源码级零引用**（一个连
+   > 形参名都不出现在函数体里的情况）应当作为注册期断言加进去 ——
+   > 这是元数据一致性检查，与 1b 同性质。
+2. **`mcts/v2/actions.py` 对 `param_ranges` 完全不感知** —— `_get_func_arity` /
+   `_get_param_candidates` 只读 `param_pool`（arity 互换判错），且 `change_param`
+   对浮点常量走通用高斯噪声而**不经 `ParamRange`**。语义不同，合并会引入新偏差，
+   须单独立项（已提为 **P1-15**）。
+   **⚠️ 此处原写「4 个连续参数原语在 MCTS 下恒取默认值，搜索侧从未探索其值域」，
+   第三轮复核实测**不成立**并已更正** —— 探索确实发生（高斯噪声改写），只是
+   无约束。实测越域率 0~0.05%，严重度低于原表述的暗示。**故 P2-30 不是纯验证侧
+   潜伏项，但也不是原写的那条问题。**
+
+### 产物（可复跑）
+
+`tmp/verify_p1_13_20261002.py` · `tmp/verify_panel_perf_20261002.py` ·
+`tmp/diagnose_panel_nan_20261002.py` · `tmp/bench_guard_20261002.py` ·
+`tmp/probe_gp_macro_filter_20261002.py`
+
+---
+
+## 6.15 第三轮全面复评（2026-10-02）
+
+> 方法：3 个只读审计代理（原语池 / 契约面与文档漂移 / 搜索侧消费链）+ 8 个自建探针。
+> **凡代理报告的高危结论，本轮全部独立复现后才入册**——见下方「复核」列。
+
+### 结论一句话
+
+**架构层依然健康，搜索侧纪律大面积失守。** 前四轮的关注点全在 `utils/ast/v2` 内部
+（数值、算子、宏语义、参数契约），而**引擎侧「双道闸」的实际落地情况从未被端到端验证过**。
+本轮把视角切到消费侧，缺口集中爆发。
+
+| 维度 | 结论 | 证据 |
+|---|---|---|
+| 分层架构 | ✅ 无更优替代，维持 | 门面→编排→语法→注册→numba |
+| **前视偏差** | ✅ **0 违例** | 83 个原语因果性扫描（全长 vs 截断到前 k 点）；grep 无 `bfill`/`center=True`/`shift(-`。**§6.1/§6.4 的 numba 化与闭式改写未引入未来信息** |
+| 参数声明 vs 签名 | ✅ 90 个**零错位** | 逐个比对 `data_args`+pool+ranges 与 `inspect.signature` |
+| 契约面 | 🔶 28 名齐全，但 **2 死条目** | `__all__` 与实际导出零差异；`register`/`DSLSyntaxError` 零主线消费（P2-34） |
+| 版本边界 | ✅ `.py` 目录外深路径违规 **0**；`skills/` 零违规 | 全库扫描 164 条深路径全在 `tmp/` 与包内测试 |
+| 原语池健康 | ✅ **90/90 可求值**，但有 **16 项已证缺陷** | 全池体检；3 项高危见 P1-16/P1-17/P2-37 |
+| 回归套件 | 🔶 32/32 通过，但**原语覆盖仅 15/90 (16.7%)** | `math`/`trend`/`diagnostic` 三类 **100% 未覆盖**（P2-33） |
+| **双道闸** | ❌ **MCTS 侧完全没有第二道闸** | P1-14，实测越界节点 **57.6%** |
+| 频繁子树监控 | ❌ **从未工作过** | P2-31，`freq_table` 恒空 |
+| 诊断隔离 | ❌ 宏是第四条旁路 | P2-32，`granger_f` 逐位实锤 |
+| 异常可观测性 | ❌ 静默 -999，实测 18.5% 生成表达式抛错 | P2-35 |
+
+### 九项新发现
+
+| 编号 | 发现 | 严重度 | 独立复核 |
+|---|---|:--:|:--:|
+| **P1-14** | MCTS 零验证闸：`cm` 默认 `None` 且从不自动构建；`add_condition` 硬编码 `ts_mean`/`ts_std`/`ts_roc` | 高 | ✅ 源码读到 `:277/285/296` 三处硬编码 |
+| **P1-15** | MCTS `param_ranges` 纯装饰：`change_param` 走通用高斯噪声 | 中 | ✅ 精确隔离实测 3 原语 × 2000 次 |
+| **P2-31** | 频繁子树监控**两个独立缺陷叠加** → 功能从未生效 | 中高 | ✅ 拆成 (a) 键空间不匹配 /(b) `_node_depth` 错，分别实测 |
+| **P2-32** | 宏可夹带 `granger_f` 绕过诊断隔离 | 中高 | ✅ 四步实锤：注册放行→范围放行→验证放行→**输出与裸调逐位一致** |
+| **P2-33** | 全池对拍护栏在 `.gitignore` 内，`git ls-files tmp/` 返回 **0** | 中高 | ✅ `git ls-files` 实测 |
+| **P2-34** | 契约面 2 死条目；守卫测试不查消费方 | 低 | ✅ 代理报告，已核 |
+| **P2-35** | 异常静默 -999，18.5% 生成表达式抛 numba `TypingError` | 中 | ✅ `ts_cov(2.0, VOLUME, 5)` 现场复现 |
+| **P2-36** | GP `_unbiased_cfg` 丢 `var_weights`，探索通道重开 6 变量池 | 中 | 代理报告，未单独复现 |
+| **P1-16** | `vol_ratio` 的 `close` 形参**源码零引用**却强制 `data_vars` | 高 | ✅ 4 个不同结构实参输出**逐位相同** |
+| **P1-17** | 原语参数值域零运行时强制：`cs_winsorize(-3)` 返回未定义常数、`ema(-3)` 发散到 1e62 | 高 | ✅ 逐项实测（含手算对照） |
+| **P2-37** | `ts_std/stddev`、`ts_var/var` 同名不同 ddof | 中 | ✅ 比值**精确**等于 `sqrt(20/19)` 与 `20/19` |
+| **P2-38** | 原语池另 8 项（负窗口静默 NaN、三处性能塌陷等） | 待定 | ⏳ 代理报告，附脚本待复核 |
+
+### 全池体检（第三轮新增）
+
+| 项 | 结果 |
+|---|---|
+| 可求值性 | ✅ **90/90** 全部返回有限值或合法 NaN，无抛异常 |
+| 参数声明 vs 签名 | ✅ 90 个逐个比对，**0 处漏声明/多声明** |
+| **前视偏差** | ✅ 83 个可 1D 求值原语做因果性扫描（全长 vs 截断到前 k 点比较共同前缀）**0 违例**；全库 grep `bfill`/`center=True`/`shift(-`/`np.flip` 无命中 |
+| 回归套件覆盖 | 🔶 32/32 通过，但原语覆盖仅 **15/90 = 16.7%**；`math`/`trend`/`diagnostic` 三类 **100% 未覆盖**（P2-33） |
+
+> **前视偏差 0 违例是本轮最有分量的正面结论** —— 量化回测里它是致命问题，
+> 而 90 个原语全部通过因果性检验，说明前四轮的 numba 化与闭式改写
+> （§6.1/§6.4）**没有引入未来信息泄漏**。
+| **P2-19 关联** | `cs_quantile.q` 未声明 | 已知 | 沿用 |
+
+### 三处**我自己写错并已更正**的记录
+
+本轮最有价值的产出不是新发现，而是**推翻自己的四处结论**：
+
+1. **P2-30 注记「恒取默认值」不成立**（机制误判）。我读 `_get_param_candidates` 回落
+   `param_windows` 就推断"恒取默认值、从未探索"，但 `change_param` 实际对浮点走
+   **高斯噪声**——探索确实发生，只是**无约束**。精确隔离实测越域 0~0.05%
+   （而非代理报的 50%，我复核时也一度被自己的分桶 bug 带偏到 50%）。
+   **机制不同 ⇒ 修法不同** ⇒ 已提为独立条目 P1-15。
+2. **P2-18 从"范围不闭合"升级为"物理硬边界可绕过"**。此前记为 P2 一致性问题，
+   实测它让 `granger_f` 进了搜索池，而诊断隔离在设计上被 AGENTS.md 列为物理硬边界。
+3. **`_node_depth` 的错误方向被我先判反一次**。第一版结论写"更复杂的树全部 >4 ⇒
+   表全空"，实测显示浅树 `_node_depth` 恰好等于真深度、P1-3 原证据里
+   `ts_std(OPEN,5)` 是 4（真值 2）—— 真正的机制是**键空间不匹配**（查询用整树、
+   注册只收深度 2~4 的子树），与深度计算错误是**两个独立缺陷**。
+4. **「原语侧死参数检查不做」的决策前提被推翻**。我当时的论证是"需字节码分析、
+   成本不抵收益"——但 `vol_ratio` 的 `close` 形参**在源码里出现 0 次**，
+   这读源码即可判定，**根本不需要字节码分析**，而且它每次 GP 生成都在真实浪费预算。
+   已提为 P1-16 并在 §6.14 就地更正立场：**不做通用检测，但「源码零引用」应作为
+   注册期断言**（与宏侧 1b 同性质）。
+
+### 探针过程中的自身失误（留痕，防复犯）
+
+| # | 失误 | 澄清方式 |
+|:--|:--|:--|
+| 1 | 拿 `beta` 比裸 `ts_cov` | 位级断言当场抓住 |
+| 2 | 2D 面板方向传反（资产×时间） | 逐层拆解发现 `ts_std` 也全 NaN |
+| 3 | 性能对照拿"违规调用"当基线 | 改与改前写法同口径交替测量 |
+| 4 | 探针误报 `amt_ratio` 失败 | 查 `VALID_VAR_PREFIXES` 确认 `AMOUNT` 存在，是探针没提供该列 |
+| 5 | 复核 MCTS 参数越域时分桶逻辑写错，一度报 50% | 改为「每表达式仅 1 个浮点常量」隔离后得 0~0.05% |
+| 6 | 新增死参数校验**拦住了自己的探针**（`granger_f` 二元组池推出 4 形参，探针只写 3 个） | 修正探针 —— **这是 1b 校验真实生效的证明** |
+| 7 | 复核 `cs_winsorize` 时用了**退化的截面数据**（3 个资产完全相同），导致合法 `std=2` 也返回常数，险些误判发现不成立 | 改用 6 个互不相同的资产 + 打印手算对照，缺陷才暴露 |
+
+### 建议的处置顺序
+
+1. **Phase 0c（提前）**：P2-33 对拍护栏入库 —— P1-8 的论证「没有可跑的套件，后面的修复
+   都没有护栏」在此同样成立，且 P2-35（静默 -999）不修则**后续所有搜索侧改进都无法
+   验证效果**。
+2. **Phase 2b 优先做 P1-14**：契约7 明文要求双道闸，MCTS 缺第二条且实测 57.6% 越界。
+3. **Phase 2b 其次做 P2-31**：`AI.md` 向 LLM 承诺的能力从未生效，且 (a)(b) 必须同修，
+   修完需补「`freq_table` 非空」断言。
+4. P2-32 视是否引入第三方宏决定：现状唯一内置宏 `beta` 不涉及 diagnostic，
+   **无实际泄露**，但守卫缺口是实的。
+
+### 产物（可复跑）
+
+`tmp/reeval_p2_18_20261002.py` · `tmp/reeval_macro_diagnostic_smuggle_20261002.py` ·
+`tmp/reeval_mcts_avoidance_20261002.py` · `tmp/reeval_node_depth_root_20261002.py` ·
+`tmp/reeval_monitor_two_defects_20261002.py` · `tmp/reeval_coverage_20261002.py` ·
+`tmp/reeval_pool_health_20261002.py` · `tmp/reeval_mcts_gp_verify_20261002.py` ·
+`tmp/reeval_mcts_paramrange3_20261002.py` · `tmp/reeval_primitives_verify_20261002.py` ·
+`tmp/reeval_winsorize_20261002.py` · `tmp/reeval_amt_ratio_20261002.py`
+
+代理侧脚本（原语池审计）：`tmp/audit_arity.py` · `tmp/audit_behavior.py` ·
+`tmp/audit_behavior2.py` · `tmp/audit_behavior3.py` · `tmp/audit_numba.py` ·
+`tmp/audit_deadparam.py` · `tmp/audit_argdrop.py` · `tmp/audit_argbind.py` ·
+`tmp/audit_hv.py` · `tmp/audit_final.py`
+
+> ⚠️ **这些脚本本身也在被 gitignore 的 `tmp/` 里** —— 这正是 P2-33 的自指讽刺。
+
+---
+
 ## 本轮收尾状态（2026-09-30）
 
 > 本节是**速查索引**，汇总本轮结论与悬留项。详细论证见 §6.5–§6.11。
@@ -1602,7 +2016,10 @@ NaN → NaN）/ Pow-clip / 逐元素 min-max —— **同一语义两个行为�
 | P2-25 `ts_ar_resid` 描述 | ✅ 已改 | 由「AR(1)」更正为「AR(p)，默认 5」 |
 | P2-23 `natr` 未初始化内存 | ✅ **已收窄** | 真实行情量级（含停牌 60 天、仙股、低波动）全部确定性正常；仅合成退化数据触发。**判定不影响实盘，无需改动**（§6.10） |
 | P2-14 monitor 样本簿记状态漏项 | ✅ 已修（2026-09-30 审核轮） | `reset` 补 `_samples.clear()`、`top_candidates` 返回拷贝；独立复核 18 项全 PASS（§6.11） |
-| P1-4 / P1-3 独立复现 | ✅ **P1-4 已修**（§6.13 宏方案C）；P1-3 复现成立（未修） | P1-4：宏体除零 inf vs DSL NaN 的语义分叉已随 `_compile_macro` 改复用 `_eval_node` 根治（§6.13）；P1-3 `_node_depth` 返回 BFS 序号——审核轮 `tmp/audit_recheck.py` 实测复现，修复待排期 |
+| P1-4 / P1-3 独立复现 | ⚠️ **P1-4 已完整完成**（§6.13 方案C + §6.14 参数契约）；P1-3 复现成立（未修） | P1-4：求值语义随 `_compile_macro` 改复用 `_eval_node` 根治（§6.13）；**参数契约层 4 项宏/原语差异随 §6.14 根治**（装 `inspect.Signature` + 死参数注册期拦截），`test_macro_call_contract_parity` 等 4 条新用例成对锁定，回归 32/32。P1-3 `_node_depth` 返回 BFS 序号——审核轮 `tmp/audit_recheck.py` 实测复现，修复待排期 |
+| **宏调用契约（§6.14）** | ✅ **已落地**（2026-10-02） | P1-13 四项：多余实参/缺参/关键字/签名内省全部与原语同构（`_mp_` 不再泄露）；死参数注册期拦截。P2-30：`TypeConstraint` arity 含 `param_ranges`（双向错已修）。GP 侧 4000 生成 + 3000 变异越界仍为 0；数值 1D/2D `max\|diff\|=0`；性能无回退（绑定部分净开销为负）。回归 **32/32** |
+| **验收复核轮（2026-10-02）** | ⚠️ **18/19 属实，1 条过期已处置** | P1-5 **obsolete**（载体 `_MACRO_NAMESPACE` 随方案 C 删除，重测四项全过）；P1-4 定性收窄；P2-28 定性升级为语义变更；新增 P1-13（4 项宏参数差异，含 1 项静默算错）/ P2-30（`TypeConstraint` 漏算 `param_ranges`），均并入 Phase 1e |
+| **第三轮全面复评（2026-10-02）** | ⚠️ **架构仍健康，搜索侧纪律大面积缺口** | 3 个只读审计代理 + 8 个自建探针。**新发现 9 项**：P1-14（MCTS 零验证闸 + `add_condition` 硬编码，57.6% 节点越界）、P1-15（MCTS `param_ranges` 纯装饰，**并更正此前「恒取默认值」的错误表述**）、P2-31（频繁子树监控**从未工作过**）、P2-32（宏可夹带 `granger_f` 绕过诊断隔离）、P2-33（全池对拍护栏在 gitignore 内，0 跟踪；套件覆盖仅 16.7%）、P2-34（契约面 2 死条目）、P2-35（异常静默 -999，实测 18.5% 生成表达式抛错）、P2-36（GP `_unbiased_cfg` 丢 `var_weights`）。**全池体检 90/90 可求值**，`skills/` 零深路径违规 |
 | **复核轮独立对拍（§6.12）** | ✅ 升级再次站得住 | 7448 条 `tobytes` 位级口径：真实数值差 0 / 正常参数异常差 0 / **告警漏报 0**；58 条位级差全部定性 ±0.0 符号位 / NaN payload（IEEE `==` 不可区分） |
 | **宏求值方案C（§6.13）** | ✅ 已落地（`1163701`） | 宏体复用 `_eval_node`，与手写等价表达式位级一致（正常+退化+两层宏）；`_MACRO_NAMESPACE` 三件套删除；arity 注册期拦截；回归 28/28；单宏开销 +9% |
 
@@ -1612,6 +2029,8 @@ NaN → NaN）/ Pow-clip / 逐元素 min-max —— **同一语义两个行为�
 |---|---|---|
 | P2-24 `ts_ar_resid` QR 路线 | 🟡 只影响尾部性能 | 验收须含 24 组 `Decimal` 高精度基准 + 边界用例，**不得只看速度** |
 | P2-26 `expanding_percentile` p=NaN/±inf 静默极值 | 🟡 病态输入专属 | 与 P2-13/P1-2 同族；修 = wrapper 前置校验 p 有限性，或仅记录（§6.12） |
+| **P2-28 signals 1D 路径 inf 政策** | 🔴 **语义变更，非重构** | 改走 `eval_panel` 会让产出 inf 的历史信号由「假做多」变为「无信号」→ **改变回测结果**。须先 grep 信号表达式的 inf 暴露路径 + 记版本切点；保守替代 = 仅补 docstring 标注（零行为变更） |
+| **P1-13 宏参数契约** | ✅ **已修**（2026-10-02 §6.14） | 装 `inspect.Signature`（快路径守卫）+ 死参数注册期拦截；4 项差异全部与原语同构；数值 1D/2D 逐位一致；GP 侧越界 0；回归 32/32 |
 | P1-1 滚动原语 NaN 政策 | 🟠 业务决策 | 会改变「停牌股能否进组合」 |
 | P1-8 回归套件无法被 pytest 收集 | 🟠 工程 | Phase 0 |
 | P2-20 `surgery.py` 私有件转公开 | 🟡 需授权 | 6 处调用点在冻结层 `gp/v5`；`gp/v6` 侧零调用者，零风险 |
