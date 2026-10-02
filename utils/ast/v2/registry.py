@@ -574,6 +574,8 @@ def _validate_macro_body(body: str, params: List[str]) -> None:
       4. 变量引用必须 ⊆ params (形参) 或 SAFE_CONSTANTS
       5. [新增] 2026-09-30 方案C: 函数调用实参个数与被调者签名一致
          (_check_macro_call_arity, 缺参/多参注册期拦截)
+      6. [新增] 2026-10-02 P1-13: 反向校验 —— params 必须 ⊆ 宏体引用的名字
+         (声明即契约, 杜绝 param_pool/param_ranges 里的死参数)
 
     与原语的区别:
       原语函数体是 Python 代码, 形参由函数签名决定, 自由变量是 import 的名字。
@@ -642,6 +644,34 @@ def _validate_macro_body(body: str, params: List[str]) -> None:
 
     _check(tree.body)
 
+    # [修复] 2026-10-02 P1-13: 反向校验 —— 声明即契约。
+    #   上述 _check 是**单向**的: 只验「引用的名字 ⊆ 声明的形参」, 不验反向。
+    #   于是宏体删掉一个形参却忘删 param_pool/param_ranges 时, 注册照常放行,
+    #   该参数变成**死参数**: GP 花权重采出它, 输出逐位不变 —— 实测
+    #   register_macro(..., 'ts_zscore(x)', data_args=1, param_pool=[20,60])
+    #   后 (HIGH,20) 与 (HIGH,60) 输出逐位一致, 宏甚至被选为自身子树目标,
+    #   形成与参数完全无关的死搜索路径。这是搜索主线上真实生效的缺陷。
+    #
+    #   宏侧可静态判定 (body 就是本文件能看到的 AST); 原语侧函数体是 Python
+    #   代码, 判定"形参未使用"需字节码分析 (co_varnames 只给形参名,
+    #   co_names 只给全局名), 成本远超收益 —— 故**只对宏设卡**, 原语侧
+    #   记为已知限制 (utils/ast/AI.md)。
+    #   收集必须排除 Call.func: ast.walk 会把函数名一并算作 Name,
+    #   但函数名不在 param_set 里, 集合差天然滤除, 无需特判。
+    used = {
+        n.id.lower()
+        for n in ast.walk(tree.body)
+        if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)
+    }
+    unused = sorted(param_set - used)
+    if unused:
+        raise DSLSecurityError(
+            f"宏体声明了未被引用的形参: {unused}。"
+            f"声明即契约: param_pool / param_ranges 的每个形参都必须在宏体出现"
+            f"(死参数会让搜索侧采出不影响输出的值)。"
+            f"→ 从注册参数中删除它, 或在宏体中使用它。"
+        )
+
 
 def _compile_macro(name: str, params: List[str], body: str) -> Callable:
     """把宏体构造为可调用对象 (方案 C: 复用 dsl._eval_node 内核, 不再 exec)
@@ -683,12 +713,39 @@ def _compile_macro(name: str, params: List[str], body: str) -> Callable:
     body_node = tree.body
     keys = tuple(f'_mp_{p.lower()}' for p in params)
 
-    def macro_func(*vals):
+    # [修复] 2026-10-02 P1-13: 给宏装 Python 签名, 让调用契约与原语同构。
+    #   旧 macro_func(*vals) 是无签名闭包, 实参绑定无人负责, 三宗罪:
+    #     ① 多余实参被 dict(zip(keys, vals)) **静默截断** —— 写错 arity
+    #        却不报错, 表达式照常进回测与搜索 (静默算错);
+    #     ② 缺参时 zip 少一项 → _eval_node 查不到 '_mp_d' → 报错泄露
+    #        内部绑定前缀, 消费端无法定位;
+    #     ③ 关键字实参无处安放 → TypeError: unexpected keyword 'x',
+    #        而语法出口 spec.py:451 明写 "func(arg1, arg2, kw=val)", LLM
+    #        看得见宏名 + 看得见 kw=val, 写了必炸。
+    #   改由 inspect.Signature 承担绑定: 报错形态 = Python 自己的绑定规则,
+    #   与原语 func(*args) 完全同源 (宏/原语本就该不可区分)。顺带修好
+    #   "消费方内省 spec.func 签名退化" —— 宏此前拿不到任何形参名。
+    #
+    #   热路径守卫: GP/MCTS 按 spec 布局生成的调用是精确 arity 的位置调用,
+    #   不进 bind 分支, 相对改前零开销。签名绑定本身约 5-10 µs, 而一次
+    #   宏求值约 63 µs —— 不加守卫会引入 >10% 的回退, 故必须判 len。
+    n_params = len(params)
+    sig = inspect.Signature([
+        inspect.Parameter(p, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+        for p in (p_.lower() for p_ in params)   # 与 keys 的 lower() 口径一致
+    ])
+
+    def macro_func(*vals, **kwargs):
+        if kwargs or len(vals) != n_params:
+            # 违规路径: 交回 Python 绑定, 产出与原语同形态的 TypeError
+            vals = sig.bind(*vals, **kwargs).args
         return _eval_node(body_node, dict(zip(keys, vals)))
 
     macro_func.__name__ = name
     param_list = ', '.join(params)
     macro_func.__doc__ = f"宏: {name}({param_list}) = {body}"
+    # 消费方 (约束层 / 调试 / 文档生成) 内省时能拿到具名形参
+    macro_func.__signature__ = sig
     return macro_func
 
 

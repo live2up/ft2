@@ -15,6 +15,10 @@
   P3-N15 cs_* 零参数明确 DSLSecurityError (原 fall-through 到 IndexError)
   路径B  嵌套 cs_* 的 strict 透传 (调试模式内层失败不再静默 NaN)
   收口   eval_panel 门面: 维度分流 / NaN 政策 / cs_ 派发 / 排名口径
+  P1-13  宏调用契约与原语同构: 多余实参拒/缺参报明文名且不泄露 _mp_/关键字可用
+         + 声明即契约 (形参必须全被宏体引用, 杜绝死参数) + 签名内省
+  P2-30  TypeConstraint arity 含 param_ranges (改前双向错: 合法调用误拒、
+         少参调用放行)
 
 设计:
   · 主体用"注入变量法": 直接读 _CSVisitor 注入的 `_CS_RESOLVED_*` 预计算值,
@@ -331,6 +335,162 @@ def test_macro_body_arity_checked():
             pass  # 预期拦截
         finally:
             unregister_macro('mba_probe')
+
+
+# ============================================================
+# P1-13 / P2-30: 宏的调用参数契约与原语同构 (2026-10-02)
+# ============================================================
+
+def test_macro_call_contract_parity():
+    """[新增] 2026-10-02 P1-13: 宏与同形态原语在**调用契约**上逐条同构。
+
+    背景: 方案C 只锁了求值语义, 调用契约层从未验收。根因是 registry
+    macro_func(*vals) 是无签名闭包 —— 实参绑定无人负责, 三宗罪:
+      ① 多余实参被 dict(zip(keys, vals)) 静默截断 (静默算错!)
+      ② 缺参报出内部绑定名 KeyError: '_mp_d'
+      ③ 关键字实参 TypeError: unexpected keyword 'x'
+    修法 = 装 inspect.Signature, 交回 Python 绑定。本用例按「宏 vs 同形态
+    原语」成对断言, 不是单边快照 —— 用户红线是「宏对外就是一个原语」,
+    单边断言锁不住"两者的差异"这个维度。
+
+    ③ 缺参一条**同时**断言两件事: 消息含明文形参名 + 不含内部绑定前缀
+    _mp_。两者互为条件, 缺一则将来有人为提速把 bind 换成手写 arity 比较
+    时会悄悄退化回 KeyError。
+    """
+    from utils.ast.v2.registry import register_macro, unregister_macro
+    rng = np.random.default_rng(11)
+    x = np.cumsum(rng.standard_normal(200)) + 100.0
+    y = np.cumsum(rng.standard_normal(200)) + 50.0
+    D = {'CLOSE': x, 'VWAP': y}
+    MAC, PRIM = 'mcp_cov', 'ts_cov'      # 同形态: (x, y, d)
+    try:
+        # 宏体 = 被测原语本体 —— 这样「宏 vs 原语」比的是**调用契约**,
+        # 不是两个不同表达式碰巧求值相近 (beta vs ts_cov 就属于后者, 不能比)
+        register_macro(MAC, 'ts_cov(x, y, d)', 'relation',
+                       data_args=2, param_pool=[20])
+
+        def run(fn_name, *a):
+            src = f'{fn_name}({", ".join(a)})' if a else f'{fn_name}()'
+            return evaluate(parse_expression(src), D)
+
+        # ① 正常 3 参 → 宏与原语位级一致 (同内核, 不只是"都跑通")
+        got_m, got_p = run(MAC, 'CLOSE', 'VWAP', '20'), run(PRIM, 'CLOSE', 'VWAP', '20')
+        assert np.asarray(got_m, float).tobytes() == \
+            np.asarray(got_p, float).tobytes(), '宏 ≠ 同形态原语'
+
+        # ② 多 1 参 → 双方 TypeError (原语本来就响亮; 宏改前是静默截断)
+        for fn in (MAC, PRIM):
+            try:
+                run(fn, 'CLOSE', 'VWAP', '20', '5')
+                raise AssertionError(f'{fn} 多余实参未被拒 (宏改前静默截断)')
+            except TypeError:
+                pass
+
+        # ③ 缺 1 参 → 双方 TypeError, 消息含明文形参名 'd', 且不含 '_mp_'
+        for fn in (MAC, PRIM):
+            try:
+                run(fn, 'CLOSE', 'VWAP')
+                raise AssertionError(f'{fn} 缺参未被拒')
+            except TypeError as e:
+                assert '_mp_' not in str(e), f'{fn} 报错泄露内部绑定前缀: {e}'
+                assert "'d'" in str(e), \
+                    f'{fn} 缺参报错未指明缺失形参名 (消费端无法定位): {e}'
+
+        # ④ 关键字实参 → 双方均成功且位级一致
+        #    前提成立: spec.py:451 语法出口原文 "func(arg1, arg2, kw=val)"
+        kw_m = evaluate(parse_expression(f'{MAC}(x=CLOSE, y=VWAP, d=20)'), D)
+        kw_p = evaluate(parse_expression(f'{PRIM}(CLOSE, VWAP, 20)'), D)
+        assert np.asarray(kw_m, float).tobytes() == \
+            np.asarray(kw_p, float).tobytes(), '宏关键字调用结果 ≠ 原语'
+    finally:
+        unregister_macro(MAC)
+
+
+def test_macro_declared_params_all_used():
+    """[新增] 2026-10-02 P1-13: 声明即契约 —— 形参必须全被宏体引用。
+
+    改前 _validate_macro_body 只验「引用 ⊆ 声明」单向, 于是删掉宏体里的
+    形参却忘删 param_pool 时注册照常放行, 该参数成为**死参数**: GP 花权重
+    采出它而输出逐位不变 (实测 20 与 60 完全一致), 宏还会被选为自身子树
+    目标, 形成与参数完全无关的死搜索路径。这是搜索主线上真实生效的缺陷,
+    不是理论问题。
+    """
+    from utils.ast.v2.registry import register_macro, unregister_macro
+    try:
+        # 死参数: 宏体只用了 x, 却声明了 d → 注册期拦截
+        # (宏体刻意不含任何原语调用, 避免先被既有的宏体 arity 校验拦下,
+        #  那样测到的就不是本次新增的这条校验)
+        try:
+            register_macro('mdp_probe', 'x + 1', 'math',
+                           data_args=1, param_pool=[20])
+            raise AssertionError('死参数未被拦截 (GP 将白采一个不影响输出的值)')
+        except DSLSecurityError as e:
+            assert "'d'" in str(e), f'报错未指明未使用的形参: {e}'
+        finally:
+            unregister_macro('mdp_probe')
+
+        # 反例确认: 宏体用全 d → 注册成功 (校验不是"一刀切禁形参")
+        register_macro('mdp_probe', 'ts_zscore(x, d)', 'math',
+                       data_args=1, param_pool=[20])
+        out = evaluate(parse_expression('mdp_probe(CLOSE, 20)'),
+                       {'CLOSE': np.arange(50.0) + 1})
+        assert np.isfinite(np.asarray(out, float)).any(), '合法宏体求值异常'
+    finally:
+        unregister_macro('mdp_probe')
+
+
+def test_macro_signature_introspection():
+    """[新增] 2026-10-02 P1-13: 消费方内省 spec.func 时, 宏与原语同形。
+
+    改前 macro_func(*vals) 无 __signature__, inspect.signature 只能看到
+    (*vals) —— 约束层/文档生成/调试工具拿不到任何形参名。装 Signature 后
+    宏暴露具名形参, 与同形态原语一致 (仅默认值形态不同: 宏无默认, 原语
+    ts_cov 的 d 有默认值 —— 这正是 "声明即契约" 的应有之义, 不算分叉)。
+    """
+    import inspect
+    from utils.ast.v2 import FUNC_REGISTRY
+    from utils.ast.v2.registry import register_macro, unregister_macro
+    try:
+        register_macro('msi_probe', 'ts_cov(x, y, d) / (ts_std(y, d) ** 2)',
+                       'relation', data_args=2, param_pool=[20])
+        macro_params = tuple(inspect.signature(
+            FUNC_REGISTRY['msi_probe'].func).parameters)
+        assert macro_params == ('x', 'y', 'd'), macro_params
+        # 与同形态原语的形参名逐一对应
+        prim_params = tuple(inspect.signature(
+            FUNC_REGISTRY['ts_cov'].func).parameters)
+        assert macro_params == prim_params[:len(macro_params)], \
+            f'宏/原语形参名不对应: {macro_params} vs {prim_params}'
+    finally:
+        unregister_macro('msi_probe')
+
+
+def test_type_constraint_arity_with_ranges():
+    """[新增] 2026-10-02 P2-30: TypeConstraint 的 arity 推导须含 param_ranges。
+
+    改前 _n_window 只数 param_pool, 失败形态**双向错**: 合法的
+    ts_quantile(CLOSE,20,0.5) 被判违规 (「期望 1+1」), 而少参的
+    ts_quantile(CLOSE,20) 反而放行 —— 静默算错家族, 宏与原语对担。
+
+    覆盖现存 4 个带 param_ranges 的 spec 之一; 类型层对宏走同一口径
+    (宏 spec 的 param_ranges 同样是连续参数), 故宏侧一并受益。
+    """
+    from utils.ast.constraints import TypeConstraint
+    from utils.ast.v2 import FUNC_REGISTRY
+    tm = TypeConstraint(lambda name: FUNC_REGISTRY.get(name))
+    # check() 收 AST (不是字符串) —— 经契约面 parse_expression 构造
+    chk = lambda src: tm.check(parse_expression(src))  # noqa: E731
+    # 合法调用 → 通过
+    assert chk('ts_quantile(CLOSE, 20, 0.5)') == (True, ''), \
+        f'合法 3 参调用被误拒: {chk("ts_quantile(CLOSE, 20, 0.5)")}'
+    # 少参调用 → 拒绝 (改前放行)
+    ok, msg = chk('ts_quantile(CLOSE, 20)')
+    assert ok is False, '少参调用未被拒 (改前静默放行)'
+    assert msg, '拒绝时必须给出原因'
+    # 仍只数 pool 的原语不受影响 (无回归)
+    assert chk('ts_mean(CLOSE, 20)') == (True, ''), \
+        f'param_pool 路径回归: {chk("ts_mean(CLOSE, 20)")}'
+    assert chk('ts_mean(CLOSE)')[0] is False, 'param_pool 路径回归'
 
 
 # ============================================================

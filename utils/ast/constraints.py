@@ -340,12 +340,29 @@ class TypeConstraint(BaseConstraint):
 
     @staticmethod
     def _n_window(spec) -> int:
-        """从 param_pool 推导窗口参数个数（对齐 mcts actions._get_func_arity）"""
+        """推导「数据之外的参数」个数 = len(param_pool) + len(param_ranges)
+
+        [修复] 2026-10-02 P2-30: 原实现**只数 param_pool**，漏算 param_ranges
+        （连续参数）。后果是**双向错**:
+          - 合法调用被判违规 —— ts_quantile(CLOSE,20,0.5) 报「期望 1+1」
+          - 少参调用反而放行 —— ts_quantile(CLOSE,20) 通过校验
+        即「静默算错」家族, 且宏与原语对担。
+
+        口径对齐 registry._infer_params (data + pool + ranges)。保持零引擎
+        依赖: 仍用 getattr 鸭子取 spec, 不 import registry —— 本文件属外部
+        功能层(见 utils/ast/AI.md「核心边界」), 不得反向依赖 ast.v2 内部件。
+
+        覆盖现存 4 个带 param_ranges 的 spec: ts_quantile.p / cs_winsorize.std
+        / cs_scale.scale / signed_power.exponent (P2-19 的 cs_quantile.q 补
+        声明后自动纳入, 无需再改此处)。
+        """
         pool = getattr(spec, 'param_pool', None)
-        if not pool:
-            return 0
-        first = pool[0]
-        return len(first) if isinstance(first, (tuple, list)) else 1
+        n = 0
+        if pool:
+            first = pool[0]
+            n += len(first) if isinstance(first, (tuple, list)) else 1
+        n += len(getattr(spec, 'param_ranges', None) or ())
+        return n
 
     def _infer_type(self, node: ast_module.AST) -> Optional[str]:
         """推断节点输出类型（vector/scalar/boolean），None 表示未知（不判错）
