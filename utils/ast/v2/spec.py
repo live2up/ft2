@@ -2,51 +2,71 @@
 """
 utils/ast/v2/spec.py — 规格层（表达式基类 · 造树器 · LLM 语法出口）
 =============================================================================
-【一、架构环节】本层不在求值链上，是「表达式」这一概念的规格层（★ = 本文件）
-   消费方侧   signals/v5 · factor/v6  ──继承──▶ ★AstExpression
-   搜索侧     GP v51 / MCTS v2        ──造树──▶ ★make_* 构建器
-   LLM 侧     grammar_spec_compact    ──语法──▶ ★grammar_spec_for_llm
-                ▲
-                └── 依赖 [2] registry（可用原语/变量声明）
-                    依赖 [1] dsl（parse + 结构自省）
-                    反向 reach-in [3] resolver 两个私有谓词（P2-27 待清理）
+ast v2 架构总览（★ = 本文件；[N] = 层号，与调用顺序无关）
 
-   一句话：本层**不求值**，只负责"表达式的形状"——怎么表示一个表达式、
-   怎么安全地拼一棵树、怎么把可用语法告诉 LLM。求值交给 [0]→[3]→[1] 链。
+  求值链（消费方只认链首）
+    消费方 factor.v6 / signals.v5 / GP / MCTS
+      │ 只经顶层契约面 utils.ast.v2 import
+      ▼
+    [0] runtime        门面：eval_panel — 政策收口与维度路由
+      ▼
+    [3] resolver      编排：cs_* 嵌套解算（双路径 A/B）
+      ▼
+    [1] dsl           语法：parse_expression · evaluate(1D) · eval_colwise(2D)
+      ▼
+    [2] registry      注册：FUNC_REGISTRY（90 原语 + 1 宏）· spec_param_layout
+      ▼
+    [2] functions     计算：numba 纯实现（128 函数，无上游依赖）
 
-【二、本文件内的函数关系】
-   ① 表达式基类（signals/factor 继承）
-      AstExpression(expr_str)              L39  字符串入口
-           └─ parse_expression ──▶ _init_from_tree        L84  ★单一初始化真源
-      AstExpression.from_tree(tree)         L58  已解析树入口（GP/MCTS 产物）
-           └─ cls.__new__ + _init_from_tree（跳过 parse；子类须零 __init__ 附加状态）
-      _init_from_tree 做的事：variables=get_variables / functions=get_functions /
-          complexity=ast_node_count / _has_cs=_has_any_cs /
-          _is_outer_cs_rank=_is_outer_cs_rank_call   ← 后两个走 resolver 私有谓词
+  旁挂（不在求值链上）
+    [4] spec        ★ 规格：表达式基类 · 造树器 · LLM 语法出口 —— 消费 [2]/[1]
+    [2] descriptions  描述表：register 时兜底合并
 
-   ② 造树器（类型安全，GP 生成 AST 的唯一途径）
-      make_var / make_const / make_call / make_binop /
-      make_unaryop / make_compare / make_boolop / make_ifexp      L116–229
-      （make_call 内部可调 make_* 组合；构建器自带参数校验）
+  ★ 本层的三个消费方向：
+    继承  signals/v5 · factor/v6 的表达式类继承 AstExpression
+    造树  GP v51 / MCTS v2 用 make_* 构建 AST（GP 生成表达式的唯一途径）
+    语法  grammar_spec_compact 输出喂 LLM 的 prompt 文本
 
-   ③ 规范化与描述
-      normalize_expression(expr)  L242 → normalize_ast L269（+ _classify_structure L323）
-      describe_expression(tree)    L280 结构化描述（供 LLM 自省）
+=============================================================================
+【一】架构结构 —— 第 [4] 层：规格（旁挂层，不在求值链上）
+  结构位置    「表达式」这一概念的规格层：怎么表示、怎么安全拼树、怎么告诉 LLM
+  上游依赖  registry（可用原语/变量声明）· dsl（parse + 结构自省）
+            resolver（反向 reach-in 两个私有谓词，P2-27 待清理）
+  下游被依赖  signals/v5 · factor/v6（继承）· GP v51 / MCTS v2（造树）· LLM 出口
+  同层分工    无（本层唯一文件）
+  本层职责    不求值，只负责"表达式的形状"
+  边界与注意
+    · from_tree 走 cls.__new__ **绕过 __init__**——子类若在 __init__ 附加状态，
+      from_tree 造出的对象会缺状态（约定：求值类子类保持零附加状态）
+    · 零消费装饰件（make_call / normalize_* / describe_expression /
+      grammar_spec_for_llm 等）已移出契约面，消费方经子模块路径取用
 
-   ④ LLM 语法出口（喂 prompt 的真实文本）
-      grammar_spec_for_llm()  L403 → _functions_block() L418（从 FUNC_REGISTRY
-                                动态注入函数清单与分类，永不与注册表脱节）
-                          └─▶ grammar_spec_compact() L438  ← 唯一对外出口
-      ⚠ 改原语清单不要改这里的文本：函数块是动态注入的，示例表达式才是手写。
+=============================================================================
+【二】函数结构关系 —— 1 个基类（含双入口）+ 3 组配套
+  ① 表达式基类（signals/factor 继承）
+     AstExpression(expr_str)              L39  字符串入口
+          └─ parse_expression ──▶ _init_from_tree        L84 ★单一初始化真源
+     AstExpression.from_tree(tree)         L58  已解析树入口（GP/MCTS 产物）
+          └─ cls.__new__ + _init_from_tree（跳过 parse）
+     _init_from_tree 做的事：
+          variables = get_variables · functions = get_functions ·
+          complexity = ast_node_count · _has_cs = _has_any_cs ·
+          _is_outer_cs_rank = _is_outer_cs_rank_call   ← 后两个走 resolver 私有谓词
 
-【三、读代码前要知道的三件事】
-   1. from_tree 走 cls.__new__ **绕过 __init__**——子类若在 __init__ 附加状态，
-      from_tree 造出的对象会缺状态（约定：求值类子类保持零附加状态）。
-   2. spec.py 反向依赖 resolver 私有名（L31），是当前唯一的"下游→编排层私有"
-      依赖，全库零消费（P2-27 待清理）。
-   3. 零消费装饰件（make_call/make_binop/normalize_*/describe_expression/
-      grammar_spec_for_llm 等）已移出契约面，消费方经子模块路径取用。
+  ② 造树器（类型安全，GP 生成 AST 的唯一途径）
+     make_var L116 · make_const L135 · make_call L146 · make_binop L173 ·
+     make_unaryop L186 · make_compare L200 · make_boolop L214 · make_ifexp L229
+     （make_call 内部可调 make_* 组合；构建器自带参数校验）
 
+  ③ 规范化与描述
+     normalize_expression L242 → normalize_ast L269（+ _classify_structure L323）
+     describe_expression L280（结构化描述，供 LLM 自省）
+
+  ④ LLM 语法出口（喂 prompt 的真实文本）
+     grammar_spec_for_llm L403 → _functions_block L418（从 FUNC_REGISTRY 动态
+        注入函数清单与分类，永不与注册表脱节）→ grammar_spec_compact L438 唯一出口
+     ⚠ 改原语清单不要改这里的文本：函数块是动态注入的，示例表达式才是手写。
+=============================================================================
 [新增] 2026-06-22 AST 规范化
 [重构] 2026-07-08 合并 expr_base.py, AstExpression 基类移入此文件
 =============================================================================

@@ -1,39 +1,56 @@
 """原语描述表（集中维护）— 智能体/人理解"每个原语做什么"的语义出口。
 
-【一、架构环节】本层是纯数据表（★ = 本文件）
-   [2] registry.register ──desc 为空时兜底查表──▶ ★DESCRIPTIONS（90 条）
-                                                        │
-   消费方：LLM 语法出口（spec.grammar_spec_compact）、原语手册生成、人 review
+=============================================================================
+ast v2 架构总览（★ = 本文件；[N] = 层号，与调用顺序无关）
 
-   一句话：本文件没有任何逻辑，只回答"这个原语做什么用"。改描述只动这里，
-   不动 registry 的 90 行注册调用。
+  求值链（消费方只认链首）
+    消费方 factor.v6 / signals.v5 / GP / MCTS
+      │ 只经顶层契约面 utils.ast.v2 import
+      ▼
+    [0] runtime        门面：eval_panel — 政策收口与维度路由
+      ▼
+    [3] resolver      编排：cs_* 嵌套解算（双路径 A/B）
+      ▼
+    [1] dsl           语法：parse_expression · evaluate(1D) · eval_colwise(2D)
+      ▼
+    [2] registry      注册：FUNC_REGISTRY（90 原语 + 1 宏）· spec_param_layout
+      ▼
+    [2] functions     计算：numba 纯实现（128 函数，无上游依赖）
 
-【二、文件内结构】
-   DESCRIPTIONS: Dict[str, str]   ← 全文件唯一符号（按函数族分段注释）
+  旁挂（不在求值链上）
+    [4] spec          规格：表达式基类 · 造树器 · LLM 语法出口 —— 消费 [2]/[1]
+    [2] descriptions★ 描述表：register 时兜底合并
+
+=============================================================================
+【一】架构结构 —— 第 [2] 层：描述（与 registry / functions 同层）
+  结构位置    声明层的"语义注释"附属表：纯数据，无逻辑
+  上游依赖  无（不 import 任何内部模块）
+  下游被依赖  registry（register 时兜底查表）· LLM 语法出口 / 原语手册 / 人 review
+  同层分工    registry = 登记与自洽 · descriptions = 说得清 · functions = 算得出
+  本层职责    只回答"这个原语做什么用"；改描述只动这里，不动 90 行注册调用
+  边界与注意
+    · 零逻辑：全文件只有一个 Dict 字面量，合并规则写在 registry.register 内
+    · 一句话三要素（≤60 字）：做什么 + 何时用 + 输出语义；参数池不重复（元数据已有）
+
+【二】函数结构关系 —— 无函数，唯一符号是一个 Dict
+  DESCRIPTIONS: Dict[str, str]              ← 全文件唯一符号（按函数族分段）
+       ▲
+       │ 合并规则（写在 registry.register 里，不在本文件）：
+       │   desc = description or DESCRIPTIONS.get(name_lower, '')
+       └─ ① 注册时显式给的 description 优先（如 granger_f / beta）
+          ② 未给时本表兜底 ⇒ 无需改 90 行 register 调用
+=============================================================================
    合并规则（写在 registry.register 里）：
        desc = description or DESCRIPTIONS.get(name_lower, '')
        ⇒ ① 注册时显式给的 description 优先（如 granger_f / beta）
-         ② 未给时本表兜底 ⇒ **无需改 90 行 register 调用**
+               ② 未给时本表兜底 ⇒ **无需改 90 行 register 调用**
 
-【三、写法约定】
-   一句话三要素（≤60 字）：做什么 + 用途（何时用）+ 关键输出语义。
-   参数池不在这里重复（元数据 param_pool 已有），只说"w=回看窗口"。
-   维护：新增原语时在此补一条；标 `TODO` 的表示待作者确认。
+       [定位] 2026-09-14：此前 `description` 覆盖率仅 2/90（2%），"理解函数逻辑"完全
+         依赖读源码。本表把 90 条补到 100%——供智能体（LLM）做实验规划、供人 review、
+         供"原语手册"生成（tmp/gen_primitive_manual.py → docs/原语手册.md）。
 
-[定位] 2026-09-14：此前 `description` 覆盖率仅 2/90（2%），"理解函数逻辑"完全
-  依赖读源码。本表把 90 条补到 100%——供智能体（LLM）做实验规划、供人 review、
-  供"原语手册"生成（tmp/gen_primitive_manual.py → docs/原语手册.md）。
-
-[与 registry.py 的关系]
-  · `register(..., description='...')` 显式给定的优先（如 granger_f / beta）；
-  · 未给时由本表兜底（register 内合并）⇒ **无需改 90 行 register 调用**；
-  · 集中一处便于 review：想改描述只动这里，不动注册行。
-
-[写法] 一句话三要素（≤60 字）：做什么 + 用途（何时用）+ 关键输出语义。
-  参数池不在这里重复（元数据 param_pool 已有），只说"w=回看窗口"。
-
-[维护] 新增原语时在此补一条；标 `TODO` 的表示待作者确认。
-"""
+       [维护] 新增原语时在此补一条；标 `TODO` 的表示待作者确认。
+       """
 
 from typing import Dict
 

@@ -1,63 +1,77 @@
 """
 utils/ast/v2/resolver.py — 编排层（cs_* 截面函数嵌套解算）
 =============================================================================
-【一、架构环节】本层在求值链上的位置（★ = 本文件）
-   消费方 → [0] runtime.eval_panel（唯一入口）
-                ▼
-         [3] resolver ★CsResolver.resolve —— 把混在表达式里的 cs_* 算子解算掉
-                ▼
-         [1] dsl（逐列 evaluate · 截面排名）
+ast v2 架构总览（★ = 本文件；[N] = 层号，与调用顺序无关）
 
-   为什么需要这一环：ts_* 只能在 1D 列上算（窗口语义），cs_* 需要整块 2D 面板
-   （每日跨品种统计）。本层在 **AST 层**把两种语义缝起来，让混写表达式各自用对
-   的维度求值。
+  求值链（消费方只认链首）
+    消费方 factor.v6 / signals.v5 / GP / MCTS
+      │ 只经顶层契约面 utils.ast.v2 import
+      ▼
+    [0] runtime        门面：eval_panel — 政策收口与维度路由
+      ▼
+    [3] resolver    ★  编排：cs_* 嵌套解算（双路径 A/B）
+      ▼
+    [1] dsl           语法：parse_expression · evaluate(1D) · eval_colwise(2D)
+      ▼
+    [2] registry      注册：FUNC_REGISTRY（90 原语 + 1 宏）· spec_param_layout
+      ▼
+    [2] functions     计算：numba 纯实现（128 函数，无上游依赖）
 
-  【二、本文件内的函数关系】
-   CsResolver.resolve(tree, data, *, ranked, strict)        L96 ← 唯一入口
-        │
-        ├─ _normalize_data(data)                    L157 → dsl.normalize_data_keys
-        │                                            + 探测 (T,N) 存 self._T/_N
-        ├─[N==0] 1D 捷径 ──▶ dsl.evaluate ──▶ inf→NaN ──▶ 返回
-        │
-        ├─ Step0 _is_outer_cs_rank_call(tree)       L254
-        │        └ ranked 模式剥掉最外层 cs_rank（最终排名将替代它）
-        ├─ Step1 _has_any_cs(work_tree)             L258
-        │
-        ├─ 路径A（无 cs_*）──────────────────────────────
-        │      dsl.eval_colwise ──▶ [ranked] dsl.cross_sectional_rank
-        │
-        └─ 路径B（有 cs_*）──────────────────────────────
-              copy.deepcopy(tree)
-                   ▼
-              _CSVisitor(self, current_data).visit()   L211  NodeTransformer
-                   │  generic_visit 先处理子节点 ⇒ 内层 cs_* 先替换（bottom-up）
-                   └─ visit_Call → CsResolver._resolve_node      L167
-                          1) dsl.eval_colwise(inner_tree)  逐列求值内层表达式
-                          2) fn = FUNC_REGISTRY[func_name]
-                             fn(inner_vals, *_eval_call_args(node, skip=1))
-                                             ↑ dsl：P1-N1 额外实参透传
-                          3) 注入 data['_CS_RESOLVED_n']（纯 counter，不用 id()）
-                          4) 返回 ast.Name 替换原 Call 节点
-                   ▼
-              dsl.eval_colwise(resolved_tree) ──▶ [ranked] cross_sectional_rank
+  旁挂（不在求值链上）
+    [4] spec          规格：表达式基类 · 造树器 · LLM 语法出口 —— 消费 [2]/[1]
+                      ⚠ 本层的两个私有谓词被 spec 反向引用（P2-27 待清理）
+    [2] descriptions  描述表：register 时兜底合并
 
-   纯 AST 谓词（不求值；resolver 自用 + spec 反向引用）：
-     _is_cs_function L38 / _get_cs_functions L42  前缀+注册表动态发现（支持热注册）
-     _is_outer_cs_rank_call L254 / _has_any_cs L258 / _has_any_cs_in_expr L267
+=============================================================================
+【一】架构结构 —— 第 [3] 层：编排
+  结构位置    求值链中段，门面与语法层之间；把 cs_* 的 2D 面板语义插进表达式
+  上游依赖  registry（FUNC_REGISTRY 查 cs_*）· dsl（evaluate / eval_colwise /
+              cross_sectional_rank / _eval_call_args / normalize_data_keys）
+  下游被依赖  runtime（**唯一**调用方）· spec（反向引用两个私有 AST 谓词）
+  同层分工    无（本层唯一文件）
+  本层职责    ts_* 只能在 1D 列上算、cs_* 需要整块 2D 面板 —— 本层在 **AST 层**
+              把两种语义缝起来，使混写表达式（如 cs_rank(ts_delta(cs_rank(A),5))）
+              各自用对的维度求值
+  边界与注意
+    · 本层是**求值策略**，不加原语实现；外部禁止直接 import（须经 runtime 门面）
+    · 状态挂实例（_counter/_T/_N/_strict）且 resolve() 重置 ⇒ 不可重入
+    · 路径 B 每次求值 deepcopy 整棵树（性能注记非缺陷）
 
-   支持的嵌套形态（路径 B 自动成立，无需配置）：
-     cs_rank(A) · cs_rank(ts_delta(cs_rank(A),5)) · cs_rank(A)+cs_rank(B)*0.3
-     cs_rank(A)+cs_rank(ts_delta(cs_rank(A),15))*0.3 · cs_rank(A)+cs_zscore(B)
+=============================================================================
+【二】函数结构关系 —— 1 个主入口（双路径）+ 1 个访问器 + 5 个谓词
+  CsResolver.resolve(tree, data, *, ranked, strict)        L96 ← 唯一入口
+       │
+       ├─ _normalize_data(data)                    L157 → dsl.normalize_data_keys
+       │                                            + 探测 (T,N) 存 self._T/_N
+       ├─[N==0] 1D 捷径 ──▶ dsl.evaluate ──▶ inf→NaN ──▶ 返回
+       │
+       ├─ Step0 _is_outer_cs_rank_call(tree)       L254
+       │        └ ranked 模式剥掉最外层 cs_rank（最终排名将替代它）
+       ├─ Step1 _has_any_cs(work_tree)             L258
+       │
+       ├─ 路径A（无 cs_*）──────────────────────────────
+       │      dsl.eval_colwise ──▶ [ranked] dsl.cross_sectional_rank
+       │
+       └─ 路径B（有 cs_*）──────────────────────────────
+             copy.deepcopy(tree)
+                  ▼
+             _CSVisitor(self, current_data).visit()   L211  NodeTransformer
+                  │  generic_visit 先处理子节点 ⇒ 内层 cs_* 先替换（bottom-up）
+                  └─ visit_Call → CsResolver._resolve_node      L167
+                         1) dsl.eval_colwise(inner_tree)  逐列求值内层表达式
+                         2) fn = FUNC_REGISTRY[func_name]
+                            fn(inner_vals, *_eval_call_args(node, skip=1))
+                                            ↑ dsl：P1-N1 额外实参透传
+                         3) 注入 data['_CS_RESOLVED_n']（纯 counter，不用 id()）
+                         4) 返回 ast.Name 替换原 Call 节点
+                  ▼
+             dsl.eval_colwise(resolved_tree) ──▶ [ranked] cross_sectional_rank
 
-【三、读代码前要知道的三件事】
-   1. 状态挂在实例上（_counter/_T/_N/_strict）且 resolve() 会重置 ⇒ **不可重入**，
-      一次求值一个实例（runtime 每次 new 一个）。
-   2. 路径 B 每次求值 deepcopy 整棵树（性能注记非缺陷；GP 热循环若显热点，
-      可在 runtime 层利用表达式不可变性缓存）。
-   3. strict 必须由 resolve 透传到内层 eval_colwise（2026-09-29 已修：调试模式
-      内层失败曾静默 NaN）。另：spec.py 反向 reach-in 本层两个私有谓词
-      （P2-27 待清理，现全库零消费）。
-
+  纯 AST 谓词（不求值）
+    _is_cs_function L38 · _get_cs_functions L42      前缀+注册表动态发现（支持热注册）
+    _is_outer_cs_rank_call L254 · _has_any_cs L258 · _has_any_cs_in_expr L267
+                                                    └─ 后两个被 spec 反向引用
+=============================================================================
 [重构] 2026-06-22 从 factor/v4 提取到 utils/ast 公共层
 """
 

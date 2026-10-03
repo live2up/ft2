@@ -2,63 +2,83 @@
 """
 utils/ast/v2/registry.py — 注册管理 + 宏引擎 + 变量注册
 =============================================================================
-【一、架构环节】本层是「声明」的唯一真相（★ = 本文件）
-   [1] dsl.parse_expression ──校验──▶ ★registry.FUNC_REGISTRY
-                                        │ 声明（FunctionSpec）
-   [2] functions（numba 实现）───────────▶│ 注册时被引用、运行时按名取用
-                                        ▼
-              GP v51 / MCTS v2 造树时读声明 → 约束层（契约7 ScopeSpec）校验声明
-   [4] spec（造树/LLM 语法出口）──────────▶│ 消费声明
-              runtime → dsl 求值时按名取函数 ◀──┘
+ast v2 架构总览（★ = 本文件；[N] = 层号，与调用顺序无关）
 
-   一句话：本层**不计算任何东西**，只回答三个问题——
-   ① 有哪些原语/变量可用（FUNC_REGISTRY / _VAR_REGISTRY）；
-   ② 它们的实参布局是什么（spec_param_layout，契约面唯一口径）；
-   ③ 新注册的东西是否自洽（arity / 死形参 / 宏体 arity 三道注册期断言）。
+  求值链（消费方只认链首）
+    消费方 factor.v6 / signals.v5 / GP / MCTS
+      │ 只经顶层契约面 utils.ast.v2 import
+      ▼
+    [0] runtime        门面：eval_panel — 政策收口与维度路由
+      ▼
+    [3] resolver      编排：cs_* 嵌套解算（双路径 A/B）
+      ▼
+    [1] dsl           语法：parse_expression · evaluate(1D) · eval_colwise(2D)
+      ▼
+    [2] registry    ★ 注册：FUNC_REGISTRY —「声明」的唯一真相
+      ▼
+    [2] functions     计算：numba 纯实现（128 函数，无上游依赖）
 
-【二、本文件内的函数关系】
-   ① 声明出口（外部只读）
-      FUNC_REGISTRY / FUNC_CATEGORIES   90 原语 + 1 宏；8 场景分类 + diagnostic
-      spec_param_layout(spec)      L136 → (n_data, n_pool, n_rng)  ★契约面第 29 名
-           └ 三段布局 = [0,n_data) 数据 | [n_data, +n_pool) 离散窗口 | 其余 ranges
-      VALID_VAR_PREFIXES / VAR_CATEGORIES / VALID_FUNC_CATEGORIES（diagnostic 隔离）
+  旁挂（不在求值链上）
+    [4] spec          规格：表达式基类 · 造树器 · LLM 语法出口 —— 消费 [2]/[1]
+    [2] descriptions  描述表：register 时兜底合并
 
-   ② 注册主入口（写入口，全部声明从这里进）
-      register(name, impl, category, *, data_args, param_pool,
-               param_ranges, data_vars, description)            L356
-           ├─ _normalize_data_args(data_args, data_vars)   L78  统一推导（宏/原语同源）
-           ├─ 宏路径 impl is str:
-           │    ├─ _infer_params(...)                L613 形参名推导（data_vars[i].lower()…）
-           │    ├─ _validate_macro_body(body, params) L691 宏体校验：死参数拦截（P1-13）
-           │    └─ _compile_macro(name, params, body)  L800 方案C：注册期 parse +
-           │         形参改名 _mp_* + 装 inspect.Signature；求值期复用 dsl._eval_node
-           │         （不再 exec 进独立命名空间 → 宏体与 DSL 同一份算子语义）
-           ├─ 原语路径 impl is Callable:
-           │    └─ _check_data_vars_used(impl, data_vars)  L285 ★2026-10-03 新增
-           │         声明即契约：data_vars 形参必须真被函数体引用（AST 查源码）
-           ├─ 分类校验 VALID_FUNC_CATEGORIES（附 2026-09-14 分类迁移对照）
-           ├─ _check_param_arity(func, ...)          L256 声明参数数 vs 签名
-           ├─ desc = description or DESCRIPTIONS[name]      ← descriptions 兜底
-           └─ 写入 FUNC_REGISTRY + 维护 FUNC_CATEGORIES（覆盖注册先清旧分类）
-      register_function L1036 / register_macro L1064 / unregister_function L1087
+  ★ 本层与上下游的双向关系：
+    向下  functions 的实现在此注册（原语名 → 实现函数）
+    向上  dsl 求值时按名取用；spec 造树时读声明；GP/MCTS 造树读声明后交
+          约束层（契约7 ScopeSpec）校验；外部只读 spec_param_layout 等出口
 
-   ③ 调用期校验（宏与原语同构）
-      _callee_arity(spec)              L645 (n_required, n_total)；宏读 _infer_params
-      _check_macro_call_arity(node)    L668 解析期缺参/多参拦截
-      _check_node_safety 侧的实参校验在 dsl.py（本层只提供 arity 数据）
+=============================================================================
+【一】架构结构 —— 第 [2] 层：注册（与 functions / descriptions 同层）
+  结构位置    声明层：FUNC_REGISTRY 是"有哪些原语、参数长什么样"的唯一真相
+  上游依赖  functions（注册时取引用）· descriptions（描述兜底）
+  下游被依赖  dsl（校验函数名/取实现）· resolver（取 cs_* 判定）· spec（造树读声明）
+              GP v51 / MCTS v2 / 约束层（经 spec_param_layout 读实参布局）
+  同层分工    functions = 算得出 · descriptions = 说得清 · ★registry = 登记与自洽
+  本层职责    不计算任何东西，只回答三问：
+              ① 有哪些原语/变量可用   ② 实参布局是什么
+              ③ 新注册的是否自洽（arity / 死形参 / 宏体 arity 三道注册期断言）
+  边界与注意
+    · 宏体求值复用 dsl._eval_node（方案C）——不 exec 编译，故与 DSL 同一份算子语义
+    · 延迟导入：_compile_macro / _validate_macro_body 在函数体内 import dsl，
+      否则与 dsl→registry 形成循环
+    · `from .functions import *` 不带下划线名 → 21 个 _feature_* 需显式 import
 
-   ④ 变量注册  is_valid_variable L989 / register_variable L1002 /
-              unregister_variable L1012 / _sync_var_backward_compat L1022
-   ⑤ 宏查询    is_macro L880 / list_macros L886 / macro_to_str L891 /
-              unregister_macro L903 / _register_builtin_macros L581（beta）
+=============================================================================
+【二】函数结构关系 —— 1 个主入口 + 5 组配套
+  ① 注册主入口（写入口：全部声明从这里进）
+     register(name, impl, category, *, data_args, param_pool,
+              param_ranges, data_vars, description)              L356
+          ├─ _normalize_data_args(data_args, data_vars)     L78  统一推导
+          ├─ 宏路径 impl is str
+          │    ├─ _infer_params(...)                    L613 形参名推导
+          │    ├─ _validate_macro_body(body, params)   L691 死参数拦截（P1-13）
+          │    └─ _compile_macro(name, params, body)   L800 方案C：注册期 parse +
+          │         形参改名 _mp_* + 装 inspect.Signature → 求值期复用 _eval_node
+          ├─ 原语路径 impl is Callable
+          │    └─ _check_data_vars_used(impl, data_vars)   L285 ★2026-10-03
+          │         data_vars 形参必须真被函数体引用（AST 查源码，fail-open）
+          ├─ 分类校验 VALID_FUNC_CATEGORIES（附 2026-09-14 迁移对照）
+          ├─ _check_param_arity(func, ...)           L256 声明参数数 vs 签名
+          ├─ desc = description or DESCRIPTIONS[name]     ← 描述兜底
+          └─ 写 FUNC_REGISTRY + 维护 FUNC_CATEGORIES（覆盖注册先清旧分类）
+     ↳ 便捷封装：register_function L1036 / register_macro L1064 /
+                 unregister_function L1087
 
-【三、读代码前要知道的三件事】
-   1. **延迟导入**：_compile_macro / _validate_macro_body 在函数体内 import dsl，
-      因为 dsl 依赖 registry（反向 import 会成环）。
-   2. `from .functions import *` **不导入下划线开头的名字** → 21 个 `_feature_*`
-      特征函数必须在下方显式 import。
-   3. 描述走集中表兜底（descriptions.DESCRIPTIONS），改描述不动这 90 行注册。
+  ② 声明出口（外部只读）
+     FUNC_REGISTRY / FUNC_CATEGORIES   90 原语 + 1 宏；8 场景分类 + diagnostic
+     spec_param_layout(spec)          L136 → (n_data, n_pool, n_rng) ★契约面第 29 名
+          └ 三段布局 [0,n_data) 数据 | [n_data,+n_pool) 离散窗口 | 其余 ranges
+     VALID_VAR_PREFIXES / VAR_CATEGORIES / VALID_FUNC_CATEGORIES
 
+  ③ 调用期校验（宏与原语同构）
+     _callee_arity(spec)            L645 → (n_required, n_total)
+     _check_macro_call_arity(node)  L668 解析期缺参/多参拦截
+
+  ④ 变量注册    is_valid_variable L989 · register_variable L1002 ·
+                unregister_variable L1012 · _sync_var_backward_compat L1022
+  ⑤ 宏查询      is_macro L880 · list_macros L886 · macro_to_str L891 ·
+                unregister_macro L903 · _register_builtin_macros L581（beta）
+=============================================================================
 [重构] 2026-07-15 方案E: 统一 register 入口 + 架构分离
 [重构] 2026-09-30 方案C: 宏求值改复用 dsl._eval_node 内核 (不再 exec 编译进
         独立命名空间) —— 宏体与 DSL 求值层同一份算子实现, 语义演进自动继承。

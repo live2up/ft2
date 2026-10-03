@@ -1,24 +1,50 @@
 """utils/ast/v2 回归测试 — 固化历次审核修复, 防止再漂移
 
-【一、架构环节】本文件是 ast.v2 的**常驻回归套件**（37 个用例，版本控制内）
-   守卫对象：dsl 求值语义 · registry 注册期断言 · 宏契约 · eval_panel 门面
-             契约面收口 · 全池原语可声明可求值（P2-33）
-   运行：OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 python utils/ast/v2/regression_test.py
-   pytest：收集为 34 项（2026-10-02 P1-8 修复：补 utils/__init__.py）
-   ⚠ 本文件是**唯一有资格深路径 import 子模块**的文件（AGENTS.md 版本边界例外），
-     故它也是「内部实现件」的唯一测试入口（如 CsResolver / eval_colwise）。
+=============================================================================
+ast v2 架构总览（★ = 本文件；[N] = 层号，与调用顺序无关）
 
-【二、本文件内的用例分组】（详见下方覆盖清单）
-   ① 门面契约   eval_panel 维度分流/NaN 政策/排名口径/strict（test_facade_*）
-   ② 截面解算   cs_* 参数透传、嵌套 strict、零参拒绝（P1-N1/N2/N3、P3-N15）
-   ③ 宏契约     语义对拍、调用 arity、死参数、签名内省（P1-13、方案C）
-   ④ 注册与契约面 register 覆盖清分类、spec_param_layout parity、契约面精确相等
-   ⑤ 原语全池   90/90 声明可求值 + 参数敏感性下限（P2-33）
-   ⑥ 声明即契约 死形参注册期拦截（P1-16）
+  求值链（消费方只认链首）
+    消费方 factor.v6 / signals.v5 / GP / MCTS
+      │ 只经顶层契约面 utils.ast.v2 import
+      ▼
+    [0] runtime        门面：eval_panel — 政策收口与维度路由
+      ▼
+    [3] resolver      编排：cs_* 嵌套解算（双路径 A/B）
+      ▼
+    [1] dsl           语法：parse_expression · evaluate(1D) · eval_colwise(2D)
+      ▼
+    [2] registry      注册：FUNC_REGISTRY（90 原语 + 1 宏）· spec_param_layout
+      ▼
+    [2] functions     计算：numba 纯实现（128 函数，无上游依赖）
 
-【三、读代码前要知道的一件事】
-   探针注册会污染 FUNC_REGISTRY ⇒ 本文件在 import 期对内置原语做快照
-   （_BUILTIN_PRIMITIVES），守卫按快照遍历，**结果不依赖用例执行顺序**。
+  旁挂（不在求值链上）
+    [4] spec          规格：表达式基类 · 造树器 · LLM 语法出口 —— 消费 [2]/[1]
+    [2] descriptions  描述表：register 时兜底合并
+
+  ★ 本文件 = 质量守卫层，横切验证以上各层（不属任何一层）
+
+【一】架构结构 —— ast.v2 的常驻回归套件（37 用例，版本控制内）
+  结构位置    不属于五层中的任何一层，是**质量守卫层**：横切验证 [0]~[4] 各层
+  守卫对象    dsl 求值语义 · registry 注册期断言 · 宏契约 · eval_panel 门面 ·
+              契约面收口 · 全池原语可声明可求值（P2-33）
+  运行方式    OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
+              python utils/ast/v2/regression_test.py
+              pytest 收集为 34 项（2026-10-02 P1-8 修复：补 utils/__init__.py）
+  边界与注意
+    · 本文件是**唯一有资格深路径 import 子模块**的文件（AGENTS.md 版本边界例外），
+      也是内部实现件的唯一测试入口（CsResolver / eval_colwise 等）
+    · 探针注册会污染 FUNC_REGISTRY ⇒ import 期对内置原语做快照
+      （_BUILTIN_PRIMITIVES），守卫按快照遍历，**结果不依赖用例执行顺序**
+
+【二】函数结构关系 —— 6 组用例（详见下方覆盖清单）
+  ① 门面契约     test_facade_*：维度分流 / NaN 政策 / 排名口径 / strict / from_tree
+  ② 截面解算     P1-N1/N2/N3 · P3-N15 · 路径B strict：cs_* 参数透传、嵌套、零参
+  ③ 宏契约       方案C 语义对拍 · P1-13 调用 arity / 死参数 / 签名内省
+   ④ 注册与契约面 P2-N4 覆盖清分类 · spec_param_layout parity · TypeConstraint
+                 arity(P2-30) · 契约面精确相等（含禁入名单）
+  ⑤ 原语全池     P2-33：90/90 声明可求值 + 参数敏感性下限（含执行计数守卫）
+  ⑥ 声明即契约   P1-16：死形参注册期拦截（宏侧对应 P1-13）
+=============================================================================
 
 覆盖:
   P1-N1  CsResolver._resolve_node 丢弃 cs_* 额外参数 (std/scale/use_std/q)

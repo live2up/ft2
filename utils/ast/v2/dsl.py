@@ -1,66 +1,80 @@
 """
 utils/ast/v2/dsl.py — 语法层（定义"能写什么" + 1D 求值底层）
 =============================================================================
-【一、架构环节】本层在求值链上的位置（★ = 本文件）
-   消费方 → [0] runtime.eval_panel
-                ▼
-         [3] resolver（cs_* 解算：把 2D 面板语义插进表达式）
-                ▼
-         [1] dsl ★parse_expression（解析 + 安全校验）
-                │   ★evaluate（1D 递归求值）· eval_colwise（2D 逐列）
-                ▼
-         [2] registry（FUNC_REGISTRY 校验 + 原语取用）→ [2] functions
+ast v2 架构总览（★ = 本文件；[N] = 层号，与调用顺序无关）
 
-   一句话：本层是「表达式 → 数值」这条链上**唯一做求值**的地方。上游负责把
-   表达式准备好（解析 / 造树），本层把它变成数组，再往下才是原语计算。
+  求值链（消费方只认链首）
+    消费方 factor.v6 / signals.v5 / GP / MCTS
+      │ 只经顶层契约面 utils.ast.v2 import
+      ▼
+    [0] runtime        门面：eval_panel — 政策收口与维度路由
+      ▼
+    [3] resolver      编排：cs_* 嵌套解算（双路径 A/B）
+      ▼
+    [1] dsl         ★ 语法：parse_expression · evaluate(1D) · eval_colwise(2D)
+      ▼
+    [2] registry      注册：FUNC_REGISTRY（90 原语 + 1 宏）· spec_param_layout
+      ▼
+    [2] functions     计算：numba 纯实现（128 函数，无上游依赖）
 
-【二、本文件内的函数关系】
-   ① 解析与校验（消费方拿到的 AST 从这里来）
-      parse_expression(str, max_depth, max_nodes)       L247 ← 公开入口
-           ├─ ast.parse(mode='eval')        语法错 → DSLSyntaxError
-           ├─ _check_node_safety(body)      L188 递归逐节点：
-           │     · 黑名单 FORBIDDEN（import/exec/lambda/循环…）
-           │     · 白名单 ALLOWED（BinOp/Compare/Call/Name…）
-           │     · Call.func 必须 ∈ FUNC_REGISTRY
-           │     · Name ∈ SAFE_CONSTANTS 或 is_valid_variable()
-           │       违规 → DSLSecurityError
-           └─ _check_complexity(body, 30, 500)  L232 深度/节点数上限（防深树）
+  旁挂（不在求值链上）
+    [4] spec          规格：表达式基类 · 造树器 · LLM 语法出口 —— 消费 [2]/[1]
+    [2] descriptions  描述表：register 时兜底合并
 
-   ② 求值内核（1D）
-      evaluate(tree, data)                     L310 ← 单品种 1D 公开底层
-           └─ _eval_node(tree.body, data)      L327 按节点类型递归分发：
-                Name/Constant → data 取值
-                BinOp    → 算子表 + _safe_div L130 / _safe_mod L142
-                            （除零、NaN 分母 → NaN，不抛异常也不出 inf）
-                Compare  → 算子表（只支持单一比较）
-                BoolOp   → and=np.minimum / or=np.maximum（NaN 传播）
-                IfExp    → np.where(cond>0, a, b)
-                Call     → func = FUNC_REGISTRY[name]
-                           args, kwargs = _eval_call_args(node, data)
-                           return func(*args, **kwargs)  ← 唯一调用原语处
-           _eval_call_args(node, data, skip=0)  L292 逐实参 _eval_node +
-                _unwrap_scalar L282（标量数组→int/float）
-                ⚠ skip=1 供 resolver 的 cs_* 派发复用（首参已单独按 2D 求值）
+=============================================================================
+【一】架构结构 —— 第 [1] 层：语法
+  结构位置    求值链上**唯一做求值**的一层：把 AST 变成数组
+  上游依赖  registry（FUNC_REGISTRY 校验函数名 · is_valid_variable 校验变量名）
+  下游被依赖  runtime（唯一调用方之一）· resolver（复用 evaluate/eval_colwise/
+              _eval_call_args）· spec（复用 parse + 结构自省）
+  同层分工    无（本层唯一文件）；求值上游是 [3] resolver，本层不感知 cs_ 语义
+  本层职责    定义"能写什么"（安全白/黑名单 + 复杂度上限）+ "怎么算"（1D/2D）
+  边界与注意
+    · 本文件不做参数值域校验（P1-2 / P1-17 待办）：ts_zscore(CLOSE,-3) 不在解析期被拒
+    · strict=False 时列内异常被吞成 NaN（批量搜索设计，靠 fitness 兜底淘汰）
+    · inf 政策分层：eval_colwise 会 inf→NaN，直调 evaluate 不转（P2-28 待拍板）
 
-   ③ 面板求值（2D）
-      eval_colwise(tree, data, T, N, strict)  L502 逐列 evaluate
-           └─ 每列 try evaluate(该列 1D)
-              except → strict ? RuntimeError(带列号) : 整列 NaN
-      cross_sectional_rank(vals)              L548 → _cs_rank_core（唯一口径）
+=============================================================================
+【二】函数结构关系 —— 1 个解析入口 + 1 个求值内核 + 2 条面板通路 + 工具
+  ① 解析与校验（消费方拿到的 AST 从这里来）
+     parse_expression(str, max_depth, max_nodes)         L247 ← 公开入口
+          ├─ ast.parse(mode='eval')          语法错 → DSLSyntaxError
+          ├─ _check_node_safety(body)        L188 递归逐节点：
+          │     · 黑名单 FORBIDDEN（import/exec/lambda/循环…）
+          │     · 白名单 ALLOWED（BinOp/Compare/Call/Name…）
+          │     · Call.func 必须 ∈ FUNC_REGISTRY
+          │     · Name ∈ SAFE_CONSTANTS 或 is_valid_variable()
+          │       违规 → DSLSecurityError
+          └─ _check_complexity(body, 30, 500)  L232 深度/节点数上限（防深树）
 
-   ④ 辅助工具（不求值）
-      normalize_data_keys  L40   键全大写 + 值转 float ndarray（WQ101 约定）
-      get_variables         L429  变量名列表（函数名按**调用位置**排除）
-      get_functions         L454  函数名列表
-      validate_expression   L463  parse + 变量比对的 LLM 前置校验（不求值）
-      ast_depth / ast_node_count / walk_nodes  L570 / L582 / L593  结构自省
+  ② 求值内核（1D）—— evaluate/_eval_node
+     evaluate(tree, data)                        L310 ← 单品种 1D 公开底层
+          └─ _eval_node(tree.body, data)         L327 按节点类型递归分发：
+               Name/Constant → data 取值
+               BinOp    → 算子表 + _safe_div L130 / _safe_mod L142
+                           （除零、NaN 分母 → NaN，不抛异常也不出 inf）
+               Compare  → 算子表（只支持单一比较）
+               BoolOp   → and=np.minimum / or=np.maximum（NaN 传播）
+               IfExp    → np.where(cond>0, a, b)
+               Call     → func = FUNC_REGISTRY[name]
+                          args, kwargs = _eval_call_args(node, data)
+                          return func(*args, **kwargs)  ← 唯一调用原语处
+          _eval_call_args(node, data, skip=0)     L292 逐实参 _eval_node +
+               _unwrap_scalar L282（标量数组→int/float）
+               ⚠ skip=1 供 resolver 的 cs_* 派发复用（首参已单独按 2D 求值）
 
-【三、读代码前要知道的三件事】
-   1. strict=False 时列内异常被吞成 NaN（批量搜索设计，靠 fitness 兜底淘汰）。
-   2. inf 政策分层：eval_colwise 与 resolver 把 inf→NaN，直接调 evaluate 不转
-      （P2-28 待拍板：signals/v5 的 generate() 仍走 evaluate）。
-   3. 本文件**不做参数值域校验**（P1-2 / P1-17 待办）：`ts_zscore(CLOSE,-3)`
-      这类病态参数不在解析期被拒。
+  ③ 面板通路（2D）—— eval_colwise / cross_sectional_rank
+     eval_colwise(tree, data, T, N, strict)      L502 逐列 evaluate
+          └─ 每列 try evaluate(该列 1D)
+             except → strict ? RuntimeError(带列号) : 整列 NaN
+     cross_sectional_rank(vals)                  L548 → _cs_rank_core（唯一口径）
+
+  ④ 辅助工具（不求值）
+     normalize_data_keys L40（键全大写 + 值转 float，WQ101）· get_variables L429
+     （变量名列表，函数名按调用位置排除）· get_functions L454 · validate_expression
+     L463（LLM 前置校验）· ast_depth L570 / ast_node_count L582 / walk_nodes L593
+     （结构自省）· 错误类 DSLSecurityError L179 / DSLSyntaxError L183
+=============================================================================
 
 [重构] 2026-06-22 从 signals/v4 提取到 utils/ast 公共层
 """
