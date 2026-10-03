@@ -1,15 +1,46 @@
 # -*- coding: utf-8 -*-
 """
-utils/ast/functions.py — 原语层 (公共基础设施)
+utils/ast/v2/functions.py — 原语计算实现（numba 纯计算，128 函数）
 =============================================================================
+【一、架构环节】本层是求值链最底层（★ = 本文件）
+   [2] registry ──注册时取引用──▶ ★functions（纯函数，零 DSL 依赖）
+                                    ▲
+   [1] dsl._eval_node 的 Call 分支 ───┘ 按 FUNC_REGISTRY 里的名字调用
 
-在五层架构中的位置: 第2层(原语) — 定义"能算什么"
+   一句话：本层**只做数值计算**，不认识 AST、不读注册表、不管 NaN 政策。
+   numpy 数组进 → numpy 数组出。表达式怎么解析、结果怎么排名都在上游三层。
+   本层也是唯一允许出现 @njit 的地方。
 
-  函数定义 = 89 个 | FUNC_REGISTRY 条目 = 90 个 (含 1 宏 beta, 0 别名)
-  [新增] 2026-09-14 granger_f: 函数定义 88→89, 条目 93→94
-  [删除] 2026-09-14 清理 4 个旧名别名 (ts_resi / ts_regression_residual /
-           ts_rsquare / ts_logret): 条目 94→90, **函数定义不变**(别名不计入定义数)
-           (此前文档计数 92 已偏低 1, 以源码实测为准)
+【二、文件内九个模块段的关系】
+   模块一 内部工具     _safe_div 等 1D 安全垫片；_validate_window 窗口守卫
+                       （⚠ P2-38①：11 个 ts_* 包装层未走此守卫，待补）
+        ▼
+   模块二 numba 核心   @njit 时序内核（_ts_*_core 等）——性能与数值口径的根，
+                       闭式改写必须逐位一致
+        ▼
+   ┌──────────── 对外注册的全部实现，按语义分四族 ────────────────┐
+   │ 模块三 ts_*         时序：滚动窗口，只用历史（无前视偏差）      │
+   │ 模块四 expanding_*   扩张统计：起始→当前，无固定窗口            │
+   │ 模块五 cs_*         截面：每日跨品种，**输入 2D 面板**（非 1D） │
+   │ 模块六 数学         逐元素安全运算（log/abs/max…）             │
+   │ 模块七 信号         状态型信号                                │
+   │ 模块八 特征         _feature_*（ta-lib 包装 rsi/atr/macd/ema…） │
+   │ 模块九 诊断         granger_f（diagnostic，三条封死路径不进池） │
+   └──────────────────────────────────────────────────────────────┘
+
+   调用方向：模块三/四 → 模块二内核；模块五独立走 2D；模块八 → ta-lib；
+   模块六/七 纯 numpy。模块间无横向依赖，只被 registry 注册。
+
+【三、读代码前要知道的三件事】
+   1. **1D in / 1D out 是主约定，cs_* 与 granger_f 例外**（需整块 2D 面板）
+      —— 上游 resolver 按此分流（路径 B 面板求值 / 路径 A 逐列求值）。
+   2. 冷启动 NaN 是规范的一部分（前 w-1 期 NaN，不是 0）；停牌 NaN 有三种
+      政策（忽略/透传/断链），各函数族已文档化，改动前先看该函数 docstring。
+   3. 128 个函数里仍有 8 个纯 Python 未 numba 化（头注释曾称"全 numba"不准确）；
+      `_rolling` / `_expanding` 两个通用 helper 自 Phase 1a/1b 后零调用方。
+
+═══════════════════════════════════════════════════════════════
+命名规范 (对齐 WQ101 行业标准)
 
 ═══════════════════════════════════════════════════════════════
 命名规范 (对齐 WQ101 行业标准)
@@ -2262,9 +2293,13 @@ def _feature_linearreg(close: np.ndarray, period: int = 20) -> np.ndarray:
     return talib.LINEARREG(c, timeperiod=period)
 
 
-def _feature_vol_ratio(close: np.ndarray, volume: np.ndarray, short: int = 5, long: int = 20) -> np.ndarray:
+def _feature_vol_ratio(volume: np.ndarray, short: int = 5, long: int = 20) -> np.ndarray:
     """量比 = SMA(成交量,短期) / SMA(成交量,长期). 无 talib 等价.
-    [重构] 2026-07-06 改用 ts_mean (numba @njit 加速)"""
+    [重构] 2026-07-06 改用 ts_mean (numba @njit 加速)
+    [修复] 2026-10-03 P1-16: 删除死形参 close（函数体从未引用, 原被静默忽略）。
+        声明同步收窄为 data_vars=['VOLUME']（registry.py）。旧 4 实参表达式
+        vol_ratio(CLOSE,VOLUME,s,l) 求值时 TypeError（明确报错优于保留后门
+        造成 3 实参新形态静默错位），由 fitness 兜底淘汰；版本切点 2026-10-03。"""
     v = np.asarray(volume, float)
     # [重构] 2026-07-06 改用 ts_mean (numba @njit 加速)
     vs = ts_mean(v, short)

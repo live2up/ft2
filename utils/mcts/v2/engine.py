@@ -83,7 +83,19 @@ class MCTSEngine:
         self.monitor = subtree_monitor
 
         # 约束管理器直接注入（统一走 ConstraintManager，不再包装旧参数）
-        self.cm = constraint_manager
+        # [修复] 2026-10-03 P1-14: None 不再等于零验证 —— 自动从 action_config
+        #   构建函数白名单闸（契约7 双道闸的验证侧）。原默认下生成侧软过滤
+        #   是唯一防线, add_condition 硬编码 / graft 供体子树可把范围外函数
+        #   写进表达式（复评实测 57.6% 越界节点）。显式传 ConstraintManager
+        #   实例者不受影响; 传 False 显式关闭（不推荐, 需自担越界风险）。
+        if constraint_manager is None:
+            from utils.ast.constraints import default_manager
+            self.cm = default_manager(
+                allowed_functions=set(self.action_config.allowed_functions))
+        elif constraint_manager is False:
+            self.cm = None
+        else:
+            self.cm = constraint_manager
 
         # 参数
         self.config = config or EngineConfig()

@@ -1,20 +1,51 @@
 # -*- coding: utf-8 -*-
 """
-utils/ast/spec.py — AST 规格层 + 表达式基类 (公共基础设施)
+utils/ast/v2/spec.py — 规格层（表达式基类 · 造树器 · LLM 语法出口）
 =============================================================================
+【一、架构环节】本层不在求值链上，是「表达式」这一概念的规格层（★ = 本文件）
+   消费方侧   signals/v5 · factor/v6  ──继承──▶ ★AstExpression
+   搜索侧     GP v51 / MCTS v2        ──造树──▶ ★make_* 构建器
+   LLM 侧     grammar_spec_compact    ──语法──▶ ★grammar_spec_for_llm
+                ▲
+                └── 依赖 [2] registry（可用原语/变量声明）
+                    依赖 [1] dsl（parse + 结构自省）
+                    反向 reach-in [3] resolver 两个私有谓词（P2-27 待清理）
 
-在五层架构中的位置: 规格层 — 定义 AST 的结构约束与安全构建
+   一句话：本层**不求值**，只负责"表达式的形状"——怎么表示一个表达式、
+   怎么安全地拼一棵树、怎么把可用语法告诉 LLM。求值交给 [0]→[3]→[1] 链。
 
-用途:
-  1. AstExpression 表达式基类 — 解析+自省 (signals/factor 子类继承)
-  2. AST 节点构建器 — GP 引擎/LLM 用类型安全的方式构造 AST 树
-  3. 表达式规范化器 — 统一表达式格式, 消除等价表达式的差异
-  4. 语法规格 — LLM prompt 中引用, 明确定义"能写什么"
+【二、本文件内的函数关系】
+   ① 表达式基类（signals/factor 继承）
+      AstExpression(expr_str)              L39  字符串入口
+           └─ parse_expression ──▶ _init_from_tree        L84  ★单一初始化真源
+      AstExpression.from_tree(tree)         L58  已解析树入口（GP/MCTS 产物）
+           └─ cls.__new__ + _init_from_tree（跳过 parse；子类须零 __init__ 附加状态）
+      _init_from_tree 做的事：variables=get_variables / functions=get_functions /
+          complexity=ast_node_count / _has_cs=_has_any_cs /
+          _is_outer_cs_rank=_is_outer_cs_rank_call   ← 后两个走 resolver 私有谓词
 
-设计原则:
-  - 构建器自带校验: 拒绝不合法的参数组合
-  - 规范化器纯函数: 输入 AST → 输出规范化 AST, 不依赖全局状态
-  - 规格文档化: 可直接作为 LLM system prompt 的一部分
+   ② 造树器（类型安全，GP 生成 AST 的唯一途径）
+      make_var / make_const / make_call / make_binop /
+      make_unaryop / make_compare / make_boolop / make_ifexp      L116–229
+      （make_call 内部可调 make_* 组合；构建器自带参数校验）
+
+   ③ 规范化与描述
+      normalize_expression(expr)  L242 → normalize_ast L269（+ _classify_structure L323）
+      describe_expression(tree)    L280 结构化描述（供 LLM 自省）
+
+   ④ LLM 语法出口（喂 prompt 的真实文本）
+      grammar_spec_for_llm()  L403 → _functions_block() L418（从 FUNC_REGISTRY
+                                动态注入函数清单与分类，永不与注册表脱节）
+                          └─▶ grammar_spec_compact() L438  ← 唯一对外出口
+      ⚠ 改原语清单不要改这里的文本：函数块是动态注入的，示例表达式才是手写。
+
+【三、读代码前要知道的三件事】
+   1. from_tree 走 cls.__new__ **绕过 __init__**——子类若在 __init__ 附加状态，
+      from_tree 造出的对象会缺状态（约定：求值类子类保持零附加状态）。
+   2. spec.py 反向依赖 resolver 私有名（L31），是当前唯一的"下游→编排层私有"
+      依赖，全库零消费（P2-27 待清理）。
+   3. 零消费装饰件（make_call/make_binop/normalize_*/describe_expression/
+      grammar_spec_for_llm 等）已移出契约面，消费方经子模块路径取用。
 
 [新增] 2026-06-22 AST 规范化
 [重构] 2026-07-08 合并 expr_base.py, AstExpression 基类移入此文件
@@ -391,7 +422,9 @@ AST_GRAMMAR_SPEC = """
 ### 典型表达式模式
 - 趋势跟踪: ema(CLOSE, 20) > ts_mean(CLOSE, 50)
 - 均值回归: rsi(CLOSE, 14) < -0.3 and ts_roc(CLOSE, 5) > 0
-- 量价共振: vol_ratio(CLOSE, VOLUME, 5, 20) > 1.5 and ts_roc(CLOSE, 10) > 0
+- 量价共振: vol_ratio(VOLUME, 5, 20) > 1.5 and ts_roc(CLOSE, 10) > 0
+  ([修复] 2026-10-03 P1-16: 量比只依赖成交量, 旧示例 vol_ratio(CLOSE,VOLUME,…) 的
+   CLOSE 是死实参, 随声明收窄同步更正)
 - 多因子融合: 0.5*((CLOSE/ts_mean(CLOSE,50)-1)*100) + 0.3*rsi(CLOSE,14) + 0.2*amt_ratio(AMOUNT,5,20)
 - 状态切换: ema(CLOSE,20) if adx(HIGH,LOW,CLOSE,14)>25 else rsi(CLOSE,14)
 - 信号确认: persist(atr(HIGH,LOW,CLOSE,7) > ts_mean(atr(HIGH,LOW,CLOSE,7),30), 2)

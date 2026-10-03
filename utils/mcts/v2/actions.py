@@ -86,14 +86,95 @@ def _get_param_candidates(func_name: str, config: ActionConfig) -> list:
     return config.param_windows
 
 
+def _func_n_ranges(func_name: str) -> int:
+    """[新增] 2026-10-03 P1-15 连带: 函数的 param_ranges 参数个数。
+
+    change_function 换同元函数时, (n_data, n_pool) 相同但 n_rng 不同的两个
+    原语（如 ts_quantile 3 段 vs ts_mean 2 段）实参数不同 —— TypeConstraint
+    (P2-30 修后含 ranges) 会拒绝换入的表达式, 动作白费。匹配键必须含本数。
+    """
+    try:
+        from utils.ast.v2 import FUNC_REGISTRY
+    except ImportError:
+        return 0
+    spec = FUNC_REGISTRY.get((func_name or '').lower())
+    return len(spec.param_ranges) if spec and spec.param_ranges else 0
+
+
+def _collect_call_arg_index(tree: ast.AST) -> dict:
+    """[新增] 2026-10-03 P1-15: 一次遍历建立 常量节点 id → (函数名, 实参位置)。
+
+    只收原语调用的**直接位置实参**中的数值常量（数据实参是 Name/Call,
+    不会误入; 关键字实参不在 args 序列, 也不收）。
+    """
+    table = {}
+    for call in _walk_nodes(tree):
+        if isinstance(call, ast.Call) and isinstance(call.func, ast.Name):
+            for i, arg in enumerate(call.args):
+                if isinstance(arg, ast.Constant) \
+                        and isinstance(arg.value, (int, float)) \
+                        and not isinstance(arg.value, bool):
+                    table[id(arg)] = (call.func.id, i)
+    return table
+
+
+def _param_range_at(func_name: str, arg_index: int):
+    """[新增] 2026-10-03 P1-15: 原语第 arg_index 个实参对应的 ParamRange（无则 None）。
+
+    实参布局按契约面唯一口径 `spec_param_layout` 三段切分:
+    [0, n_data) 数据 / [n_data, n_data+n_pool) 离散窗口 / 其余落 param_ranges。
+    """
+    try:
+        from utils.ast.v2 import FUNC_REGISTRY, spec_param_layout
+    except ImportError:
+        return None
+    spec = FUNC_REGISTRY.get((func_name or '').lower())
+    if spec is None:
+        return None
+    n_data, n_pool, _n_rng = spec_param_layout(spec)
+    k = arg_index - n_data - n_pool
+    ranges = spec.param_ranges or []
+    if 0 <= k < len(ranges):
+        return ranges[k]
+    return None
+
+
+def _range_defaults(func_name: str) -> list:
+    """[新增] 2026-10-03 P1-15: 为 wrap_function 生成 ranges 参数的补齐值。
+
+    取值 = 声明域内中点（pool 型取中位候选）——确定性选择, 后续扰动交给
+    change_param（本批已改为域内采样）。
+    """
+    try:
+        from utils.ast.v2 import FUNC_REGISTRY
+    except ImportError:
+        return []
+    spec = FUNC_REGISTRY.get((func_name or '').lower())
+    if spec is None or not spec.param_ranges:
+        return []
+    vals = []
+    for pr in spec.param_ranges:
+        if pr.pool:
+            vals.append(pr.pool[len(pr.pool) // 2])
+        elif pr.min_val is not None and pr.max_val is not None:
+            vals.append(round((pr.min_val + pr.max_val) / 2.0, 4))
+        else:
+            vals.append(1.0)
+    return vals
+
+
 def _funcs_with_same_arity(func_name: str, allowed: set) -> List[str]:
     meta = _get_func_arity(func_name)
     if meta is None:
         return []
     # [修复] 2026-08-26 set 遍历顺序依赖 PYTHONHASHSEED，导致同样 seed 结果不可复现；
     # 用 sorted() 固定顺序，消除不可控随机（探索性随机由 random_seed 显式控制）。
+    # [修复] 2026-10-03 P1-15 连带: 匹配键补 n_rng —— (n_data, n_pool) 相同但
+    #   param_ranges 数不同的原语实参数不同, 换入后会被 TypeConstraint 拒绝。
+    n_rng_self = _func_n_ranges(func_name)
     return [f for f in sorted(allowed)
-            if f != func_name and _get_func_arity(f) == meta]
+            if f != func_name and _get_func_arity(f) == meta
+            and _func_n_ranges(f) == n_rng_self]
 
 
 def _unary_functions(allowed: set) -> List[str]:
@@ -120,6 +201,9 @@ def _resolve_parent_func_name(node: ast.AST, tree: ast.AST) -> Optional[str]:
 def change_param(tree: ast.Expression, config: ActionConfig,
                  rng: random.Random) -> Optional[ast.Expression]:
     new_tree = copy.deepcopy(tree)
+    # [新增] 2026-10-03 P1-15: 常量 → (原语名, 实参位置) 对照表,
+    #   供 float 分支查所属原语的 ParamRange 声明域。
+    call_arg_table = _collect_call_arg_index(new_tree)
     param_nodes = []
     for node in _walk_nodes(new_tree):
         if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)) \
@@ -153,8 +237,24 @@ def change_param(tree: ast.Expression, config: ActionConfig,
         else:
             target.value = max(1, v + rng.choice([-5, -2, 2, 5]))
     else:
-        noise = rng.gauss(0, abs(v) * 0.1 + 0.01)
-        target.value = round(v + noise, 4)
+        # [修复] 2026-10-03 P1-15: 连续参数按所属原语的 ParamRange 声明域内
+        #   扰动 + 钳位（原为裸高斯噪声, 可越出 [min_val, max_val]——如
+        #   ts_quantile 的 p∈[0,1] 扰到 1.045 / cs_winsorize 的 std∈[2,5]
+        #   扰到 1.9）。域内高斯扰动保持「局部搜索」语义; 不属任何原语
+        #   参数的裸常数（比较阈值等）维持原噪声行为（无声明即无边界）。
+        meta = call_arg_table.get(id(target))
+        pr = _param_range_at(*meta) if meta else None
+        new_v = round(v + rng.gauss(0, abs(v) * 0.1 + 0.01), 4)
+        if pr is not None:
+            if pr.pool:
+                cands = [p for p in pr.pool if p != v]
+                new_v = rng.choice(cands) if cands else v
+            else:
+                if pr.min_val is not None:
+                    new_v = max(new_v, pr.min_val)
+                if pr.max_val is not None:
+                    new_v = min(new_v, pr.max_val)
+        target.value = new_v
     ast.fix_missing_locations(new_tree)
     return _simplify_ast(new_tree)
 
@@ -237,6 +337,11 @@ def wrap_function(tree: ast.Expression, config: ActionConfig,
                     args.append(ast.Constant(value=rng.choice(config.param_windows)))
         else:
             args.append(ast.Constant(value=rng.choice(config.param_windows)))
+    # [修复] 2026-10-03 P1-15 连带: 有 param_ranges 的原语（ts_quantile 的 p /
+    #   cs_winsorize 的 std / cs_scale 的 scale / signed_power 的 exponent）
+    #   wrap 后必须补齐实参 —— TypeConstraint(P2-30 修后含 ranges) 会拒绝
+    #   缺参调用, 动作白费。取声明域内中点（确定性, 扰动交给 change_param）。
+    args.extend(ast.Constant(value=x) for x in _range_defaults(func_name))
     wrapped = ast.Call(
         func=ast.Name(id=func_name, ctx=ast.Load()),
         args=args, keywords=[],
@@ -275,7 +380,18 @@ def add_condition(tree: ast.Expression, config: ActionConfig,
     target = rng.choice(candidates)
     target_copy = copy.deepcopy(target)
     window = rng.choice(config.param_windows)
-    cond_type = rng.choice(['mean_gate', 'vol_gate', 'momentum_gate'])
+    # [修复] 2026-10-03 P1-14: gate 模板所需函数按 scope 白名单过滤 —— 原实现
+    #   硬编码 ts_mean/ts_std/ts_roc, 把范围声明之外的函数写进表达式
+    #   （复评实测 57.6% 越界节点的主要来源）。无可用模板则放弃本动作,
+    #   expand 会改试其他动作。
+    allowed = set(config.allowed_functions)
+    gates = [name for name, needed in
+             [('mean_gate', 'ts_mean'), ('vol_gate', 'ts_std'),
+              ('momentum_gate', 'ts_roc')]
+             if needed in allowed]
+    if not gates:
+        return None
+    cond_type = rng.choice(gates)
     if cond_type == 'mean_gate':
         condition = ast.Compare(
             left=target_copy,

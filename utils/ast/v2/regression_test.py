@@ -1,5 +1,25 @@
 """utils/ast/v2 回归测试 — 固化历次审核修复, 防止再漂移
 
+【一、架构环节】本文件是 ast.v2 的**常驻回归套件**（37 个用例，版本控制内）
+   守卫对象：dsl 求值语义 · registry 注册期断言 · 宏契约 · eval_panel 门面
+             契约面收口 · 全池原语可声明可求值（P2-33）
+   运行：OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 python utils/ast/v2/regression_test.py
+   pytest：收集为 34 项（2026-10-02 P1-8 修复：补 utils/__init__.py）
+   ⚠ 本文件是**唯一有资格深路径 import 子模块**的文件（AGENTS.md 版本边界例外），
+     故它也是「内部实现件」的唯一测试入口（如 CsResolver / eval_colwise）。
+
+【二、本文件内的用例分组】（详见下方覆盖清单）
+   ① 门面契约   eval_panel 维度分流/NaN 政策/排名口径/strict（test_facade_*）
+   ② 截面解算   cs_* 参数透传、嵌套 strict、零参拒绝（P1-N1/N2/N3、P3-N15）
+   ③ 宏契约     语义对拍、调用 arity、死参数、签名内省（P1-13、方案C）
+   ④ 注册与契约面 register 覆盖清分类、spec_param_layout parity、契约面精确相等
+   ⑤ 原语全池   90/90 声明可求值 + 参数敏感性下限（P2-33）
+   ⑥ 声明即契约 死形参注册期拦截（P1-16）
+
+【三、读代码前要知道的一件事】
+   探针注册会污染 FUNC_REGISTRY ⇒ 本文件在 import 期对内置原语做快照
+   （_BUILTIN_PRIMITIVES），守卫按快照遍历，**结果不依赖用例执行顺序**。
+
 覆盖:
   P1-N1  CsResolver._resolve_node 丢弃 cs_* 额外参数 (std/scale/use_std/q)
   P1-N2  除法族 NaN/除零分母 → NaN (停牌日比率因子伪装 0 已修复)
@@ -21,6 +41,8 @@
          少参调用放行)
   P2-33  全池「声明可执行」闭环: 由 spec_param_layout 从声明构造调用并求值
          (原语级覆盖 15/90 → 90/90; 含执行计数守卫, 防空检查恒真)
+  P1-16  原语侧声明即契约: data_vars 形参必须全被函数体源码引用 (AST 检查,
+         非 2026-10-02 敏感性代理; vol_ratio 死形参 close 已删除+声明收窄)
 
 设计:
   · 主体用"注入变量法": 直接读 _CSVisitor 注入的 `_CS_RESOLVED_*` 预计算值,
@@ -704,6 +726,68 @@ def test_p233_param_sensitivity_floor():
              ('，异常项: %s' % offenders) if offenders else ''))
     assert ratio <= 0.15, \
         '改参后输出不变的原语过多 (%.1f%%): %s —— 疑似新增死参数（P1-16 类）' % (ratio * 100, offenders)
+
+
+# ============================================================
+# P1-16 档1: 原语侧声明即契约 (data_vars 形参必须被函数体引用)
+# ============================================================
+
+def test_p116_data_vars_declared_used():
+    """[新增] 2026-10-03 P1-16 档1: 原语侧「声明即契约」。
+
+    宏侧同构校验 P1-13 已落地 (test_macro_declared_params_all_used);
+    本用例补原语侧: ① 死形参注册被拦截 ② 全被引用可注册 ③ vol_ratio
+    声明已收窄且新 3 实参形态可求值 ④ 旧 4 实参形态 TypeError 明确报错
+    (不留「3 实参新形态静默错位」的后门)。本用例即
+    test_p233_param_sensitivity_floor 注释中所说的「P1-16 真检测手段」。
+    """
+    from utils.ast.v2.registry import register, unregister_function
+    from utils.ast.v2 import spec_param_layout
+
+    def _p116_used(a, b):
+        return a - b
+
+    def _p116_dead(a, b):
+        return a * 2  # b 零引用
+
+    try:
+        # ① 死形参: 声明 ['CLOSE','VOLUME'] 但 b 零引用 → 注册期拦截
+        try:
+            register('p116_probe', _p116_dead, 'math',
+                     data_vars=['CLOSE', 'VOLUME'])
+            raise AssertionError('死形参未被拦截 (GP 将白采一个不影响输出的槽位)')
+        except ValueError as e:
+            assert "'b'" in str(e), f'报错未指明死形参: {e}'
+
+        # ② 反例: 全被引用 → 注册成功 (守卫不是一刀切)
+        register('p116_probe', _p116_used, 'math',
+                 data_vars=['CLOSE', 'VOLUME'])
+        assert FUNC_REGISTRY['p116_probe'].data_vars == ['CLOSE', 'VOLUME']
+    finally:
+        unregister_function('p116_probe')
+
+    # ③ vol_ratio 声明已收窄 (P1-16 本体): 1 数据 + 2 离散窗口 (pool 元组
+    #    (5,20) 是 short/long 两参数的组合, _count_pool_args 展开为 2)
+    spec = FUNC_REGISTRY['vol_ratio']
+    assert spec.data_vars == ['VOLUME'], spec.data_vars
+    assert spec_param_layout(spec) == (1, 2, 0), spec_param_layout(spec)
+    panel = _p233_panel()
+    out = np.asarray(eval_panel(
+        parse_expression('vol_ratio(VOLUME, 5, 20)'), panel), dtype=float)
+    assert np.isfinite(out).any(), '新 3 实参形态求值失败'
+
+    # ④ 旧 4 实参形态: TypeError 不在 parse 期拦 (P1-2 解析闸尚不存在)。
+    #    调试路径 strict=True → RuntimeError 链 TypeError (定位旧表达式);
+    #    生产路径 strict=False → eval_colwise 既有设计吞异常 → 整列 NaN
+    #    → fitness 兜底淘汰。两条路都不静默错位。
+    tree_old = parse_expression('vol_ratio(CLOSE, VOLUME, 5, 20)')
+    try:
+        eval_panel(tree_old, panel, strict=True)
+        raise AssertionError('strict=True 未报错 —— close 死形参又被留回来了?')
+    except RuntimeError as e:
+        assert isinstance(e.__cause__, TypeError), f'根因非 TypeError: {e.__cause__!r}'
+    out_old = np.asarray(eval_panel(tree_old, panel), dtype=float)
+    assert np.isnan(out_old).all(), '生产路径旧形态应全 NaN ( fitness 兜底淘汰)'
 
 
 # ============================================================

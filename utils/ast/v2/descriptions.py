@@ -1,5 +1,25 @@
 """原语描述表（集中维护）— 智能体/人理解"每个原语做什么"的语义出口。
 
+【一、架构环节】本层是纯数据表（★ = 本文件）
+   [2] registry.register ──desc 为空时兜底查表──▶ ★DESCRIPTIONS（90 条）
+                                                        │
+   消费方：LLM 语法出口（spec.grammar_spec_compact）、原语手册生成、人 review
+
+   一句话：本文件没有任何逻辑，只回答"这个原语做什么用"。改描述只动这里，
+   不动 registry 的 90 行注册调用。
+
+【二、文件内结构】
+   DESCRIPTIONS: Dict[str, str]   ← 全文件唯一符号（按函数族分段注释）
+   合并规则（写在 registry.register 里）：
+       desc = description or DESCRIPTIONS.get(name_lower, '')
+       ⇒ ① 注册时显式给的 description 优先（如 granger_f / beta）
+         ② 未给时本表兜底 ⇒ **无需改 90 行 register 调用**
+
+【三、写法约定】
+   一句话三要素（≤60 字）：做什么 + 用途（何时用）+ 关键输出语义。
+   参数池不在这里重复（元数据 param_pool 已有），只说"w=回看窗口"。
+   维护：新增原语时在此补一条；标 `TODO` 的表示待作者确认。
+
 [定位] 2026-09-14：此前 `description` 覆盖率仅 2/90（2%），"理解函数逻辑"完全
   依赖读源码。本表把 90 条补到 100%——供智能体（LLM）做实验规划、供人 review、
   供"原语手册"生成（tmp/gen_primitive_manual.py → docs/原语手册.md）。

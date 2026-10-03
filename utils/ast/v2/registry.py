@@ -2,6 +2,62 @@
 """
 utils/ast/v2/registry.py — 注册管理 + 宏引擎 + 变量注册
 =============================================================================
+【一、架构环节】本层是「声明」的唯一真相（★ = 本文件）
+   [1] dsl.parse_expression ──校验──▶ ★registry.FUNC_REGISTRY
+                                        │ 声明（FunctionSpec）
+   [2] functions（numba 实现）───────────▶│ 注册时被引用、运行时按名取用
+                                        ▼
+              GP v51 / MCTS v2 造树时读声明 → 约束层（契约7 ScopeSpec）校验声明
+   [4] spec（造树/LLM 语法出口）──────────▶│ 消费声明
+              runtime → dsl 求值时按名取函数 ◀──┘
+
+   一句话：本层**不计算任何东西**，只回答三个问题——
+   ① 有哪些原语/变量可用（FUNC_REGISTRY / _VAR_REGISTRY）；
+   ② 它们的实参布局是什么（spec_param_layout，契约面唯一口径）；
+   ③ 新注册的东西是否自洽（arity / 死形参 / 宏体 arity 三道注册期断言）。
+
+【二、本文件内的函数关系】
+   ① 声明出口（外部只读）
+      FUNC_REGISTRY / FUNC_CATEGORIES   90 原语 + 1 宏；8 场景分类 + diagnostic
+      spec_param_layout(spec)      L136 → (n_data, n_pool, n_rng)  ★契约面第 29 名
+           └ 三段布局 = [0,n_data) 数据 | [n_data, +n_pool) 离散窗口 | 其余 ranges
+      VALID_VAR_PREFIXES / VAR_CATEGORIES / VALID_FUNC_CATEGORIES（diagnostic 隔离）
+
+   ② 注册主入口（写入口，全部声明从这里进）
+      register(name, impl, category, *, data_args, param_pool,
+               param_ranges, data_vars, description)            L356
+           ├─ _normalize_data_args(data_args, data_vars)   L78  统一推导（宏/原语同源）
+           ├─ 宏路径 impl is str:
+           │    ├─ _infer_params(...)                L613 形参名推导（data_vars[i].lower()…）
+           │    ├─ _validate_macro_body(body, params) L691 宏体校验：死参数拦截（P1-13）
+           │    └─ _compile_macro(name, params, body)  L800 方案C：注册期 parse +
+           │         形参改名 _mp_* + 装 inspect.Signature；求值期复用 dsl._eval_node
+           │         （不再 exec 进独立命名空间 → 宏体与 DSL 同一份算子语义）
+           ├─ 原语路径 impl is Callable:
+           │    └─ _check_data_vars_used(impl, data_vars)  L285 ★2026-10-03 新增
+           │         声明即契约：data_vars 形参必须真被函数体引用（AST 查源码）
+           ├─ 分类校验 VALID_FUNC_CATEGORIES（附 2026-09-14 分类迁移对照）
+           ├─ _check_param_arity(func, ...)          L256 声明参数数 vs 签名
+           ├─ desc = description or DESCRIPTIONS[name]      ← descriptions 兜底
+           └─ 写入 FUNC_REGISTRY + 维护 FUNC_CATEGORIES（覆盖注册先清旧分类）
+      register_function L1036 / register_macro L1064 / unregister_function L1087
+
+   ③ 调用期校验（宏与原语同构）
+      _callee_arity(spec)              L645 (n_required, n_total)；宏读 _infer_params
+      _check_macro_call_arity(node)    L668 解析期缺参/多参拦截
+      _check_node_safety 侧的实参校验在 dsl.py（本层只提供 arity 数据）
+
+   ④ 变量注册  is_valid_variable L989 / register_variable L1002 /
+              unregister_variable L1012 / _sync_var_backward_compat L1022
+   ⑤ 宏查询    is_macro L880 / list_macros L886 / macro_to_str L891 /
+              unregister_macro L903 / _register_builtin_macros L581（beta）
+
+【三、读代码前要知道的三件事】
+   1. **延迟导入**：_compile_macro / _validate_macro_body 在函数体内 import dsl，
+      因为 dsl 依赖 registry（反向 import 会成环）。
+   2. `from .functions import *` **不导入下划线开头的名字** → 21 个 `_feature_*`
+      特征函数必须在下方显式 import。
+   3. 描述走集中表兜底（descriptions.DESCRIPTIONS），改描述不动这 90 行注册。
 
 [重构] 2026-07-15 方案E: 统一 register 入口 + 架构分离
 [重构] 2026-09-30 方案C: 宏求值改复用 dsl._eval_node 内核 (不再 exec 编译进
@@ -27,11 +83,12 @@ utils/ast/v2/registry.py — 注册管理 + 宏引擎 + 变量注册
 import ast
 import inspect
 import re
+import textwrap
 import numpy as np
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-# 取原语函数做 exec namespace + register 调用
+# 取原语函数用于注册（方案C 后不再用作 exec namespace——宏体已复用 dsl._eval_node）
 from . import functions as _functions_mod
 # [新增] 2026-09-14 描述集中表（智能体/人的语义出口；register 内兜底合并）
 from .descriptions import DESCRIPTIONS
@@ -281,6 +338,73 @@ def _check_param_arity(name: str, func: Callable,
         )
 
 
+def _check_data_vars_used(name: str, func: Callable,
+                          data_vars: Optional[List[str]]) -> None:
+    """[新增] 2026-10-03 P1-16 档1: 原语侧「声明即契约」—— data_vars 形参必须全被函数体引用。
+
+    P1-16 实例: vol_ratio 声明 data_vars=['CLOSE','VOLUME'] 但函数体零引用
+    close ⇒ GP 以为生成了量价因子、实际只有量 ⇒ 结构签名漂移 + 变量闭集剔除
+    失真, 且 GP 花预算变异一个不影响输出的槽位。宏路径不适用本守卫（impl 为
+    str, 已有 _validate_macro_body 同构校验, 见 test_macro_declared_params_all_used）。
+
+    检查方式 = AST 解析函数体源码（非裸字符串匹配: 注释/docstring 里的形参名
+    会被裸匹配误判成「已使用」）。对 lambda 取源码语句中的 Lambda 节点 body。
+    无法取源码的调用对象（functools.partial / 内置等）跳过——fail-open:
+    守卫不阻断合法热注册; 90 个内置原语全部可检（探针 tmp/probe_p116_data_vars.py
+    实测仅 vol_ratio 命中, 已随本修复同步修正）。
+    """
+    if not data_vars:
+        return
+    # 形参名取自**函数签名按位置**（data_vars[i] ↔ 第 i 个形参, 与 _infer_params
+    #   的 data_vars[i].lower() 推导同构——内置原语两者一致; 热注册函数形参名
+    #   可任意, reg test_p116 的 (a,b) 即例, 按位置取真名才覆盖）。
+    #   变参签名跳过（对齐 _check_param_arity 立场）; arity 缺口由其兜底。
+    try:
+        sig = inspect.signature(func)
+    except (ValueError, TypeError):
+        return
+    plist = list(sig.parameters.values())
+    if any(p.kind in (inspect.Parameter.VAR_POSITIONAL,
+                      inspect.Parameter.VAR_KEYWORD) for p in plist):
+        return
+    if len(plist) < len(data_vars):
+        return
+    try:
+        # [修复] 2026-10-03: getsource 对嵌套/类内 def 返回带缩进源码,
+        #   直接 parse 抛 IndentationError(SyntaxError 子类) → fail-open
+        #   漏检 (regression test_p116 抓到)。dedent 后再 parse。
+        src = textwrap.dedent(inspect.getsource(func))
+        tree = ast.parse(src)
+    except (OSError, TypeError, SyntaxError):
+        return
+    target = None
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            target = node  # BFS 首个命中 = 最外层 def/lambda
+            break
+    if target is None:
+        return
+    body = target.body
+    mod = ast.Module(body=body if isinstance(body, list) else [body],
+                     type_ignores=[])
+    used = set()
+    for n in ast.walk(mod):
+        if isinstance(n, ast.Name):
+            used.add(n.id)
+        elif isinstance(n, ast.Attribute):
+            used.add(n.attr)
+        elif isinstance(n, ast.keyword) and n.arg:
+            used.add(n.arg)
+    dead = [plist[i].name for i in range(len(data_vars))
+            if plist[i].name not in used]
+    if dead:
+        raise ValueError(
+            f"P1-16 声明即契约: 函数 '{name}' 声明了 data_vars={data_vars}, "
+            f"但对应形参 {dead} 在函数体源码中零引用（死参数: GP 采到它而输出不变）。"
+            f"请同步修正声明与函数签名——删死形参, 不留被静默忽略的后门。"
+        )
+
+
 # ============================================================
 # register — 统一注册入口
 # ============================================================
@@ -316,6 +440,9 @@ def register(name: str, impl, category: str, *,
         # 原语路径: Callable 直接用
         func = impl
         macro_body = None
+        # [新增] 2026-10-03 P1-16 档1: 声明即契约（原语侧; 宏侧同构校验
+        #   见 _validate_macro_body, P1-13 已落地）
+        _check_data_vars_used(name_lower, impl, data_vars)
 
     if category not in VALID_FUNC_CATEGORIES:
         raise ValueError(
@@ -464,7 +591,12 @@ register('hv', _feature_hv, 'volatility', param_pool=[20, 60])
 register('natr', _feature_natr, 'volatility', data_args=3, param_pool=[5, 14], data_vars=['HIGH', 'LOW', 'CLOSE'])
 register('var', _feature_var, 'volatility', param_pool=[10, 20])
 register('linearreg', _feature_linearreg, 'trend', param_pool=[10, 20])
-register('vol_ratio', _feature_vol_ratio, 'momentum', param_pool=[(5, 20)], data_vars=['CLOSE', 'VOLUME'])
+# [修复] 2026-10-03 P1-16: 原声明 data_vars=['CLOSE','VOLUME'] 但函数体零引用
+#   close —— GP 以为生成量价因子、实际只有量。声明收窄 + 函数签名删 close
+#   （functions.py）。生成形态 vol_ratio(CLOSE,VOLUME,s,l) → vol_ratio(VOLUME,s,l),
+#   旧 4 实参表达式求值 TypeError 由 fitness 兜底淘汰（明确报错优于静默错位）。
+#   ⚠ 版本切点 2026-10-03：新旧表达式结构签名不同, 历史归档对比需分层。
+register('vol_ratio', _feature_vol_ratio, 'momentum', param_pool=[(5, 20)], data_vars=['VOLUME'])
 register('amt_ratio', _feature_amt_ratio, 'momentum', param_pool=[(5, 20)], data_vars=['AMOUNT'])
 
 # ── 诊断类 (diagnostic — 不进搜索池; 三条封死路径见 VALID_FUNC_CATEGORIES 上方注释) ──

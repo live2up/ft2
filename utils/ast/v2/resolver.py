@@ -1,21 +1,62 @@
 """
-utils/ast/resolver.py — 编排层 (公共基础设施)
+utils/ast/v2/resolver.py — 编排层（cs_* 截面函数嵌套解算）
+=============================================================================
+【一、架构环节】本层在求值链上的位置（★ = 本文件）
+   消费方 → [0] runtime.eval_panel（唯一入口）
+                ▼
+         [3] resolver ★CsResolver.resolve —— 把混在表达式里的 cs_* 算子解算掉
+                ▼
+         [1] dsl（逐列 evaluate · 截面排名）
 
-在四层架构中的位置: 第4层(编排) — cs_* 截面函数嵌套解算
+   为什么需要这一环：ts_* 只能在 1D 列上算（窗口语义），cs_* 需要整块 2D 面板
+   （每日跨品种统计）。本层在 **AST 层**把两种语义缝起来，让混写表达式各自用对
+   的维度求值。
 
-核心设计:
-  1. 自动发现: 从 FUNC_REGISTRY 中以 cs_ 前缀自动识别截面函数
-     新增 cs_* 函数无需任何配置, 自动获得嵌套/组合支持
-  2. 单遍 bottom-up: ast.NodeTransformer 天然保证内层先于外层处理
-  3. 混合求值: 时序函数逐列求值(1D安全), 截面函数全面板求值(2D正确)
-  4. 剥离外层 cs_rank: resolve() 返回截面排名(0~1), 外层 cs_rank 由最终排名替代
+  【二、本文件内的函数关系】
+   CsResolver.resolve(tree, data, *, ranked, strict)        L96 ← 唯一入口
+        │
+        ├─ _normalize_data(data)                    L157 → dsl.normalize_data_keys
+        │                                            + 探测 (T,N) 存 self._T/_N
+        ├─[N==0] 1D 捷径 ──▶ dsl.evaluate ──▶ inf→NaN ──▶ 返回
+        │
+        ├─ Step0 _is_outer_cs_rank_call(tree)       L254
+        │        └ ranked 模式剥掉最外层 cs_rank（最终排名将替代它）
+        ├─ Step1 _has_any_cs(work_tree)             L258
+        │
+        ├─ 路径A（无 cs_*）──────────────────────────────
+        │      dsl.eval_colwise ──▶ [ranked] dsl.cross_sectional_rank
+        │
+        └─ 路径B（有 cs_*）──────────────────────────────
+              copy.deepcopy(tree)
+                   ▼
+              _CSVisitor(self, current_data).visit()   L211  NodeTransformer
+                   │  generic_visit 先处理子节点 ⇒ 内层 cs_* 先替换（bottom-up）
+                   └─ visit_Call → CsResolver._resolve_node      L167
+                          1) dsl.eval_colwise(inner_tree)  逐列求值内层表达式
+                          2) fn = FUNC_REGISTRY[func_name]
+                             fn(inner_vals, *_eval_call_args(node, skip=1))
+                                             ↑ dsl：P1-N1 额外实参透传
+                          3) 注入 data['_CS_RESOLVED_n']（纯 counter，不用 id()）
+                          4) 返回 ast.Name 替换原 Call 节点
+                   ▼
+              dsl.eval_colwise(resolved_tree) ──▶ [ranked] cross_sectional_rank
 
-支持嵌套模式:
-  - 简单: cs_rank(A)
-  - 嵌套: cs_rank(ts_delta(cs_rank(A), 5))
-  - 组合: cs_rank(A) + cs_rank(B)*0.3
-  - 混合: cs_rank(A) + cs_rank(ts_delta(cs_rank(A), 15))*0.3
-  - 多截面: cs_rank(A) + cs_zscore(B)        [自动支持所有 cs_* 函数]
+   纯 AST 谓词（不求值；resolver 自用 + spec 反向引用）：
+     _is_cs_function L38 / _get_cs_functions L42  前缀+注册表动态发现（支持热注册）
+     _is_outer_cs_rank_call L254 / _has_any_cs L258 / _has_any_cs_in_expr L267
+
+   支持的嵌套形态（路径 B 自动成立，无需配置）：
+     cs_rank(A) · cs_rank(ts_delta(cs_rank(A),5)) · cs_rank(A)+cs_rank(B)*0.3
+     cs_rank(A)+cs_rank(ts_delta(cs_rank(A),15))*0.3 · cs_rank(A)+cs_zscore(B)
+
+【三、读代码前要知道的三件事】
+   1. 状态挂在实例上（_counter/_T/_N/_strict）且 resolve() 会重置 ⇒ **不可重入**，
+      一次求值一个实例（runtime 每次 new 一个）。
+   2. 路径 B 每次求值 deepcopy 整棵树（性能注记非缺陷；GP 热循环若显热点，
+      可在 runtime 层利用表达式不可变性缓存）。
+   3. strict 必须由 resolve 透传到内层 eval_colwise（2026-09-29 已修：调试模式
+      内层失败曾静默 NaN）。另：spec.py 反向 reach-in 本层两个私有谓词
+      （P2-27 待清理，现全库零消费）。
 
 [重构] 2026-06-22 从 factor/v4 提取到 utils/ast 公共层
 """
