@@ -45,7 +45,10 @@ ast v2 架构总览（★ = 本文件；[N] = 层号，与调用顺序无关）
 =============================================================================
 【二】函数结构关系 —— 9 个模块段（无横向依赖，只被 registry 注册）
   模块一 内部工具      _safe_div 等 1D 安全垫片；_validate_window 窗口守卫
-                       （⚠ P2-38①：11 个 ts_* 包装层未走此守卫，待补）
+                       （[对齐] 2026-10-04 与注册层 window 规则同口径：d≥1 整数
+                       + 有限性 + bool 拒；本函数只防「绕过注册表直调 functions」
+                       的路径——常规表达式/GP 路径由 registry 注册期包装器统一
+                       拦截，P2-38① 窗口族漏校验已收口，勿再逐函数手写守卫）
       ▼
   模块二 numba 核心    @njit 时序内核（_ts_*_core 等）—— 性能与数值口径的根，
                        闭式改写必须逐位一致
@@ -338,9 +341,27 @@ def _persist(x: np.ndarray, n: int) -> np.ndarray:
 
 
 # [修复] 2026-07-06 窗口参数校验: d<1 时 range(d-1, n) 会从 -1 开始, 静默污染末元素
+# [调整] 2026-10-04 P1-17: 与 registry._validate_scalar_param 的 'window' 规则
+#   对齐 —— 非有限（NaN/±inf，旧 int(nan)/int(inf) 报错信息混乱或 OverflowError）、
+#   非整数等值（旧 int(20.5) 静默截断为 20）一律 ValueError。本函数是内核层防线，
+#   注册包装器（DSL/GP/LLM 主路径）之外的**直调 functions 模块**路径走这里，
+#   两条入口同一语义，不留"直调能截断、经注册表不能"的分叉。
 def _validate_window(d, name):
-    """校验窗口参数 d >= 1, 返回 int(d)"""
-    d_int = int(d)
+    """校验窗口参数：有限实数 + 整数等值 + ≥1，返回 int(d)。"""
+    if isinstance(d, bool) or not isinstance(d, (int, float, np.integer, np.floating)):
+        raise ValueError(
+            f"窗口参数 d={d!r} 无效, 必须是数值标量 (函数: {name})"
+        )
+    fv = float(d)
+    if not np.isfinite(fv):
+        raise ValueError(
+            f"窗口参数 d={d!r} 无效, NaN/±inf 不允许 (函数: {name})"
+        )
+    if fv != int(fv):
+        raise ValueError(
+            f"窗口参数 d={d!r} 无效, 必须是整数（不再静默截断小数）(函数: {name})"
+        )
+    d_int = int(fv)
     if d_int < 1:
         raise ValueError(
             f"窗口参数 d={d} 无效, 必须 >= 1 (函数: {name})"

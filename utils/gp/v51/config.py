@@ -173,7 +173,19 @@ class TreeGenConfig:
     #   属死代码——"设了不生效"比"没有"更危险。若未来要做方向聚焦，应作为正式
     #   特性立项（且只调结构偏好，绝不进评价函数——见 P1 Goodhart 教训），
     #   不要复活这三个空转字段。
-    rng: random.Random = field(default_factory=random.Random)
+    # [修复] 2026-10-04 P1-18: rng 默认改为 None（= 引擎托管）。
+    #   旧实现 default_factory=random.Random **每次构造都用系统熵**，引擎的
+    #   random_seed 只种了 numpy 主流（population/operator/selection），生成侧
+    #   （tree_gen 全部抽样）不可复现——同 seed 两次 run 结果不同。现语义：
+    #     · None / 不显式给 → __post_init__ 造熵种子 rng 并标 _rng_managed=True，
+    #       裸用 TreeGenConfig（不经引擎）行为与改前一致（每次随机）；
+    #       经 GPEngineV51 时由引擎按 random_seed 重种（run 开头，每次 run 重种，
+    #       同 seed 的两次 run 逐位一致）。
+    #     · 显式传入 random.Random 实例 → _rng_managed=False，引擎**绝不替换**
+    #       （调用方显式控制随机源，由其自行负责复现）。
+    rng: Optional[random.Random] = None
+    # 非构造字段：rng 是否由引擎托管（True ⇒ run() 开头按 random_seed 重种）
+    _rng_managed: bool = field(default=False, init=False, repr=False)
 
     def __post_init__(self):
         """[新增] 2026-09-14 默认值填充 + 白名单归一化 + 启动校验。
@@ -183,6 +195,20 @@ class TreeGenConfig:
             要表达"空范围"请用 `func_allowlist`（其成员被解释为**全局白名单**）。
           · 未注册函数名 / 白名单无可用项 / 未注册变量名 ⇒ 启动期报错。
         """
+        # [新增] 2026-10-04 P1-18: rng 来源归一化（见字段注释）。
+        #   类型错误**启动期报错**（不静默）——传 np.random.Generator 是最常见
+        #   的误用（生成侧消费的是 random.Random 的 choices/choice/gauss）。
+        if self.rng is None:
+            self.rng = random.Random()
+            self._rng_managed = True
+        elif not isinstance(self.rng, random.Random):
+            raise TypeError(
+                f"TreeGenConfig.rng 必须是 random.Random 实例（生成侧消费 choices/"
+                f"choice/gauss 等接口），收到 {type(self.rng).__name__}。"
+                f"numpy 随机流由 GPEngineV51 的 random_seed 单独管理，勿传入此处。")
+        else:
+            self._rng_managed = False
+
         if not self.group_weights:
             self.group_weights = dict(_DEFAULT_GROUP_WEIGHTS)
         # [新增] 2026-09-14 形状层键校验：未知键**报错**（不静默）——

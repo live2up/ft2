@@ -30,28 +30,39 @@ ast v2 架构总览（★ = 本文件；[N] = 层号，与调用顺序无关）
   同层分工    无（本层唯一文件）；求值上游是 [3] resolver，本层不感知 cs_ 语义
   本层职责    定义"能写什么"（安全白/黑名单 + 复杂度上限）+ "怎么算"（1D/2D）
   边界与注意
-    · 本文件不做参数值域校验（P1-2 / P1-17 待办）：ts_zscore(CLOSE,-3) 不在解析期被拒
-    · strict=False 时列内异常被吞成 NaN（批量搜索设计，靠 fitness 兜底淘汰）
+    · [新增] 2026-10-04 P1-2/P1-17 已落地：parse 期 _check_call_contract 统一
+      arity 闸 + 字面量值域闸（窗口≥1 整数 / NaN·inf 拒绝 / ParamRange 硬域）；
+      非常量实参由 registry 注册期包装器在求值期兜底（DSLParamError）。
+      规则从 FunctionSpec 声明自动生成，规则定义见 registry._build_call_rules。
+    · strict=False 时**数据类**列内异常被吞成 NaN（批量搜索设计，靠 fitness 兜底
+      淘汰）；但**契约类**异常（DSLParamError/DSLSecurityError/TypeError/
+      AttributeError）两种模式一律上浮——写错表达式必须明确报错，不得静默 NaN
     · inf 政策分层：eval_colwise 会 inf→NaN，直调 evaluate 不转（P2-28 待拍板）
 
 =============================================================================
 【二】函数结构关系 —— 1 个解析入口 + 1 个求值内核 + 2 条面板通路 + 工具
   ① 解析与校验（消费方拿到的 AST 从这里来）
-     parse_expression(str, max_depth, max_nodes)         L247 ← 公开入口
+     parse_expression(str, max_depth, max_nodes)         L385 ← 公开入口
           ├─ ast.parse(mode='eval')          语法错 → DSLSyntaxError
-          ├─ _check_node_safety(body)        L188 递归逐节点：
+          ├─ _check_node_safety(body)        L324 递归逐节点：
           │     · 黑名单 FORBIDDEN（import/exec/lambda/循环…）
           │     · 白名单 ALLOWED（BinOp/Compare/Call/Name…）
-          │     · Call.func 必须 ∈ FUNC_REGISTRY
+          │     · Call → _check_call_contract(node, spec)  L270 ★2026-10-04
+          │           arity 闸：复用 _reg._callee_arity，缺/多实参拒
+          │           + 字面量值域闸：标量槽过 _reg._validate_scalar_param
+          │           （宏注册期复用同一函数 → 宏与原语一道闸）
           │     · Name ∈ SAFE_CONSTANTS 或 is_valid_variable()
           │       违规 → DSLSecurityError
-          └─ _check_complexity(body, 30, 500)  L232 深度/节点数上限（防深树）
+          └─ _check_complexity(body, 30, 500)  L370 深度/节点数上限（防深树）
+     _static_numeric(node)               L252 字面量识别：int/float 常量 +
+          一层 ±UnaryOp（拦得住 signed_power(x,-1)）；其余返回 None
+          （子树实参静态不可知 → 交运行时包装器，不猜测不静默放行）
 
   ② 求值内核（1D）—— evaluate/_eval_node
-     evaluate(tree, data)                        L310 ← 单品种 1D 公开底层
-          └─ _eval_node(tree.body, data)         L327 按节点类型递归分发：
+     evaluate(tree, data)                        L452 ← 单品种 1D 公开底层
+          └─ _eval_node(tree.body, data)         L469 按节点类型递归分发：
                Name/Constant → data 取值
-               BinOp    → 算子表 + _safe_div L130 / _safe_mod L142
+               BinOp    → 算子表 + _safe_div L194 / _safe_mod L206
                            （除零、NaN 分母 → NaN，不抛异常也不出 inf）
                Compare  → 算子表（只支持单一比较）
                BoolOp   → and=np.minimum / or=np.maximum（NaN 传播）
@@ -59,21 +70,25 @@ ast v2 架构总览（★ = 本文件；[N] = 层号，与调用顺序无关）
                Call     → func = FUNC_REGISTRY[name]
                           args, kwargs = _eval_call_args(node, data)
                           return func(*args, **kwargs)  ← 唯一调用原语处
-          _eval_call_args(node, data, skip=0)     L292 逐实参 _eval_node +
-               _unwrap_scalar L282（标量数组→int/float）
+                          （注册期包装器在此拦非法参数 → DSLParamError）
+          _eval_call_args(node, data, skip=0)     L434 逐实参 _eval_node +
+               _unwrap_scalar L420（标量数组→int/float；NaN/inf 前置守卫，
+               以 float 下放参数闸裁决，不再先炸 int(nan)）
                ⚠ skip=1 供 resolver 的 cs_* 派发复用（首参已单独按 2D 求值）
 
   ③ 面板通路（2D）—— eval_colwise / cross_sectional_rank
-     eval_colwise(tree, data, T, N, strict)      L502 逐列 evaluate
+     eval_colwise(tree, data, T, N, strict)      L644 逐列 evaluate
           └─ 每列 try evaluate(该列 1D)
-             except → strict ? RuntimeError(带列号) : 整列 NaN
-     cross_sectional_rank(vals)                  L548 → _cs_rank_core（唯一口径）
+             except 契约类（DSLParamError/DSLSecurityError/TypeError/
+               AttributeError）→ 两种 strict 模式一律上浮 ★2026-10-04
+             except 其余 → strict ? RuntimeError(带列号) : 整列 NaN
+     cross_sectional_rank(vals)                  L698 → _cs_rank_core（唯一口径）
 
   ④ 辅助工具（不求值）
-     normalize_data_keys L40（键全大写 + 值转 float，WQ101）· get_variables L429
-     （变量名列表，函数名按调用位置排除）· get_functions L454 · validate_expression
-     L463（LLM 前置校验）· ast_depth L570 / ast_node_count L582 / walk_nodes L593
-     （结构自省）· 错误类 DSLSecurityError L179 / DSLSyntaxError L183
+     normalize_data_keys L104（键全大写 + 值转 float，WQ101）· get_variables L571
+     （变量名列表，函数名按调用位置排除）· get_functions L596 · validate_expression
+     L605（LLM 前置校验）· ast_depth L720 / ast_node_count L732 / walk_nodes L743
+     （结构自省）· 错误类 DSLSecurityError L243 / DSLSyntaxError L247
 =============================================================================
 
 [重构] 2026-06-22 从 signals/v4 提取到 utils/ast 公共层
@@ -87,7 +102,9 @@ from typing import Dict, Any, Union
 #   registry.register_variable/_sync_var_backward_compat 会 global 重绑该列表,
 #   值导入 (from ... import) 持有旧对象 → 热注册变量后本模块报错信息里的前缀表过期。
 from . import registry as _reg
-from .registry import FUNC_REGISTRY, SAFE_CONSTANTS, is_valid_variable
+from .registry import (
+    FUNC_REGISTRY, SAFE_CONSTANTS, is_valid_variable, DSLParamError,
+)
 
 # ============================================================
 # 数据键规范化 — 应用端统一入口 (ALL_CAPS 约定)
@@ -242,6 +259,78 @@ class DSLSyntaxError(Exception):
     pass
 
 
+def _static_numeric(node: ast.AST):
+    """[新增] 2026-10-04 P1-2: 编译期数字字面量求值。
+
+    覆盖 ast.Constant（int/float，bool 作为 int 子类也返回——交校验器拒绝，
+    报错比"跳过"更准）与一层 ±数字（UnaryOp USub/UAdd，故 signed_power(x,-1)
+    的 -1 能被解析期闸看见）。非数字字面量（str/None）或非常量表达式
+    （CLOSE、嵌套 Call 等）返回 None，表示"解析期不可知，交运行时包装器"。
+    """
+    if isinstance(node, ast.Constant):
+        return node.value if isinstance(node.value, (int, float)) else None
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
+        v = _static_numeric(node.operand)
+        if v is None:
+            return None
+        return (+v) if isinstance(node.op, ast.UAdd) else (-v)
+    return None
+
+
+def _check_call_contract(node: ast.Call, spec) -> None:
+    """[新增] 2026-10-04 P1-2 / P1-17: 函数调用的解析期契约闸。
+
+    两道闸（与注册期 _check_param_arity / 运行时 _wrap_param_validation 同源）：
+      ① arity：缺参/多参 → DSLSecurityError（变参签名不查，与 _callee_arity 一致）；
+      ② 编译期字面量参数：对落在声明标量槽上的数字常量应用 spec.call_rules
+        （窗口 d≥1 整数 / NaN·inf 拒绝 / ParamRange 硬域），违规在 parse 即失败。
+        非常量实参（数据、嵌套表达式）解析期不可知 → 运行时包装器兜底
+        （P1-17：动态数组实参路径同样拦得住）。
+    宏体注册期校验（registry._validate_macro_body）复用本函数，两入口同一份闸。
+    """
+    func_name = node.func.id
+    arity = _reg._callee_arity(spec)
+    if arity is not None:
+        n_min, n_max = arity
+        n_given = len(node.args) + len(node.keywords)
+        if n_given < n_min:
+            raise DSLSecurityError(
+                f"函数 '{func_name}' 实参不足: 给了 {n_given} 个, "
+                f"至少需要 {n_min} 个（解析期拦截；原会延迟到求值期 TypeError）")
+        if n_given > n_max:
+            raise DSLSecurityError(
+                f"函数 '{func_name}' 实参过多: 给了 {n_given} 个, "
+                f"至多接受 {n_max} 个（解析期拦截）")
+
+    call_rules = getattr(spec, 'call_rules', None)
+    if not call_rules:
+        return
+    n_data, scalar_rules, kw_rules = call_rules
+
+    def _guard(pname: str, rule: tuple, value):
+        try:
+            _reg._validate_scalar_param(rule, func_name, pname, value)
+        except (TypeError, ValueError) as e:
+            raise DSLSecurityError(
+                f"参数非法（解析期拦截，函数 '{func_name}'）: {e}") from e
+
+    for i, arg in enumerate(node.args):
+        slot = i - n_data
+        if 0 <= slot < len(scalar_rules):
+            v = _static_numeric(arg)
+            if v is not None:
+                pname, rule = scalar_rules[slot]
+                _guard(pname, rule, v)
+    for kw in node.keywords:
+        if kw.arg is None:
+            continue  # **dict 展开：编译期不可知，跳过
+        pair = kw_rules.get(kw.arg)
+        if pair is not None:
+            v = _static_numeric(kw.value)
+            if v is not None:
+                _guard(kw.arg, pair, v)
+
+
 def _check_node_safety(node: ast.AST):
     """递归检查 AST 节点安全性"""
     # 禁止节点检查
@@ -251,13 +340,13 @@ def _check_node_safety(node: ast.AST):
                 f"禁止的节点类型: {type(node).__name__}。"
                 f"只允许数学表达式和函数调用。"
             )
-    
+
     # 白名单检查
     if not any(isinstance(node, allowed) for allowed in ALLOWED_NODE_TYPES):
         raise DSLSecurityError(
             f"不允许的节点类型: {type(node).__name__}"
         )
-    
+
     # 额外检查：函数调用必须是白名单
     if isinstance(node, ast.Call):
         if isinstance(node.func, ast.Name):
@@ -267,6 +356,8 @@ def _check_node_safety(node: ast.AST):
                     f"未注册的函数: '{func_name}'。"
                     f"可用函数: {sorted(FUNC_REGISTRY.keys())}"
                 )
+            # [新增] 2026-10-04 P1-2/P1-17: arity 闸 + 字面量值域闸
+            _check_call_contract(node, FUNC_REGISTRY[func_name])
         else:
             raise DSLSecurityError("只允许直接函数调用，不支持属性/下标调用")
     
@@ -341,8 +432,12 @@ def _unwrap_scalar(val: np.ndarray):
     if val.size != 1:
         return val
     v = val.item()
-    # 检查原始 AST Constant 是否整数，保持 int 类型
-    if isinstance(v, float) and v == int(v) and abs(v) < 1e12:
+    # [修复] 2026-10-04 P1-17/P2-13: 先挡非有限值——int(nan) 抛 ValueError、
+    #   int(inf) 抛 OverflowError，旧顺序让 NaN 标量实参在参数解包阶段就以
+    #   混乱消息炸掉，到不了注册包装器的 DSLParamError（"非法参数"语义被掩盖）。
+    #   NaN/inf 原样以 float 下放，由参数闸统一报"非有限实数"。
+    if isinstance(v, float) and np.isfinite(v) and v == int(v) and abs(v) < 1e12:
+        # 检查原始 AST Constant 是否整数，保持 int 类型
         return int(v)
     return v
 
@@ -592,6 +687,14 @@ def eval_colwise(tree: ast.Expression, data: Dict[str, np.ndarray],
                 result[:, j] = col_result[:T].ravel()
             elif isinstance(col_result, (int, float, np.integer, np.floating)):
                 result[:, j] = float(col_result)
+        except (DSLParamError, DSLSecurityError, TypeError, AttributeError):
+            # [新增] 2026-10-04 P1-2/P1-17: 契约类错误**两种模式一律上浮**。
+            #   参数契约违反（DSLParamError）/ 绕过 parse 的 AST 安全违约 /
+            #   类型或属性错误（arity 已在解析期闸死，运行期再见到即内部违约）
+            #   属"调用方写错了"，不是"这列数据算不出"——吞成 NaN 就是
+            #   静默算错（GP 编排层 evaluator 外有 per-individual except 兜底，
+            #   搜索不会因上浮中断，失败还会被 failure_counter 分类计数）。
+            raise
         except Exception as e:
             if strict:
                 raise RuntimeError(

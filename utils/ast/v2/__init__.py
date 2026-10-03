@@ -23,19 +23,28 @@ utils/ast — 公共 AST 基础设施 (signals 和 factor 模块共享)
 
   1. 语法层  (dsl.py)        → 定义"能写什么" + 1D 求值底层
      parse_expression()    — Python AST 解析 (白名单/黑名单安全校验)
+                             ([新增] 2026-10-04 调用契约闸: 缺/多实参 + 标量
+                             字面量值域 (窗口≥1 整数 / NaN·inf 拒 / 硬域边界),
+                             违规 DSLSecurityError; 非常量实参由求值期包装器兜底)
      evaluate()            — 递归求值 AST 节点 (单品种 1D 公开底层)
      eval_colwise()        — 面板逐列求值 (2D 安全; 经门面使用)
+                             ([新增] 2026-10-04 契约类异常 (DSLParamError/
+                             DSLSecurityError/TypeError/AttributeError) 一律上浮)
      cross_sectional_rank()— 截面排名 0~1 (经门面使用)
      normalize_data_keys() — 数据键 ALL_CAPS 规范化
 
   2. 原语+变量层  (registry.py + functions.py + descriptions.py)
      registry.py           — FunctionSpec/FUNC_REGISTRY/register/宏引擎/变量表
                              ([重构] 2026-07-15 方案E 融合注册/宏/变量层)
+                             ([新增] 2026-10-04 P1-17: 注册期从声明生成参数校验
+                             规则并包装实现; 宏与原语共用一道解析期闸)
      functions.py          — numba 纯计算实现 (~90 原语)
      descriptions.py       — 原语描述集中表 (100% 覆盖, register 内兜底合并)
      FUNC_REGISTRY         — 90 函数（8 场景分类 + diagnostic 隔离标记）
-     FunctionSpec          — 函数元数据 (category/data_args/param_pool/param_ranges)
-     ParamRange            — 参数值域约束 (dtype/min/max/pool)
+     FunctionSpec          — 函数元数据 (category/data_args/param_pool/param_ranges
+                             /call_rules)
+     ParamRange            — 参数值域约束 (dtype/min/max/pool/hard;
+                             hard=True 边界/枚举强制, 软域只强制有限性)
      FUNC_CATEGORIES       — 按分类索引（8 场景分类 + diagnostic）
     CATEGORY_TITLES/NOTES  — 分类中文标题/说明（唯一来源，供手册与 LLM 语法出口）
      VALID_VAR_PREFIXES    — 合法变量前缀白名单（数量以 registry 实测为准，不写死）

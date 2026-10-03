@@ -36,7 +36,8 @@ ast v2 架构总览（★ = 本文件；[N] = 层号，与调用顺序无关）
   同层分工    functions = 算得出 · descriptions = 说得清 · ★registry = 登记与自洽
   本层职责    不计算任何东西，只回答三问：
               ① 有哪些原语/变量可用   ② 实参布局是什么
-              ③ 新注册的是否自洽（arity / 死形参 / 宏体 arity 三道注册期断言）
+              ③ 新注册的是否自洽（arity / 死形参 / 宏体 arity 三道注册期断言
+                 + [新增] 2026-10-04 从声明生成参数校验规则并包装实现，见 ③）
   边界与注意
     · 宏体求值复用 dsl._eval_node（方案C）——不 exec 编译，故与 DSL 同一份算子语义
     · 延迟导入：_compile_macro / _validate_macro_body 在函数体内 import dsl，
@@ -47,37 +48,56 @@ ast v2 架构总览（★ = 本文件；[N] = 层号，与调用顺序无关）
 【二】函数结构关系 —— 1 个主入口 + 5 组配套
   ① 注册主入口（写入口：全部声明从这里进）
      register(name, impl, category, *, data_args, param_pool,
-              param_ranges, data_vars, description)              L356
-          ├─ _normalize_data_args(data_args, data_vars)     L78  统一推导
+              param_ranges, data_vars, description)              L598
+          ├─ _normalize_data_args(data_args, data_vars)     L166 统一推导
           ├─ 宏路径 impl is str
-          │    ├─ _infer_params(...)                    L613 形参名推导
-          │    ├─ _validate_macro_body(body, params)   L691 死参数拦截（P1-13）
-          │    └─ _compile_macro(name, params, body)   L800 方案C：注册期 parse +
+          │    ├─ _infer_params(...)                    L882 形参名推导
+          │    ├─ _validate_macro_body(body, params)   L944 死参数拦截（P1-13）
+          │    └─ _compile_macro(name, params, body)  L1056 方案C：注册期 parse +
           │         形参改名 _mp_* + 装 inspect.Signature → 求值期复用 _eval_node
           ├─ 原语路径 impl is Callable
-          │    └─ _check_data_vars_used(impl, data_vars)   L285 ★2026-10-03
-          │         data_vars 形参必须真被函数体引用（AST 查源码，fail-open）
+          │    ├─ _check_data_vars_used(name, func, data_vars)  L527 ★2026-10-03
+          │    │     data_vars 形参必须真被函数体引用（AST 查源码，fail-open）
+          │    └─ ★2026-10-04 _build_call_rules → _wrap_param_validation
+          │          从声明生成标量参数规则并包装实现（P1-17，详见 ③）
           ├─ 分类校验 VALID_FUNC_CATEGORIES（附 2026-09-14 迁移对照）
-          ├─ _check_param_arity(func, ...)           L256 声明参数数 vs 签名
+          ├─ _check_param_arity(name, func, ...)     L498 声明参数数 vs 签名
           ├─ desc = description or DESCRIPTIONS[name]     ← 描述兜底
           └─ 写 FUNC_REGISTRY + 维护 FUNC_CATEGORIES（覆盖注册先清旧分类）
-     ↳ 便捷封装：register_function L1036 / register_macro L1064 /
-                 unregister_function L1087
+     ↳ 便捷封装：register_function L1292 / register_macro L1320 /
+                 unregister_function L1343
 
   ② 声明出口（外部只读）
      FUNC_REGISTRY / FUNC_CATEGORIES   90 原语 + 1 宏；8 场景分类 + diagnostic
-     spec_param_layout(spec)          L136 → (n_data, n_pool, n_rng) ★契约面第 29 名
+     spec_param_layout(spec)          L235 → (n_data, n_pool, n_rng) ★契约面第 29 名
           └ 三段布局 [0,n_data) 数据 | [n_data,+n_pool) 离散窗口 | 其余 ranges
      VALID_VAR_PREFIXES / VAR_CATEGORIES / VALID_FUNC_CATEGORIES
 
-  ③ 调用期校验（宏与原语同构）
-     _callee_arity(spec)            L645 → (n_required, n_total)
-     _check_macro_call_arity(node)  L668 解析期缺参/多参拦截
+  ③ 参数契约（声明 → 规则 → 双闸）★2026-10-04 P1-2/P1-17
+     DSLParamError(ValueError)      L287 参数契约违反专用异常
+          （刻意继承 ValueError：旧 `except ValueError` 代码无需改动）
+     _build_call_rules(*, data_args, param_pool, param_ranges, param_names)
+                                    L298 纯从 FunctionSpec 声明生成规则，零手写：
+          标量 pool → 1 个 ('window',) 槽；tuple pool 按槽位判「跨池成员全 int」
+          （非 int 槽 → ('finite',)，修到 P2-26 的 p 槽）；ParamRange →
+          ('range', lo, hi, pool, hard)。hard=True 边界/枚举也强制；
+          软域只查有限性（越界是用户合法选择，不钳位不报错）
+     _validate_scalar_param(rule, func_name, param_name, value)  L335 单值校验：
+          bool 拒 → 必须数值标量 → np.isfinite（NaN/±inf 拒）→
+          window 整数值且 ≥1（20.0 放行 / 20.5 拒，消灭 int() 静默截断）→
+          hard range 查枚举/[lo,hi]；违规抛 DSLParamError
+     _wrap_param_validation(func_name, func, call_rules)  L379 注册期包装实现：
+          无标量槽的原语**原样返回零开销**；有槽则 functools.wraps 包装
+          位置槽 [n_data, n_data+n_scalar) 与具名 kwargs（动态数组实参同覆）
+     _callee_arity(spec)            L914 → (n_required, n_total)
+     消费方：dsl._check_call_contract（解析期闸）复用 _callee_arity 与
+     _validate_scalar_param —— 宏与原语走同一闸
+     （_check_macro_call_arity 已硬删除留痕于 L937，见迁移注释）
 
-  ④ 变量注册    is_valid_variable L989 · register_variable L1002 ·
-                unregister_variable L1012 · _sync_var_backward_compat L1022
-  ⑤ 宏查询      is_macro L880 · list_macros L886 · macro_to_str L891 ·
-                unregister_macro L903 · _register_builtin_macros L581（beta）
+  ④ 变量注册    is_valid_variable L1245 · register_variable L1258 ·
+                unregister_variable L1268 · _sync_var_backward_compat L1278
+  ⑤ 宏查询      is_macro L1136 · list_macros L1142 · macro_to_str L1147 ·
+                unregister_macro L1159 · _register_builtin_macros L850（beta）
 =============================================================================
 [重构] 2026-07-15 方案E: 统一 register 入口 + 架构分离
 [重构] 2026-09-30 方案C: 宏求值改复用 dsl._eval_node 内核 (不再 exec 编译进
@@ -86,12 +106,18 @@ ast v2 架构总览（★ = 本文件；[N] = 层号，与调用顺序无关）
 融合原 _common.py + functions.py 模块9-11 + macros.py 为一个文件。
 
 职责:
-  1. 共享数据类 (VarSpec, ParamRange) + 工具函数 (_normalize_data_args, _count_pool_args)
-  2. 函数注册 (FunctionSpec, FUNC_REGISTRY, register, register_function, register_macro)
+  1. 共享数据类 (VarSpec, ParamRange[含 hard 域标记]) + 工具函数
+     (_normalize_data_args, _count_pool_args)
+  2. 函数注册 (FunctionSpec[含 call_rules], FUNC_REGISTRY, register,
+     register_function, register_macro)
   3. 宏构造 (_infer_params, _validate_macro_body, _compile_macro) + 查询/注销
   4. 变量注册 (_VAR_REGISTRY, is_valid_variable, register_variable)
   5. 内置注册调用 (~90 原语 + 1 宏 beta)
      [修正] 2026-09-30: 原写 "5 宏" 系过期数字, 实测仅 beta 1 个
+  6. [新增] 2026-10-04 参数契约 (P1-2/P1-17): DSLParamError +
+     _build_call_rules/_validate_scalar_param/_wrap_param_validation ——
+     校验规则纯从声明生成, 注册期包装实现; 解析期闸在 dsl._check_call_contract
+     复用同一套 (_check_macro_call_arity 已硬删除, 一个语义一个名字)
 
 依赖方向 (无循环):
   functions.py (纯原语) ← registry.py ← dsl.py
@@ -101,11 +127,12 @@ ast v2 架构总览（★ = 本文件；[N] = 层号，与调用顺序无关）
 =============================================================================
 """
 import ast
+import functools
 import inspect
 import re
 import textwrap
 import numpy as np
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 # 取原语函数用于注册（方案C 后不再用作 exec namespace——宏体已复用 dsl._eval_node）
@@ -139,12 +166,23 @@ class VarSpec:
 
 @dataclass
 class ParamRange:
-    """参数值域约束 — 描述 param_pool 无法覆盖的带范围参数。"""
+    """参数值域约束 — 描述 param_pool 无法覆盖的带范围参数。
+
+    [新增] 2026-10-04 P1-17: ``hard`` 区分两种值域语义（同一字段历史上混用）：
+      · **硬域 hard=True** = 函数语义合法域，越界必然无意义 → 注册期包装器与
+        解析期字面量闸**报错**（不钳位、不静默 NaN）。典型：ts_quantile 的 p∈[0,1]。
+      · **软域 hard=False（默认）** = GP 采样偏好（搜索预算应集中的区域），
+        核函数本身支持更大范围 → 仅强制有限性（NaN/inf 拒绝），手写/LLM 越界
+        实参合法。典型：cs_winsorize.std、cs_scale.scale、signed_power.exponent
+        （旧回归 test_p1_n1_winsorize_positional 钉死 1.5σ 必须可用）。
+        日后若认定某软域应升硬域，改这一处声明即可，无需动校验器。
+    """
     name: str
     dtype: str = 'float'
     min_val: Optional[float] = None
     max_val: Optional[float] = None
     pool: Optional[List[Any]] = None
+    hard: bool = False
 
 
 # ============================================================
@@ -182,6 +220,17 @@ class FunctionSpec:
     data_vars: Optional[List[str]] = None
     description: str = ''
     macro_body: Optional[str] = None  # 非 None 即宏
+    # [新增] 2026-10-04 P1-2/P1-17: 参数校验规则（register 期由声明自动生成）：
+    #   (n_data, scalar_rules, kw_rules)
+    #     n_data       = 数据槽数（校验只看其之后的标量槽）
+    #     scalar_rules = ((参数名, 规则tuple), ...)，按声明的标量槽顺序
+    #     kw_rules     = {参数名: 规则tuple}
+    #   规则tuple 形态（见 _build_call_rules）：
+    #     ('window',)                       窗口/周期：有限实数 + 整数 + ≥1
+    #     ('finite',)                       仅有限实数（NaN/inf 拒绝）
+    #     ('range', lo, hi, pool, hard)     ParamRange：必有限；hard 时边界强制
+    #   dsl 解析期字面量闸与注册期运行时包装器共用同一份规则（一份声明、两档表达）。
+    call_rules: Optional[tuple] = None
 
     def __call__(self, *args, **kwargs):
         return self.func(*args, **kwargs)
@@ -236,6 +285,149 @@ def spec_param_layout(spec) -> Tuple[int, int, int]:
     n_pool = _count_pool_args(getattr(spec, 'param_pool', None))
     n_ranges = len(getattr(spec, 'param_ranges', None) or ())
     return n_data, n_pool, n_ranges
+
+
+# ============================================================
+# [新增] 2026-10-04 P1-2 / P1-17 —— 从声明自动生成的参数校验
+# ============================================================
+# 背景（astv2升级.md P1-17「最后一公里」）：
+#   声明层早已存在（param_pool / ParamRange），但它只喂 GP 采样；手写 DSL 与
+#   LLM 路径可绕过声明给出任意字面量：ts_mean(CLOSE, 0) 静默截断、
+#   ts_mean(CLOSE, nan)/ts_mean(CLOSE, inf) 静默整列 NaN、ts_corr 等 20+ 窗口
+#   族只 int(d) 不验 d≥1（P2-38①）。旧方案需逐函数手写 _validate_window，
+#   漏一个错一个；本文件改为**注册期从声明统一推导规则**，两处共用：
+#     · 运行时包装器 _wrap_param_validation —— 覆盖一切入口（含动态数组实参），
+#       非法即 ValueError/TypeError（明确报错，不静默算错）；
+#     · dsl 解析期字面量闸 —— 对编译期常量在 parse_expression 即拒绝
+#       （DSLSecurityError，LLM/手写最早失败点）。
+#
+# 槽规则从声明推导，不新增 90 份手写配置：
+#   · param_pool 标量池（[5,10,20]）        → 该槽 ('window',)（全池探针实测
+#                                              所有成员 int≥1）
+#   · param_pool 元组池逐槽：全槽位 int      → ('window',)；出现 float 槽
+#                                              （expanding_percentile 的概率 p）
+#                                              → ('finite',)（无 ParamRange 元数据，
+#                                              不编造合法域）
+#   · ParamRange                            → ('range', lo, hi, pool, hard)；
+#                                              一律查有限性，hard 才查边界
+class DSLParamError(ValueError):
+    """参数契约违反（窗口非法 / NaN·inf / 硬域越界 / 标量类型错误）。
+
+    继承 ValueError：旧调用方 `except ValueError` 的兜底天然兼容；
+    独立子类使 eval_colwise 能**精确区分**「参数契约违反」与「数值数据问题」
+    —— 前者在 strict=False 的批量路径也必须上浮（明确报错，不得整列 NaN
+    静默淘汰），后者维持吞异常→整列 NaN 的搜索友好策略。
+    解析期字面量闸把它转译为 DSLSecurityError（parse 是最早失败点）。
+    """
+
+
+def _build_call_rules(*, data_args: int,
+                      param_pool: Optional[List[Any]],
+                      param_ranges: Optional[List[ParamRange]],
+                      param_names: List[str]) -> tuple:
+    """生成 (n_data, scalar_rules, kw_rules)；无标量槽时 scalar_rules 为空。
+
+    param_names 为完整形参名（数据槽 + 标量槽）：宏由 _infer_params 推导，
+    原语由签名读取。槽位与名字按声明三段布局对齐（_check_param_arity 已保证
+    签名参数数 ≥ 声明数）。
+    """
+    n_data = data_args
+    n_pool = _count_pool_args(param_pool)
+    scalar_rules: List[Tuple[str, tuple]] = []
+
+    # ── pool 段：标量池一个槽；元组池按首元长度展开，槽类型取全池成员 ──
+    if param_pool:
+        first = param_pool[0]
+        n_slots = len(first) if isinstance(first, tuple) else 1
+        for j in range(n_slots):
+            vals = [t[j] if isinstance(t, tuple) else t for t in param_pool]
+            all_int = all(isinstance(v, int) and not isinstance(v, bool)
+                          for v in vals)
+            rule = ('window',) if all_int else ('finite',)
+            pname = param_names[n_data + j]
+            scalar_rules.append((pname, rule))
+
+    # ── ranges 段 ──
+    for k, pr in enumerate(param_ranges or ()):
+        pool_t = tuple(pr.pool) if pr.pool else None
+        rule = ('range', pr.min_val, pr.max_val, pool_t, bool(pr.hard))
+        pname = param_names[n_data + n_pool + k]
+        scalar_rules.append((pname, rule))
+
+    kw_rules = {pname: rule for pname, rule in scalar_rules}
+    return n_data, tuple(scalar_rules), kw_rules
+
+
+def _validate_scalar_param(rule: tuple, func_name: str,
+                           param_name: str, value: Any) -> None:
+    """按规则校验单个标量实参；违规抛 TypeError / ValueError（不静默）。
+
+    校验顺序 = 类型 → 有限性 → 语义域：
+      · bool 一律拒绝（True 当窗口 1 属典型误用，GP 采样从不产生 bool 实参）；
+      · NaN/±inf 对所有规则拒绝（P2-13 / P2-26：非法参数不得靠下游运算
+        静默变成整列 NaN，再被 fitness 当"差因子"淘汰——那是静默算错）；
+      · 'window' 额外要求整数等值（20.0 放行、20.5 拒绝，拒绝截断）且 ≥1；
+      · 'range' 仅在 hard=True 时强制边界/枚举；软域只做有限性。
+    """
+    if isinstance(value, bool) or not isinstance(
+            value, (int, float, np.integer, np.floating)):
+        raise DSLParamError(
+            f"参数 '{param_name}' 必须是数值标量（函数: '{func_name}'），"
+            f"收到 {type(value).__name__}: {value!r}")
+    fv = float(value)
+    if not np.isfinite(fv):
+        raise DSLParamError(
+            f"参数 '{param_name}'={value!r} 非有限实数（NaN/±inf 不允许；"
+            f"函数: '{func_name}'）。非法参数不静默通过、不钳位。"
+            f"若确需表达'无窗口'请改写表达式，不要传 NaN。")
+    kind = rule[0]
+    if kind == 'window':
+        if fv != int(fv) or fv < 1:
+            raise DSLParamError(
+                f"窗口/周期参数 '{param_name}'={value!r} 无效（函数: "
+                f"'{func_name}'）：必须是 ≥1 的整数；收到非整数或 ≤0。"
+                f"历史上 ≤0 会被静默截断、20.5 被静默截成 20，均已拒绝。")
+    elif kind == 'range':
+        _, lo, hi, pool, hard = rule
+        if not hard:
+            return  # 软域 = 采样偏好；手写越界（如 winsorize 1.5σ）合法
+        if pool is not None and fv not in pool:
+            raise DSLParamError(
+                f"参数 '{param_name}'={value!r} 不是合法枚举值（函数: "
+                f"'{func_name}'）：必须 ∈ {list(pool)}。")
+        if (lo is not None and fv < lo) or (hi is not None and fv > hi):
+            raise DSLParamError(
+                f"参数 '{param_name}'={value!r} 越界（函数: '{func_name}'）："
+                f"合法域 [{lo}, {hi}]（闭区间）。")
+    # 'finite' 仅有限性，到此即通过
+
+
+def _wrap_param_validation(func_name: str, func: Callable,
+                           call_rules: tuple) -> Callable:
+    """注册期包装：调用原语/宏前校验声明的标量槽（P1-17 运行时闸）。
+
+    无标量槽的函数（cs_rank、safe_log 等）原样返回，**零包装开销**。
+    只校验落在声明标量槽上的位置实参与具名实参；数据槽（数组）与超出声明
+    布局的多余实参不抢话——后者交给 Python 签名自己 TypeError（arity 已在
+    解析期/注册期另设闸）。
+    """
+    n_data, scalar_rules, kw_rules = call_rules
+    if not scalar_rules:
+        return func
+    n_scalar = len(scalar_rules)
+
+    @functools.wraps(func)
+    def wrapper(*args, **kwargs):
+        end = min(len(args), n_data + n_scalar)
+        for i in range(n_data, end):
+            pname, rule = scalar_rules[i - n_data]
+            _validate_scalar_param(rule, func_name, pname, args[i])
+        for k, v in kwargs.items():
+            rule = kw_rules.get(k)
+            if rule is not None:
+                _validate_scalar_param(rule, func_name, k, v)
+        return func(*args, **kwargs)
+    return wrapper
 
 
 FUNC_REGISTRY: Dict[str, FunctionSpec] = {}
@@ -474,6 +666,31 @@ def register(name: str, impl, category: str, *,
         )
     # 统一签名校验 (宏/原语走同一个 _check_param_arity)
     _check_param_arity(name_lower, func, data_args, param_pool, param_ranges)
+
+    # [新增] 2026-10-04 P1-2/P1-17: 从声明生成参数校验规则 + 运行时包装。
+    #   形参名：宏取 _infer_params 结果（上方宏分支的 params）；原语读签名。
+    #   functools.wraps 透传 __wrapped__，inspect.signature 仍解析到原签名，
+    #   _callee_arity / TypeConstraint 对包装无感。
+    if macro_body is not None:
+        param_names = params
+    else:
+        try:
+            _sig = inspect.signature(func)
+            param_names = [p.name for p in _sig.parameters.values()
+                           if p.kind in (inspect.Parameter.POSITIONAL_ONLY,
+                                         inspect.Parameter.POSITIONAL_OR_KEYWORD)]
+        except (ValueError, TypeError):
+            param_names = []
+    _n_declared = (data_args + _count_pool_args(param_pool)
+                   + len(param_ranges or ()))
+    if len(param_names) < _n_declared:
+        param_names = list(param_names) + [
+            f'arg{i}' for i in range(len(param_names), _n_declared)]
+    call_rules = _build_call_rules(
+        data_args=data_args, param_pool=param_pool,
+        param_ranges=param_ranges, param_names=param_names)
+    func = _wrap_param_validation(name_lower, func, call_rules)
+
     # [新增] 2026-09-14 描述兜底：显式 description 优先；否则查集中表
     #   （descriptions.py：覆盖率 2/90 → 100%，**无需改 90 行 register 调用**）
     desc = description or DESCRIPTIONS.get(name_lower, '')
@@ -481,7 +698,7 @@ def register(name: str, impl, category: str, *,
         func=func, category=category, data_args=data_args,
         param_pool=param_pool, param_ranges=param_ranges,
         data_vars=data_vars, description=desc,
-        macro_body=macro_body,
+        macro_body=macro_body, call_rules=call_rules,
     )
     # [修复] 2026-09-28 P2-N4: 覆盖注册先清旧分类——同名函数此前可同时挂在
     #   两个分类下（GP 权重池双名额 = 变相加权；LLM 语法出口重复列出）
@@ -529,8 +746,10 @@ register('ts_autocorr', ts_autocorr, 'relation', param_pool=[(1, 10), (5, 20), (
 register('ts_step', ts_step, 'stats', param_pool=[5, 10, 20, 60])
 register('ts_hump', ts_hump, 'stats', param_pool=[10, 20, 60])
 register('ts_scale', ts_scale, 'location', param_pool=[10, 20, 60])
+# [新增] 2026-10-04 P1-17: p∈[0,1] 是**硬域**（分位数定义即概率，越界无语义），
+#   hard=True → 字面量解析期 + 运行时双闸拒绝；区别于 std/scale/exponent 软域。
 register('ts_quantile', ts_quantile, 'location', param_pool=[5, 10, 20, 60],
-         param_ranges=[ParamRange('p', 'float', 0.0, 1.0)])
+         param_ranges=[ParamRange('p', 'float', 0.0, 1.0, hard=True)])
 register('ts_av_diff', ts_av_diff, 'location', param_pool=[10, 20, 60])
 register('ts_decay_linear', ts_decay_linear, 'stats', param_pool=[5, 10, 20, 60])
 register('ts_product', ts_product, 'stats', param_pool=[10, 20, 60])
@@ -741,27 +960,11 @@ def _callee_arity(spec: FunctionSpec):
     return n_required, len(plist)
 
 
-def _check_macro_call_arity(call_node: ast.Call) -> None:
-    """校验宏体内一次函数调用的实参个数 (违规 → DSLSecurityError)。
-
-    [新增] 2026-09-30 方案C: 原宏体缺参/多参的 TypeError 延迟到宏调用期
-    才暴露, 现提前到宏注册期 (失败形态从"运行期炸"变为"注册期报错")。
-    """
-    from .dsl import DSLSecurityError   # 延迟导入 (dsl ← registry 单向依赖)
-    spec = FUNC_REGISTRY[call_node.func.id]
-    arity = _callee_arity(spec)
-    if arity is None:
-        return
-    n_min, n_max = arity
-    n_given = len(call_node.args) + len(call_node.keywords)
-    if n_given < n_min:
-        raise DSLSecurityError(
-            f"宏体调用 '{call_node.func.id}' 实参不足: 给了 {n_given} 个, "
-            f"至少需要 {n_min} 个 (注册期拦截, 原会延迟到宏调用期 TypeError)")
-    if n_given > n_max:
-        raise DSLSecurityError(
-            f"宏体调用 '{call_node.func.id}' 实参过多: 给了 {n_given} 个, "
-            f"至多接受 {n_max} 个 (注册期拦截)")
+# [删除] 2026-10-04 P1-2: _check_macro_call_arity 已硬删除。
+#   迁移指引：唯一调用点（_validate_macro_body 的 Call 分支）改调
+#   dsl._check_call_contract(node, spec) —— 同一 arity 口径（_callee_arity）
+#   外加字面量值域闸，DSL 解析与宏注册两入口共用一份实现（一个语义一个名字）。
+#   _callee_arity 保留（_check_call_contract 经它读 arity）。
 
 
 def _validate_macro_body(body: str, params: List[str]) -> None:
@@ -788,7 +991,7 @@ def _validate_macro_body(body: str, params: List[str]) -> None:
       - 变量校验改为局部 param_set 查询
     """
     from .dsl import (FORBIDDEN_NODE_TYPES, ALLOWED_NODE_TYPES,
-                      DSLSecurityError, DSLSyntaxError)
+                      DSLSecurityError, DSLSyntaxError, _check_call_contract)
 
     try:
         tree = ast.parse(body, mode='eval')
@@ -820,8 +1023,11 @@ def _validate_macro_body(body: str, params: List[str]) -> None:
                         f"宏体引用未注册函数: '{node.func.id}'。"
                         f"可用: {sorted(FUNC_REGISTRY.keys())}"
                     )
-                # [新增] 2026-09-30 方案C: 实参个数校验 (缺参/多参注册期拦截)
-                _check_macro_call_arity(node)
+                # [新增] 2026-09-30 方案C: arity 校验（缺参/多参注册期拦截）
+                # [调整] 2026-10-04 P1-2: 改用与 DSL 解析期同一道闸
+                #   （_check_call_contract = arity + 字面量值域），原
+                #   _check_macro_call_arity 单一 arity 实现已硬删除（一个语义一个名字）
+                _check_call_contract(node, FUNC_REGISTRY[node.func.id])
             else:
                 raise DSLSecurityError("宏体只允许直接函数调用")
 

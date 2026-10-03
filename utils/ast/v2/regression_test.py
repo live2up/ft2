@@ -23,20 +23,21 @@ ast v2 架构总览（★ = 本文件；[N] = 层号，与调用顺序无关）
 
   ★ 本文件 = 质量守卫层，横切验证以上各层（不属任何一层）
 
-【一】架构结构 —— ast.v2 的常驻回归套件（37 用例，版本控制内）
+【一】架构结构 —— ast.v2 的常驻回归套件（44 用例，版本控制内）
   结构位置    不属于五层中的任何一层，是**质量守卫层**：横切验证 [0]~[4] 各层
   守卫对象    dsl 求值语义 · registry 注册期断言 · 宏契约 · eval_panel 门面 ·
-              契约面收口 · 全池原语可声明可求值（P2-33）
+              契约面收口 · 全池原语可声明可求值（P2-33）· 参数契约双闸（P1-2/P1-17）
   运行方式    OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
               python utils/ast/v2/regression_test.py
-              pytest 收集为 34 项（2026-10-02 P1-8 修复：补 utils/__init__.py）
+              pytest 收集为 44 项（2026-10-04：37 → 44，+P1-2/P1-17/P1-18 共 7 项；
+              2026-10-02 P1-8 修复收集问题：补 utils/__init__.py）
   边界与注意
     · 本文件是**唯一有资格深路径 import 子模块**的文件（AGENTS.md 版本边界例外），
       也是内部实现件的唯一测试入口（CsResolver / eval_colwise 等）
     · 探针注册会污染 FUNC_REGISTRY ⇒ import 期对内置原语做快照
       （_BUILTIN_PRIMITIVES），守卫按快照遍历，**结果不依赖用例执行顺序**
 
-【二】函数结构关系 —— 6 组用例（详见下方覆盖清单）
+【二】函数结构关系 —— 7 组用例（详见下方覆盖清单）
   ① 门面契约     test_facade_*：维度分流 / NaN 政策 / 排名口径 / strict / from_tree
   ② 截面解算     P1-N1/N2/N3 · P3-N15 · 路径B strict：cs_* 参数透传、嵌套、零参
   ③ 宏契约       方案C 语义对拍 · P1-13 调用 arity / 死参数 / 签名内省
@@ -44,6 +45,10 @@ ast v2 架构总览（★ = 本文件；[N] = 层号，与调用顺序无关）
                  arity(P2-30) · 契约面精确相等（含禁入名单）
   ⑤ 原语全池     P2-33：90/90 声明可求值 + 参数敏感性下限（含执行计数守卫）
   ⑥ 声明即契约   P1-16：死形参注册期拦截（宏侧对应 P1-13）
+  ⑦ 参数契约双闸 P1-2：解析期 arity/字面量窗口闸（含 P2-38① 窗口族）·
+                 P1-17：注册期声明规则 + 运行时包装器（动态路径/具名实参/
+                 hard-vs-soft 双域/合法调用位级一致，同族 P2-13/P2-26）·
+                 P1-18：GP v51 random_seed 对树生成侧 stdlib 随机流生效
 =============================================================================
 
 覆盖:
@@ -69,6 +74,13 @@ ast v2 架构总览（★ = 本文件；[N] = 层号，与调用顺序无关）
          (原语级覆盖 15/90 → 90/90; 含执行计数守卫, 防空检查恒真)
   P1-16  原语侧声明即契约: data_vars 形参必须全被函数体源码引用 (AST 检查,
          非 2026-10-02 敏感性代理; vol_ratio 死形参 close 已删除+声明收窄)
+  P1-2   解析期双闸 (2026-10-04, §6.17): arity 缺/多实参 DSLSecurityError;
+         字面量窗口 d≤0/小数/NaN/inf 解析即拒; 12 个一参窗口族 + ts_corr/ts_cov
+  P1-17  注册期声明校验器 (2026-10-04, §6.17): 运行时包装器覆盖直调/动态 NaN/
+         具名实参/strict=False 上浮; ParamRange hard(ts_quantile.p) vs 软域;
+         合法调用包装 vs 内核 tobytes 位级一致 (同族收口 P2-13/P2-26)
+  P1-18  GP v51 seed 复现 (2026-10-04, §6.17): 同 seed 新实例/同实例二次 run
+         best_fitness 一致; 显式 rng 不替换; 坏 rng 类型 TypeError
 
 设计:
   · 主体用"注入变量法": 直接读 _CSVisitor 注入的 `_CS_RESOLVED_*` 预计算值,
@@ -288,13 +300,26 @@ def test_p1_n2_div_nan_propagates_into_rank():
 # ============================================================
 
 def test_p2_n5_autocorr_lag_zero_rejected():
-    """P2-N5 固化: lag=0 显式报错 (原恒返回 1.0 虚假完美自相关)"""
+    """P2-N5 固化: lag=0 显式报错 (原恒返回 1.0 虚假完美自相关)
+
+    [调整] 2026-10-04 P1-2: lag=0 从「求值期 ValueError」提前到「解析期
+    DSLSecurityError」（parse 是最早失败点）；另补运行时闸断言，守住
+    绕过 parse 的动态实参路径（P1-17 包装器）。
+    """
     x = np.sin(np.arange(40, dtype=float)) + 2.0
+    # ① 字面量路径: parse 期拒绝
     try:
-        evaluate(parse_expression('ts_autocorr(CLOSE, 0, 10)'), {'CLOSE': x})
-        raise AssertionError('lag=0 应抛 ValueError')
+        parse_expression('ts_autocorr(CLOSE, 0, 10)')
+        raise AssertionError('lag=0 应在 parse 期被 DSLSecurityError 拒绝')
+    except DSLSecurityError as e:
+        assert 'lag' in str(e), f'报错未指明参数名: {e}'
+    # ② 动态路径: 注册函数包装器仍兜底（DSLParamError 是 ValueError 子类）
+    from utils.ast.v2.registry import DSLParamError
+    try:
+        FUNC_REGISTRY['ts_autocorr'](x, 0, 10)
+        raise AssertionError('lag=0 运行时闸未拦截（动态实参路径漏网）')
     except ValueError as e:
-        assert 'lag' in str(e)
+        assert isinstance(e, DSLParamError) and 'lag' in str(e), str(e)
     # lag=1 正常
     got = evaluate(parse_expression('ts_autocorr(CLOSE, 1, 10)'), {'CLOSE': x})
     assert len(got) == len(x)
@@ -436,23 +461,25 @@ def test_macro_call_contract_parity():
         assert np.asarray(got_m, float).tobytes() == \
             np.asarray(got_p, float).tobytes(), '宏 ≠ 同形态原语'
 
-        # ② 多 1 参 → 双方 TypeError (原语本来就响亮; 宏改前是静默截断)
+        # ② 多 1 参 → 双方 DSLSecurityError（P1-2 后 arity 闸在 parse 期统一
+        #    拦截，宏/原语同走 dsl._check_call_contract；宏改前是静默截断）
         for fn in (MAC, PRIM):
             try:
                 run(fn, 'CLOSE', 'VWAP', '20', '5')
                 raise AssertionError(f'{fn} 多余实参未被拒 (宏改前静默截断)')
-            except TypeError:
-                pass
+            except DSLSecurityError as e:
+                assert '实参过多' in str(e), str(e)
+                assert '_mp_' not in str(e), f'{fn} 报错泄露内部绑定前缀: {e}'
 
-        # ③ 缺 1 参 → 双方 TypeError, 消息含明文形参名 'd', 且不含 '_mp_'
+        # ③ 缺 1 参 → 双方 DSLSecurityError（原延迟到求值期 bind 才 TypeError；
+        #    现 parse 期即拒），消息不含 '_mp_' 内部绑定前缀
         for fn in (MAC, PRIM):
             try:
                 run(fn, 'CLOSE', 'VWAP')
                 raise AssertionError(f'{fn} 缺参未被拒')
-            except TypeError as e:
+            except DSLSecurityError as e:
                 assert '_mp_' not in str(e), f'{fn} 报错泄露内部绑定前缀: {e}'
-                assert "'d'" in str(e), \
-                    f'{fn} 缺参报错未指明缺失形参名 (消费端无法定位): {e}'
+                assert '实参不足' in str(e), f'{fn} 缺参未给出明确原因: {e}'
 
         # ④ 关键字实参 → 双方均成功且位级一致
         #    前提成立: spec.py:451 语法出口原文 "func(arg1, arg2, kw=val)"
@@ -533,11 +560,15 @@ def test_type_constraint_arity_with_ranges():
     覆盖现存 4 个带 param_ranges 的 spec 之一; 类型层对宏走同一口径
     (宏 spec 的 param_ranges 同样是连续参数), 故宏侧一并受益。
     """
+    import ast as _ast
     from utils.ast.constraints import TypeConstraint
     from utils.ast.v2 import FUNC_REGISTRY
     tm = TypeConstraint(lambda name: FUNC_REGISTRY.get(name))
-    # check() 收 AST (不是字符串) —— 经契约面 parse_expression 构造
-    chk = lambda src: tm.check(parse_expression(src))  # noqa: E731
+    # check() 收 AST (不是字符串)。[调整] 2026-10-04 P1-2: 缺参/多参树现在
+    #   连 parse_expression 都过不了（解析期 arity 闸），故这里改用**原生
+    #   ast.parse** 构造——TypeConstraint 本就是给 GP 直造树（不经 parse 的
+    #   验证侧第二道闸，契约7「双道闸」）准备的，用绕过解析的树喂它才对。
+    chk = lambda src: tm.check(_ast.parse(src, mode='eval'))  # noqa: E731
     # 合法调用 → 通过
     assert chk('ts_quantile(CLOSE, 20, 0.5)') == (True, ''), \
         f'合法 3 参调用被误拒: {chk("ts_quantile(CLOSE, 20, 0.5)")}'
@@ -725,7 +756,14 @@ def test_p233_param_sensitivity_floor():
             idx = n_data + n_pool - 1
             first = spec.param_pool[0]
             if isinstance(first, (tuple, list)):
-                cand = [v for v in first if v != args[idx]]
+                # [修复] 2026-10-04 P1-2 连带: 元组池改参必须按**同一槽位跨
+                #   成员**取候选（slot=idx-n_data）。原实现取首元组的各槽值，
+                #   会把别槽的值塞进本槽（expanding_percentile 把概率 0.1 塞进
+                #   min_p 窗口槽）——旧实现无参数闸，错候选静默算出结果；解析期
+                #   值域闸上线后该假候选被正确拒绝，本处测试造数 bug 随之现形。
+                slot = idx - n_data
+                cand = [t[slot] for t in spec.param_pool
+                        if t[slot] != args[idx]]
             else:
                 cand = [v for v in spec.param_pool if v != args[idx]]
         else:
@@ -802,18 +840,16 @@ def test_p116_data_vars_declared_used():
         parse_expression('vol_ratio(VOLUME, 5, 20)'), panel), dtype=float)
     assert np.isfinite(out).any(), '新 3 实参形态求值失败'
 
-    # ④ 旧 4 实参形态: TypeError 不在 parse 期拦 (P1-2 解析闸尚不存在)。
-    #    调试路径 strict=True → RuntimeError 链 TypeError (定位旧表达式);
-    #    生产路径 strict=False → eval_colwise 既有设计吞异常 → 整列 NaN
-    #    → fitness 兜底淘汰。两条路都不静默错位。
-    tree_old = parse_expression('vol_ratio(CLOSE, VOLUME, 5, 20)')
+    # ④ 旧 4 实参形态: [调整] 2026-10-04 P1-2 解析闸落地后, 缺参/多参在
+    #    parse_expression 即 DSLSecurityError（不再延迟到求值期 TypeError）。
+    #    旧断言（strict RuntimeError 链 TypeError / 生产路径整列 NaN）描述的
+    #    是 P1-2 之前的过渡形态，整段被更早、更明确的失败取代——close 死形参
+    #    形态现在连 AST 都构造不出来，不存在静默错位的任何路径。
     try:
-        eval_panel(tree_old, panel, strict=True)
-        raise AssertionError('strict=True 未报错 —— close 死形参又被留回来了?')
-    except RuntimeError as e:
-        assert isinstance(e.__cause__, TypeError), f'根因非 TypeError: {e.__cause__!r}'
-    out_old = np.asarray(eval_panel(tree_old, panel), dtype=float)
-    assert np.isnan(out_old).all(), '生产路径旧形态应全 NaN ( fitness 兜底淘汰)'
+        parse_expression('vol_ratio(CLOSE, VOLUME, 5, 20)')
+        raise AssertionError('旧 4 实参形态应在 parse 期被 arity 闸拒绝')
+    except DSLSecurityError as e:
+        assert '实参过多' in str(e), str(e)
 
 
 # ============================================================
@@ -975,6 +1011,302 @@ def test_from_tree_matches_string_entry():
         eval_panel(b._tree, p, ranked=True),
         equal_nan=True,
     )
+
+
+# ============================================================
+# [新增] 2026-10-04 P1-2 / P1-17: 参数契约双闸（解析期 + 运行时）
+# ============================================================
+
+def test_p1_2_arity_gate_at_parse():
+    """P1-2: 缺参/多参在 parse_expression 期统一拦截（原延迟到求值期 TypeError）。
+
+    arity 口径 = registry._callee_arity（区间：声明的可选形参区间内放行）。
+    """
+    def rejected(src):
+        try:
+            parse_expression(src)
+            return None
+        except DSLSecurityError as e:
+            return str(e)
+
+    # 缺参 / 多参（必选形参）
+    assert '实参不足' in rejected('ts_mean(CLOSE)')
+    assert '实参过多' in rejected('ts_mean(CLOSE, 20, 5)')
+    assert '实参不足' in rejected('ts_corr(CLOSE)')          # 双数据参缺一
+    assert '实参过多' in rejected('ts_corr(CLOSE, OPEN, 20, 1)')
+    # cs_rank 零参也不行（数据槽必选）
+    assert '实参不足' in rejected('cs_rank()')
+    # 可选形参区间内放行：cs_quantile(x) / cs_quantile(x,q) / 三参全给
+    parse_expression('cs_quantile(CLOSE)')
+    parse_expression('cs_quantile(CLOSE, 0.5)')
+    parse_expression('cs_quantile(CLOSE, 0.5, "linear")')
+    assert '实参过多' in rejected('cs_quantile(CLOSE, 0.5, "linear", 1)')
+    # 宏同走一闸（mcp 形态：2 数据 + 1 窗口）
+    from utils.ast.v2.registry import register_macro, unregister_macro
+    try:
+        register_macro('p12_arity_m', 'ts_cov(x, y, d)', 'relation',
+                       data_args=2, param_pool=[20])
+        assert '实参不足' in rejected('p12_arity_m(CLOSE)')
+        assert '实参过多' in rejected('p12_arity_m(CLOSE, OPEN, 20, 5)')
+    finally:
+        unregister_macro('p12_arity_m')
+
+
+def test_p1_2_literal_window_gate_at_parse():
+    """P1-2 + P2-38①: 窗口字面量非法值在 parse 期拒绝；合法整数值放行。"""
+    def rejected(src):
+        try:
+            parse_expression(src)
+            return None
+        except DSLSecurityError as e:
+            return str(e)
+
+    for bad in ('ts_mean(CLOSE, 0)', 'ts_mean(CLOSE, -3)',
+                'ts_mean(CLOSE, 20.5)', 'ts_mean(CLOSE, True)'):
+        msg = rejected(bad)
+        assert msg is not None, f'{bad} 应被解析期闸拒绝'
+    # 负数经 UnaryOp(-1) 也要被识别（不能只认裸 Constant）
+    assert '窗口' in rejected('ts_mean(CLOSE, -1)')
+    # 合法形态：int 与整数等价值 float 均放行
+    parse_expression('ts_mean(CLOSE, 20)')
+    parse_expression('ts_mean(CLOSE, 20.0)')
+    # 元组池槽位：ts_autocorr(x, lag, d) 两槽都是窗口
+    assert 'lag' in rejected('ts_autocorr(CLOSE, 0, 10)')
+    assert rejected('ts_autocorr(CLOSE, 1, 0)') is not None
+    parse_expression('ts_autocorr(CLOSE, 1, 10)')
+
+
+def test_p238_window_family_parse_gate():
+    """P2-38①: 历史上只 int(d) 不验 d≥1 的窗口族，现由声明规则统一收口。
+
+    逐一手写 _validate_window 的旧路线漏了 20+ 个函数（ts_rank/ts_corr/
+    ts_skew/ts_argmax/ts_zscore/ts_scale/ts_*回归*…）；注册期从 param_pool
+    声明生成规则后它们零手写即被覆盖。
+    """
+    one_arg = ['ts_rank', 'ts_skew', 'ts_kurt', 'ts_argmax', 'ts_argmin',
+               'ts_zscore', 'ts_scale', 'ts_resid', 'ts_slope', 'ts_rsq',
+               'ts_intercept', 'ts_predict']
+    for fn in one_arg:
+        try:
+            parse_expression(f'{fn}(CLOSE, 0)')
+            raise AssertionError(f'{fn}(CLOSE,0) 未被解析期闸拦截 (P2-38①)')
+        except DSLSecurityError as e:
+            assert '窗口' in str(e) or '必须' in str(e), f'{fn}: {e}'
+    # 双数据参窗口族
+    for fn in ('ts_corr', 'ts_cov'):
+        try:
+            parse_expression(f'{fn}(CLOSE, OPEN, 0)')
+            raise AssertionError(f'{fn} 窗口=0 未被拦截 (P2-38①)')
+        except DSLSecurityError as e:
+            assert '窗口' in str(e), f'{fn}: {e}'
+
+
+def test_p1_17_runtime_wrapper_dynamic_paths():
+    """P1-17: 运行时包装器兜底解析期看不见的路径（动态表达式/直调/NaN·inf）。
+
+    P2-13/P2-26: NaN/inf 参数无论从哪条路径进来都 DSLParamError，
+    绝不静默整列 NaN 再被 fitness 当差因子淘汰。
+    """
+    from utils.ast.v2.registry import DSLParamError
+    x = np.sin(np.arange(60, dtype=float)) * 5.0 + 50.0
+
+    # ① 直调注册函数：NaN / inf / 0 / 20.5
+    ts_mean = FUNC_REGISTRY['ts_mean']
+    for bad in (np.nan, np.inf, -np.inf, 0, 20.5, True):
+        try:
+            ts_mean(x, bad)
+            raise AssertionError(f'ts_mean 直参 {bad!r} 未被运行时闸拒绝')
+        except ValueError as e:
+            assert isinstance(e, DSLParamError), f'{bad!r}: {type(e)}'
+
+    # ② 动态表达式路径：0/0 在 DSL 里算出 NaN 标量 → 包装器拒绝
+    #    （_static_numeric 解析期不可知，正是运行时闸的存在意义）
+    try:
+        evaluate(parse_expression('ts_mean(CLOSE, 0/0)'), {'CLOSE': x})
+        raise AssertionError('表达式产出的 NaN 窗口未被运行时闸拒绝')
+    except DSLParamError as e:
+        assert '非有限' in str(e), str(e)
+
+    # ③ eval_colwise 批量路径 strict=False 也必须上浮（不得整列 NaN 静默）
+    panel = {'CLOSE': np.tile(x, (2, 1)).T}
+    T, N = panel['CLOSE'].shape
+    tree = parse_expression('ts_mean(CLOSE, 0/0)')
+    try:
+        eval_colwise(tree, panel, T, N, strict=False)
+        raise AssertionError('strict=False 吞掉了参数契约违反（静默算错复现）')
+    except DSLParamError:
+        pass
+
+    # ④ 具名实参同样受闸
+    try:
+        FUNC_REGISTRY['ts_mean'](x, d=np.nan)
+        raise AssertionError('具名 NaN 窗口漏网')
+    except DSLParamError:
+        pass
+
+
+def test_p1_17_paramrange_hard_vs_soft():
+    """ParamRange 硬/软双域（方案A）：硬域双闸强制，软域仅有限性。
+
+    硬域：ts_quantile.p ∈ [0,1]；软域：cs_winsorize.std / cs_scale.scale /
+    signed_power.exponent —— 旧回归钉死的 winsorize 1.5σ 必须继续可用。
+    """
+    from utils.ast.v2.registry import DSLParamError
+    x = np.random.default_rng(0).normal(100, 2, 80)
+    # cs_* 截面函数只收 2D 面板（P2-5 起 1D 显式报错）
+    panel2d = {'CLOSE': np.stack([x, x + 0.7, x - 0.7], axis=1)}
+
+    # 声明层：hard 标记就位
+    assert FUNC_REGISTRY['ts_quantile'].param_ranges[0].hard is True
+    for fn in ('cs_winsorize', 'cs_scale', 'signed_power'):
+        assert FUNC_REGISTRY[fn].param_ranges[0].hard is False
+
+    # ① 硬域：越界 parse 期拒绝（含 UnaryOp 负数）
+    for bad in ('ts_quantile(CLOSE, 20, 1.5)',
+                'ts_quantile(CLOSE, 20, -0.1)',
+                'ts_quantile(CLOSE, 20, p=2.0)'):
+        try:
+            parse_expression(bad)
+            raise AssertionError(f'{bad} 硬域越界未被 parse 拒绝')
+        except DSLSecurityError as e:
+            assert '越界' in str(e) or '合法域' in str(e), str(e)
+    # 硬域边界与合法值
+    parse_expression('ts_quantile(CLOSE, 20, 0.0)')
+    parse_expression('ts_quantile(CLOSE, 20, 1.0)')
+    out = evaluate(parse_expression('ts_quantile(CLOSE, 20, 0.5)'),
+                   {'CLOSE': x})
+    assert np.isfinite(out).any()
+    # 硬域运行时仍兜底（动态 p）
+    try:
+        FUNC_REGISTRY['ts_quantile'](x, 20, 1.5)
+        raise AssertionError('硬域运行时闸漏网')
+    except DSLParamError:
+        pass
+
+    # ② 软域：越界手写参数合法（1.5σ / scale 0.1 / exponent -1）
+    w = eval_panel(parse_expression('cs_winsorize(CLOSE, 1.5)'), panel2d)
+    assert np.isfinite(np.asarray(w, float)).any(), \
+        'winsorize 1.5σ（旧回归钉死行为）被误杀'
+    s = eval_panel(parse_expression('cs_scale(CLOSE, 0.1)'), panel2d)
+    assert np.isfinite(np.asarray(s, float)).any()
+    pw = evaluate(parse_expression('signed_power(CLOSE, -1)'), {'CLOSE': x})
+    assert np.isfinite(pw).any(), 'signed_power 负指数（文档点名 -1）被误杀'
+    # 软域的有限性仍然强制（NaN 无软硬之分）
+    try:
+        FUNC_REGISTRY['signed_power'](x, np.nan)
+        raise AssertionError('软域 NaN 应被有限性闸拒绝')
+    except DSLParamError:
+        pass
+
+    # ③ expanding_percentile 的 float 概率槽：无 ParamRange 元数据 → 只强制
+    #    有限性（不编造 [0,1] 域）；同函 int 窗口槽规则仍在
+    parse_expression('expanding_percentile(CLOSE, 0.1, 20)')
+    try:
+        FUNC_REGISTRY['expanding_percentile'](x, 0.5, 0)
+        raise AssertionError('expanding_percentile 窗口槽=0 漏网')
+    except DSLParamError:
+        pass
+
+
+def test_p1_17_legal_calls_numerically_identical():
+    """合法调用数值零影响：注册包装函数 vs 原语内核逐位一致。"""
+    from utils.ast.v2 import functions as fns
+    rng = np.random.default_rng(7)
+    x = rng.normal(100, 3, 120)
+    y = x + rng.normal(0, 1, 120)
+
+    cases = [
+        ('ts_mean', (x, 20), (x, 20)),
+        ('ts_corr', (x, y, 30), (x, y, 30)),
+        ('ts_autocorr', (x, 1, 10), (x, 1, 10)),
+        ('expanding_percentile', (x, 0.1, 20), (x, 0.1, 20)),
+    ]
+    for name, reg_args, raw_args in cases:
+        a = np.asarray(FUNC_REGISTRY[name](*reg_args), dtype=float)
+        b = np.asarray(getattr(fns, name)(*raw_args), dtype=float)
+        assert a.tobytes() == b.tobytes(), f'{name} 合法调用经包装后位级变化'
+    # 软域越界值也要位级一致（包装器只校验，不改数值；cs_winsorize 收 2D）
+    x2 = np.stack([x, x + 0.7, x - 0.7], axis=1)
+    a = np.asarray(FUNC_REGISTRY['cs_winsorize'](x2, 1.5), dtype=float)
+    b = np.asarray(fns.cs_winsorize(x2, 1.5), dtype=float)
+    assert a.tobytes() == b.tobytes(), '软域合法越界值位级变化'
+
+
+# ============================================================
+# [新增] 2026-10-04 P1-18: GP v51 random_seed 贯通生成侧随机流
+# ============================================================
+
+def test_p118_random_seed_reproduces_tree_rng():
+    """P1-18: random_seed 必须同时管住 numpy 主流与 tree_gen 的 stdlib Random。
+
+    修复前：TreeGenConfig.rng 在构造时用系统熵 default_factory，random_seed
+    只种了 numpy 侧 → 同 seed 两次 run 的 best 不同（实测 0.0459/0.0430）。
+    本用例端到端固化：新实例同 seed、同实例二次 run 都要逐位一致；
+    调用方显式 rng 不被引擎替换；rng 类型错误启动期拒绝。
+    """
+    import random as _random
+    from utils.gp.v51 import GPEngineV51, EvolutionConfig
+    from utils.gp.v51.config import TreeGenConfig
+
+    # ① TreeGenConfig 来源标记
+    assert TreeGenConfig()._rng_managed is True
+    own = TreeGenConfig(rng=_random.Random(123))
+    assert own._rng_managed is False
+    try:
+        TreeGenConfig(rng=np.random.default_rng(1))
+        raise AssertionError('numpy Generator 误作 stdlib rng 未被拒绝')
+    except TypeError:
+        pass
+
+    # ② 端到端：同 seed 两次 run 完全一致
+    rng_d = np.random.default_rng(0)
+    TT, NN = 100, 6
+    close = np.exp(np.cumsum(rng_d.normal(0, 0.02, (TT, NN)), axis=0)) * 10
+    data = {'CLOSE': close, 'VOLUME': rng_d.lognormal(10, .5, (TT, NN))}
+    fret = np.full((TT, NN), np.nan)
+    fret[:-1] = close[1:] / close[:-1] - 1
+
+    def evaluator(tree):
+        return eval_colwise(tree, data, TT, NN)
+
+    class _IC:
+        def compute(self, fv):
+            m = np.isfinite(fv) & np.isfinite(fret)
+            if m.sum() < 20 or np.nanstd(fv[m]) == 0:
+                return -999.0
+            return float(np.corrcoef(fv[m], fret[m])[0, 1])
+
+    def make_engine():
+        cfg = TreeGenConfig(weights={
+            'ts_mean': 1, 'ts_std': 1, 'ts_roc': 1, 'ts_delay': 1,
+            'ts_zscore': 1, 'ema': 1, 'ts_rank': 1, 'ts_scale': 1,
+        })
+        evo = EvolutionConfig(population_size=12, generations=2, max_depth=4,
+                              motif_enabled=False, seed_ratio=0.0,
+                              random_inject_ratio=0.2, elite_ratio=0.1)
+        return GPEngineV51(evaluator=evaluator, fitness=_IC(),
+                           tree_config=cfg, evo_config=evo, random_seed=7,
+                           failure_counter=False)
+
+    r1 = make_engine().run(verbose=False)
+    r2 = make_engine().run(verbose=False)
+    assert r1['best_expression'] == r2['best_expression'], \
+        '新实例同 seed 结果不一致（tree_config.rng 未被播种）'
+    assert r1['best_fitness'] == r2['best_fitness']
+    eng = make_engine()
+    r3 = eng.run(verbose=False)
+    assert r3['best_expression'] == r1['best_expression'], \
+        '同实例第二次 run 未从同一颗种子重放（复现性依赖 run 历史）'
+
+    # ③ 显式 rng 的 config：引擎绝不替换（调用方控制面）
+    cfg = TreeGenConfig(rng=_random.Random(123), weights={'ts_mean': 1})
+    evo = EvolutionConfig(population_size=6, generations=1,
+                          motif_enabled=False)
+    e = GPEngineV51(evaluator=evaluator, fitness=_IC(), tree_config=cfg,
+                    evo_config=evo, random_seed=7, failure_counter=False)
+    saved = cfg.rng
+    e.run(verbose=False)
+    assert cfg.rng is saved, '引擎覆盖了调用方显式传入的 rng'
 
 
 def main() -> int:

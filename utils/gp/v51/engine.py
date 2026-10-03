@@ -10,6 +10,7 @@ utils/gp/v51/engine.py — GP v51 主引擎（薄编排器，约 300 行，vs v5
 
 from typing import List, Dict, Any, Optional
 import dataclasses
+import random
 import time
 import numpy as np
 
@@ -108,6 +109,11 @@ class GPEngineV51:
         self.tree_config = tree_config or TreeGenConfig()
         self.seeds = list(seeds) if seeds else []
         self.metric = metric
+        # [修复] 2026-10-04 P1-18: random_seed 同时管两条随机流，run() 开头统一
+        #   重种（见 _reset_rng_streams）。旧缺陷：只种了 numpy 主流，
+        #   tree_config.rng（生成侧全部抽样）在 TreeGenConfig 构造时用系统熵，
+        #   同 seed 两次 run 的 best_fitness 不同（实测 0.0459/0.0430）。
+        self.random_seed = random_seed
         self.rng = np.random.default_rng(random_seed)
 
         # ── [新增] 2026-10-02 P2-35/E′ 评估失败可观测性 ──
@@ -140,6 +146,9 @@ class GPEngineV51:
                          max_depth_ratio=s_cfg.motif_max_depth_ratio,
                          update_every=s_cfg.motif_update_every)
             if s_cfg.motif_enabled else None)
+        # [新增] 2026-10-04 P1-18: 记录随机流归属——run() 重种只重指引擎自建
+        #   组件的 rng；调用方注入的组件携带其自己的随机源，不替它决定。
+        self._owns_island = island_manager is None
         self.island_manager = island_manager or (
             IslandManager(num_islands=s_cfg.num_islands,
                           migrate_every=s_cfg.migrate_every,
@@ -171,6 +180,7 @@ class GPEngineV51:
             max_pool_size=s_cfg.population_size,
             diversity=diversity,
         )
+        self._owns_population = population_manager is None
         self.population = population_manager or PopulationManager(
             tree_config=self.tree_config, rng=self.rng,
             evaluator=self.evaluator, fitness=self.fitness,
@@ -196,8 +206,31 @@ class GPEngineV51:
     # 公开 API
     # ════════════════════════════════════════════════════════════════════════
 
+    def _reset_rng_streams(self) -> None:
+        """[新增] 2026-10-04 P1-18: run() 开头按 random_seed 重种两条随机流。
+
+        为何放在 run() 而非 __init__：同一引擎实例连续两次 run(seed=X) 也必须
+        逐位一致（验收口径），故每次 run 都从同一颗种子出发，而非接续上一轮
+        消耗过的流。random_seed=None 时两条流各自回退系统熵（旧默认行为）。
+
+        两条流：
+          · numpy Generator（选择/交叉/变异/岛屿）——重指引擎**自建**的
+            population / island；调用方注入的组件不替它重指。
+          · random.Random（tree_gen 全部抽样）——仅当 tree_config.rng 为引擎
+            托管（构造时未显式给出）时替换；显式 rng 是调用方的控制面，绝不覆盖。
+        """
+        self.rng = np.random.default_rng(self.random_seed)
+        if self._owns_population and getattr(self.population, 'rng', None) is not None:
+            self.population.rng = self.rng
+        if self._owns_island and getattr(self.island_manager, 'rng', None) is not None:
+            self.island_manager.rng = self.rng
+        if getattr(self.tree_config, '_rng_managed', False):
+            self.tree_config.rng = random.Random(self.random_seed)
+
     def run(self, verbose: bool = True) -> Dict[str, Any]:
         """主进化循环。返回结果字典。"""
+        # [新增] 2026-10-04 P1-18: 一切随机抽样之前先重种（见方法 docstring）
+        self._reset_rng_streams()
         start_time = time.time()
         s_cfg = self.evo_config
 
