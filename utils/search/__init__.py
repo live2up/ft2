@@ -66,6 +66,8 @@ from .archive import (
 from .engine_spec import SearchEngine, IndividualLike
 # [新增] 2026-10-02 评估失败可观测性（契约7 P2-35 / gp 方案提案 E′）
 from .failure_counter import FailureCounter, FAILURE_SENTINEL
+# [新增] 2026-10-05 宏 → 搜索种子生成器（方案 U1.6 路线 C；纯 stdlib，红线安全）
+from .seeds import MacroBinding, MacroSeedFactory
 
 __all__ = [
     # 契约1
@@ -88,4 +90,6 @@ __all__ = [
     'SearchEngine', 'IndividualLike',
     # 评估失败可观测性（契约7）
     'FailureCounter', 'FAILURE_SENTINEL',
+    # 种子生成（U1.6；零引擎依赖，宏表注入式）
+    'MacroBinding', 'MacroSeedFactory',
 ]

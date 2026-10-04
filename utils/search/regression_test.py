@@ -121,6 +121,125 @@ def test_failure_counter_engine_report():
         'best_fitness 仍是哨兵值：evaluator 形态可能又传错了'
 
 
+# ============================================================
+# [新增] 2026-10-05 方案 U1.6 路线 C：MacroSeedFactory（宏 → 搜索种子）
+# ============================================================
+
+class _FakeTpl:
+    """鸭子类型宏模板（MacroSeedFactory 只认 .params / .param_pool）。"""
+
+    def __init__(self, params, param_pool):
+        self.params, self.param_pool = tuple(params), param_pool
+
+
+def _seed_factory():
+    from utils.search.seeds import MacroBinding, MacroSeedFactory
+    macros = {
+        'beta': _FakeTpl(('x', 'y', 'd'), (20, 60)),
+        'm2': _FakeTpl(('x', 'd1', 'd2'), ((5, 20), (10, 60))),
+    }
+    return MacroSeedFactory(
+        [MacroBinding('beta', ('CLOSE', 'VOLUME')),
+         MacroBinding('m2', ('close',))],          # 小写 -> 构造期规范化大写
+        macros)
+
+
+def test_macro_seed_factory_generation():
+    """生成契约：标量池/元组池两形态、变量名大写规范化、保序去重。"""
+    import random
+    from utils.search.seeds import MacroBinding, MacroSeedFactory
+
+    f = _seed_factory()
+    seeds = f.sample(random.Random(0))
+    assert seeds == [
+        'beta(CLOSE, VOLUME, 20)', 'beta(CLOSE, VOLUME, 60)',
+        'm2(CLOSE, 5, 20)', 'm2(CLOSE, 10, 60)',
+    ], seeds
+    assert len(f) == 4 and list(iter(f)) == seeds
+
+    sub = f.sample(random.Random(0), n=2)          # 确定性不重复采样
+    assert len(sub) == 2 and len(set(sub)) == 2
+    assert all(s in seeds for s in sub)
+    assert f.sample(random.Random(0), n=2) == sub
+
+    assert f.origins()['beta(CLOSE, VOLUME, 20)'] == 'beta[d=20]'
+    assert f.origins()['m2(CLOSE, 10, 60)'] == 'm2[d1=10, d2=60]'
+
+    f2 = MacroSeedFactory([MacroBinding('beta', ('CLOSE', 'VOLUME'))],
+                          {'beta': _FakeTpl(('x', 'y', 'd'), (20, 20))})
+    assert len(f2) == 1                            # pool 重复值 -> 去重
+    f3 = MacroSeedFactory([MacroBinding('n1', ('CLOSE',))],
+                          {'n1': _FakeTpl(('x',), None)})   # 无标量位宏
+    assert f3.sample(random.Random(0)) == ['n1(CLOSE)']
+
+
+def test_macro_seed_factory_contract_errors():
+    """构造期校验：未注册宏 / 数据位超形参 / pool 形态与标量位数不符。"""
+    from utils.search.seeds import MacroBinding, MacroSeedFactory
+
+    macros = {'beta': _FakeTpl(('x', 'y', 'd'), (20, 60)),
+              'm2': _FakeTpl(('x', 'd1', 'd2'), ((5, 20), (10, 60))),
+              'n0': _FakeTpl(('x', 'd'), None)}          # pool=None 的宏
+    cases = [
+        (KeyError, [MacroBinding('nope', ('CLOSE', 'VOLUME'))],
+         '未注册宏'),
+        (ValueError, [MacroBinding('beta', ('CLOSE', 'VOLUME', 'OPEN'))],
+         '标量位 0 个但给标量池'),
+        (ValueError, [MacroBinding('beta', ('CLOSE',))],
+         '标量位 2 个但给标量池'),
+        (ValueError, [MacroBinding('m2', ('CLOSE', 'VOLUME'))],
+         '标量位 1 个但给长度 2 元组池'),
+        (ValueError, [MacroBinding('n0', ('CLOSE',))],
+         '有标量位但 pool 为空'),
+        (ValueError, [], 'bindings 为空'),
+    ]
+    for exc, bindings, why in cases:
+        try:
+            MacroSeedFactory(bindings, macros)
+            raise AssertionError('构造期未拦截: %s' % why)
+        except exc:
+            pass
+
+
+def test_macro_seed_factory_zero_engine_import():
+    """红线：import utils.search.seeds 不得触发引擎（numba/utils.ast/gp/mcts）。"""
+    import subprocess
+    code = (
+        'import sys; import utils.search.seeds; '
+        "bad = [m for m in sys.modules if m.startswith("
+        "('utils.ast', 'numba', 'utils.gp', 'utils.mcts', "
+        "'utils.search.orchestrator'))]; assert not bad, bad"
+    )
+    env = dict(os.environ, PYTHONPATH=os.getcwd())
+    r = subprocess.run([sys.executable, '-c', code], env=env,
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+
+
+def test_macro_seeds_parse_and_eval_with_v3():
+    """端到端：注入 v3.MACROS -> 生成的种子全部可 parse（宏展开）-> 可求值。"""
+    import random
+    import numpy as np
+    from utils.ast.v3 import MACROS, parse_expression, eval_panel
+    from utils.search.seeds import MacroBinding, MacroSeedFactory
+
+    f = MacroSeedFactory([MacroBinding('beta', ('CLOSE', 'VOLUME')),
+                          MacroBinding('ts_var', ('CLOSE',))], MACROS)
+    assert len(f) >= 3, f'内置宏应产出多种子，实际 {len(f)}'
+
+    rs = np.random.RandomState(9)
+    data = {'CLOSE': np.cumsum(rs.randn(250, 3) * 0.5, 0) + 50,
+            'VOLUME': rs.rand(250, 3) * 1e6 + 1e5}
+    for expr in f.sample(random.Random(0)):
+        tree = parse_expression(expr)              # 宏已注册 -> parse 即脱糖
+        r = eval_panel(tree, data)                 # 脱糖树可直接求值
+        assert r.shape == data['CLOSE'].shape, expr
+    # 展开树无宏节点（U1.6 的结构前提）
+    from utils.ast.v3 import get_functions
+    assert get_functions(parse_expression('beta(CLOSE, VOLUME, 20)')) == \
+        ['ts_cov', 'ts_std']
+
+
 if __name__ == '__main__':
     fails = 0
     for name, fn in sorted(globals().items()):
