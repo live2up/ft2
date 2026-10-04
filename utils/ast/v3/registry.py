@@ -74,6 +74,8 @@ __all__ = [
     'register_function', 'register_macro', 'register_variable',
     'unregister_function', 'unregister_variable', 'unregister_macro',
     'scalar_slots_of', 'validate_scalar', 'SearchSpace',
+    # [新增] 2026-10-04 造树原语（消费端不再自行拼 ast.Name/Constant）
+    'make_var', 'make_const', 'make_call',
 ]
 
 # ============================================================
@@ -462,6 +464,34 @@ def valid_var_prefixes() -> List[str]:
 
 
 # ============================================================
+# 造树原语（GP 直造 AST —— 放声明层，消费端不必经门面）
+# ============================================================
+
+def make_var(name: str) -> ast.Name:
+    """变量节点（统一大写，与注册表口径一致）。"""
+    return ast.Name(id=name.upper(), ctx=ast.Load())
+
+
+def make_const(value: float) -> ast.Constant:
+    """数值常量节点（统一 float —— 与 parse 闸的数值字面量口径一致）。"""
+    return ast.Constant(value=float(value))
+
+
+def make_call(name: str, args: list, keywords: dict = None) -> ast.Call:
+    """造 Call 节点并过 arity 闸（声明即契约：造树期即拦截，不留到求值期）。"""
+    from .errors import DSLError
+    if name not in FUNC_REGISTRY:
+        raise DSLError(f'未注册的函数: {name}')
+    node = ast.Call(func=ast.Name(id=name, ctx=ast.Load()),
+                    args=list(args),
+                    keywords=[ast.keyword(arg=k, value=v)
+                              for k, v in (keywords or {}).items()])
+    SearchSpace(functions={name}).check_call(
+        name, len(node.args) + len(node.keywords))
+    return node
+
+
+# ============================================================
 # SearchSpace — 搜索空间的单一出口（声明 → 采样/arity/语法闸）
 # ============================================================
 
@@ -501,33 +531,94 @@ class SearchSpace:
             raise ScopeError(f"函数 '{name}' 不在搜索空间内")
         return spec.n_min, spec.n_max
 
-    # ── 采样（rng: random.Random；确定性由调用方的种子保证） ──
-    def sample_params(self, name: str, rng) -> list:
+    # ── 内部：空间内取 spec（越界即 ScopeError，统一出口） ──
+    def _spec(self, name: str) -> FuncSpec:
         spec = self.functions.get(name)
         if spec is None:
             raise ScopeError(f"函数 '{name}' 不在搜索空间内")
-        out: list = []
-        for slot in spec.scalar_slots:
-            kind = slot[0]
-            if kind == 'window' and spec.param_pool:
-                # 标量 pool / tuple pool 的窗口槽：从池成员取同槽值
-                first = spec.param_pool[0]
-                if isinstance(first, tuple):
-                    idx = len(out)
-                    out.append(rng.choice([t[idx] for t in spec.param_pool]))
-                else:
-                    out.append(rng.choice(list(spec.param_pool)))
-            elif kind == 'range':
-                _, lo, hi, pool_t, _hard = slot
-                if pool_t:
-                    out.append(rng.choice(list(pool_t)))
-                else:
-                    lo_v = 0.0 if lo is None else lo
-                    hi_v = 1.0 if hi is None else hi
-                    out.append(rng.uniform(lo_v, hi_v))
-            else:
-                out.append(20)  # ('finite',) 无池无域：中性默认
-        return out
+        return spec
+
+    # ── 采样：单槽（slot_idx 显式传入 —— tuple 池需按槽位取同位置成员） ──
+    @staticmethod
+    def _sample_slot(spec: FuncSpec, slot_idx: int, rng) -> float:
+        slot = spec.scalar_slots[slot_idx]
+        kind = slot[0]
+        if kind == 'window' and spec.param_pool:
+            first = spec.param_pool[0]
+            if isinstance(first, tuple):      # 元组池：取各成员同槽位值
+                return rng.choice([t[slot_idx] for t in spec.param_pool])
+            return rng.choice(list(spec.param_pool))
+        if kind == 'range':
+            _, lo, hi, pool_t, _hard = slot
+            if pool_t:
+                return rng.choice(list(pool_t))
+            lo_v = 0.0 if lo is None else lo
+            hi_v = 1.0 if hi is None else hi
+            return rng.uniform(lo_v, hi_v)
+        return 20  # ('finite',) 无池无域：中性默认（与 v3 既有口径一致）
+
+    # ── 采样：全部标量槽（rng: random.Random；确定性由调用方种子保证） ──
+    def sample_params(self, name: str, rng) -> list:
+        """按声明采样全部标量槽 → 数值列表（槽序 = scalar_slots 序）。"""
+        spec = self._spec(name)
+        return [self._sample_slot(spec, i, rng)
+                for i in range(len(spec.scalar_slots))]
+
+    def resample_slot(self, name: str, slot: int, rng) -> float:
+        """重采样**单个**标量槽（参数变异用；其他槽不动、不耗随机数）。"""
+        spec = self._spec(name)
+        if not 0 <= slot < len(spec.scalar_slots):
+            raise ScopeError(
+                f"函数 '{name}' 无标量槽 {slot}（共 "
+                f"{len(spec.scalar_slots)} 个: {list(spec.slot_names)}）")
+        return self._sample_slot(spec, slot, rng)
+
+    # ── 采样：函数名（权重由调用方合成 —— 引擎不做两级权重策略） ──
+    def sample_function(self, rng, *, weights=None) -> str:
+        """按权重采一个函数名（weights=None → 空间内等权）。"""
+        if not self.functions:
+            raise ScopeError('搜索空间为空：无任何可用原语')
+        names = sorted(self.functions)
+        if weights is None:
+            return names[rng.randrange(len(names))]
+        w = [max(0.0, float(weights.get(n, 0.0))) for n in names]
+        if sum(w) <= 0:
+            raise ScopeError('权重全为 0，无法采样函数名')
+        return rng.choices(names, weights=w, k=1)[0]
+
+    def siblings(self, name: str, *, exclude_self: bool = True) -> tuple:
+        """同元数函数（换函数用）：空间内 arity 相同者，按名排序。"""
+        n_min, n_max = self.arity(name)
+        return tuple(sorted(
+            f for f, s in self.functions.items()
+            if s.n_min == n_min and s.n_max == n_max
+            and (f != name or not exclude_self)))
+
+    # ── 造树：实参与完整调用（rng 消耗顺序 = data → subtree → 标量， ──
+    #    与消费端现行 _build_call_args 逐行一致，是未来迁移的复现基线） ──
+    def sample_call(self, name: str, rng, *, subtree=None) -> list:
+        """按声明生成实参列表：data_vars（不耗 rng）→ 数据子树 → 标量槽。
+
+        subtree: 数据实参的生成回调，消费端注入深度策略（如
+                 `lambda: grow(depth - 1)`）；None 且声明无 data_vars 时
+                 退化为 CLOSE 变量（保证可运行的默认）。
+        """
+        spec = self._spec(name)
+        args: List[ast.AST] = []
+        if spec.data_vars:
+            args.extend(make_var(v) for v in spec.data_vars)
+        else:
+            for _ in range(spec.data_args):
+                args.append(subtree() if subtree is not None
+                            else make_var('CLOSE'))
+        args.extend(make_const(v) for v in self.sample_params(name, rng))
+        return args
+
+    def build_call(self, name: str, rng, *, subtree=None) -> ast.Call:
+        """造一棵完整调用（函数名已定 + 实参按声明采样）。"""
+        return ast.Call(func=ast.Name(id=name, ctx=ast.Load()),
+                        args=self.sample_call(name, rng, subtree=subtree),
+                        keywords=[])
 
     # ── 验证闸 ──
     def check_call(self, name: str, n_args: int) -> None:

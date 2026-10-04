@@ -39,8 +39,9 @@ sys.path.insert(0, r'd:\01-Doc\Quant\ft2')
 from utils.ast.v3 import (
     DSLError, DSLParamError, DSLSecurityError, DSLSyntaxError, FuncSpec,
     FUNC_REGISTRY, MACROS, SearchSpace, ScopeError, canonical_key,
-    eval_panel, evaluate, get_functions, grammar_spec_compact,
-    is_valid_variable, normalize_data_keys, parse_expression,
+    eval_panel, evaluate, expr_str, get_functions, grammar_spec_compact,
+    is_valid_variable, make_call, make_const, make_var, normalize_data_keys,
+    param_sites, parse_expression, replace, same, simplify, sites,
     register_function, register_macro, subtree_keys, tree_depth,
     unregister_function, unregister_macro, AstExpression,
 )
@@ -413,6 +414,182 @@ def test_facade_object():
 def test_astexpression_expr_str():
     f = AstExpression('ts_mean(CLOSE, 20)')
     assert f.expr == 'ts_mean(CLOSE, 20)'
+
+
+# ============================================================
+# H. 消费面原子化（[新增] 2026-10-04 SearchSpace 采样出口 + node_ops）
+# ============================================================
+
+def test_searchspace_sample_call_contract():
+    """sample_call 造出的实参长度/类型符合声明；data_vars 路径零 rng 消耗。"""
+    space = SearchSpace()
+    # 全原语遍历断言：长度 = data_args + 标量槽数（不写死任何原语细节）
+    for name in sorted(space.functions):
+        spec = FUNC_REGISTRY[name]
+        args = space.sample_call(name, random.Random(7),
+                                 subtree=lambda: make_var('CLOSE'))
+        assert len(args) == spec.data_args + len(spec.scalar_slots), name
+        if spec.data_vars:
+            assert ([getattr(a, 'id', None) for a in args[:spec.data_args]]
+                    == list(spec.data_vars)), name
+        else:
+            assert getattr(args[0], 'id', None) == 'CLOSE'
+            assert all(isinstance(a, ast.Constant)
+                       for a in args[spec.data_args:]), name
+    # data_vars 路径不生成子树（subtree 回调零调用）
+    called = []
+    space.sample_call('adx', random.Random(42),
+                      subtree=lambda: called.append(1))
+    assert not called
+
+
+def test_searchspace_build_call_end_to_end():
+    """build_call 造的树可求值（造树面 ↔ 求值面闭环）。"""
+    space = SearchSpace()
+    node = space.build_call('ts_mean', random.Random(11),
+                            subtree=lambda: make_var('CLOSE'))
+    tree = ast.Expression(body=node)
+    ast.fix_missing_locations(tree)
+    out = eval_panel(tree, DATA)
+    assert out.shape == DATA['CLOSE'].shape
+
+
+def test_searchspace_resample_slot():
+    """resample_slot 只动一个槽（其余不耗随机数）；越界槽位报错。"""
+    space = SearchSpace()
+    spec = FUNC_REGISTRY['ts_mean']
+    n = len(spec.scalar_slots)
+    assert n >= 1
+    rng, mirror = random.Random(3), random.Random(3)
+    v = space.resample_slot('ts_mean', 0, rng)
+    # 镜像同一次采样（choice 走 getrandbits，不能用 random() 比对状态）
+    mirror.choice(list(spec.param_pool))
+    assert rng.random() == mirror.random()      # 恰好一次消耗
+    if spec.param_pool:
+        assert v in list(spec.param_pool)
+    try:
+        space.resample_slot('ts_mean', n, rng)
+        raise AssertionError('越界槽位应抛 ScopeError')
+    except ScopeError:
+        pass
+
+
+def test_searchspace_siblings_and_function_sampling():
+    space = SearchSpace()
+    sib = space.siblings('ts_mean')
+    ar = space.arity('ts_mean')
+    assert 'ts_mean' not in sib and len(sib) > 0
+    for f in sib:
+        assert space.arity(f) == ar
+    tiny = SearchSpace(functions={'ts_mean', 'ts_std'})
+    rng = random.Random(5)
+    assert tiny.sample_function(rng) in {'ts_mean', 'ts_std'}
+    assert tiny.sample_function(rng, weights={'ts_mean': 1.0}) == 'ts_mean'
+    try:
+        tiny.sample_function(rng, weights={'ts_mean': 0.0})
+        raise AssertionError('全零权重应抛 ScopeError')
+    except ScopeError:
+        pass
+
+
+def test_param_sites_protects_float_slot():
+    """[P2-10] 标量位按声明判定 —— float 位同样禁子树（不再只护 int 位）。"""
+    tree = parse_expression('ts_quantile(CLOSE, 20, 0.5)')
+    ps = param_sites(tree)
+    assert len(ps) == 2 and all(c.func.id == 'ts_quantile' for c, _, _ in ps)
+    _, _, q = ps[1]                      # 第三个实参 = float 分位 0.5
+    before = expr_str(tree)
+    assert replace(tree, q, make_var('CLOSE')) is False   # 子树进 float 位 → 拒
+    assert expr_str(tree) == before                      # 拒绝后原树不变
+    assert replace(tree, q, make_const(0.9)) is True      # 常量可换
+    assert expr_str(tree) == 'ts_quantile(CLOSE, 20, 0.9)'
+
+
+def test_replace_deepcopy_and_locations():
+    """[P2-15] 替换深拷贝入参（来源树不被污染）+ 位置信息完整可编译。"""
+    tree = parse_expression('ts_mean(CLOSE, 20)')
+    donor = parse_expression('ts_std(VOLUME, 10)')
+    donor_before = expr_str(donor)
+    target = [n for n in sites(tree) if isinstance(n, ast.Name)][0]
+    assert replace(tree, target, donor.body) is True
+    assert expr_str(donor) == donor_before        # 来源树零污染
+    compile(tree, '<test>', 'eval')              # 缺位置信息会炸（P2-15）
+    # 函数名位不可替换
+    tree2 = parse_expression('ts_mean(CLOSE, 20)')
+    fname = [n for n in ast.walk(tree2.body)
+             if isinstance(n, ast.Call)][0].func
+    assert replace(tree2, fname, make_var('X')) is False
+
+
+def test_simplify_keeps_semantics():
+    before = eval_panel(parse_expression('(CLOSE * 1) + 0'), DATA)
+    tree = parse_expression('(CLOSE * 1) + 0')
+    simplify(tree)
+    assert expr_str(tree) == 'CLOSE'
+    after = eval_panel(tree, DATA)
+    assert np.array_equal(np.nan_to_num(before, nan=-999.),
+                          np.nan_to_num(after, nan=-999.))
+
+
+def test_astexpression_surgery_flow():
+    """表达式身份自带手术：改写后 expr/canonical_key/求值同步生效。"""
+    f = AstExpression('ts_mean(CLOSE, 20)')
+    base = AstExpression('ts_mean(CLOSE, 20)').canonical_key()
+    ps = f.param_sites()
+    assert len(ps) == 1
+    assert f.replace(ps[0][2], make_const(30)) is True
+    # [注意] make_const 统一 float 形态 → unparse 显示 30.0（语义同 30）
+    assert f.expr == 'ts_mean(CLOSE, 30.0)'
+    assert f.canonical_key() != base
+    assert f.evaluate_panel(DATA).shape == DATA['CLOSE'].shape
+    # simplify 链式 + 就地生效
+    g = AstExpression('ts_mean(CLOSE, 1)').simplify()
+    assert g.expr == 'ts_mean(CLOSE, 1)'
+    # 自反化简 x-x → 0
+    t = parse_expression('CLOSE - CLOSE')
+    simplify(t)
+    assert expr_str(t) == '0'
+
+
+def test_make_call_arity_gate():
+    assert make_call('ts_mean', [make_var('CLOSE'), make_const(20)])
+    try:
+        make_call('ts_mean', [make_var('CLOSE')])
+        raise AssertionError('实参不足应被造树期闸拦下')
+    except ScopeError:
+        pass
+
+
+def test_consumer_face_end_to_end():
+    """消费面最小闭环（迁移参考模板）：采样 → 造树 → 变异 → 简化 → 去重 → 求值。
+
+    全程只用 v3 契约面（SearchSpace / AstExpression / node_ops），
+    **不读任何 FuncSpec 字段、不 import surgery 私有名**。
+    """
+    space = SearchSpace(functions={'ts_mean', 'ts_std', 'ts_rank',
+                                  'ts_delta', 'abs'})
+    rng = random.Random(2026)
+    keys = set()
+    for _ in range(20):
+        name = space.sample_function(rng)
+        node = space.build_call(
+            name, rng,
+            subtree=lambda: space.build_call(
+                space.sample_function(rng), rng,
+                subtree=lambda: make_var('CLOSE')))
+        space.check_call(name, len(node.args))
+        f = AstExpression(node)
+        space.check(f.tree)                      # 范围闸：零违规
+        # 变异：重采一个标量槽（按声明槽号，不数位置）
+        ps = f.param_sites(space)
+        if ps:
+            call, slot, arg = ps[rng.randrange(len(ps))]
+            new_v = space.resample_slot(call.func.id, slot, rng)
+            assert f.replace(arg, make_const(new_v)) is True
+        f.simplify()
+        keys.add(f.canonical_key())              # 去重键
+        assert f.evaluate_panel(DATA).shape == DATA['CLOSE'].shape
+    assert len(keys) > 1, '20 次采样应产出多种结构'
 
 
 # ============================================================

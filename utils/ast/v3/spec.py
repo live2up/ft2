@@ -27,12 +27,13 @@ from typing import Dict, List
 import numpy as np
 
 from .compiler import eval_panel, evaluate
-from .errors import DSLError
+from .node_ops import expr_str, param_sites as _param_sites, \
+    replace as _replace, simplify as _simplify, sites as _sites
 from .parse import get_functions, get_variables, parse_expression, \
     tree_depth, tree_node_count
 from .registry import FUNC_CATEGORIES, FUNC_REGISTRY, MACROS, \
-    valid_var_prefixes
-from .signature import canonical_key
+    make_call, make_const, make_var, valid_var_prefixes
+from .signature import canonical_key, subtree_keys
 
 __all__ = ['AstExpression', 'grammar_spec_compact',
            'make_var', 'make_const', 'make_call']
@@ -48,8 +49,22 @@ class AstExpression:
     """
 
     def __init__(self, expr):
+        """expr: 表达式字符串 | ast.Expression | 任意子树节点（造树产出）。
+
+        [新增] 2026-10-04 接受裸子树 —— 消费端「build_call 造树 → 立刻包成
+        身份对象求值」是闭环必需，故补位置信息（求值链不读 lineno，但
+        unparse / compile / 调试需要它齐整）。
+        """
         self._expr = expr if isinstance(expr, str) else None
-        self.tree = parse_expression(expr) if isinstance(expr, str) else expr
+        if isinstance(expr, str):
+            self.tree = parse_expression(expr)
+        elif isinstance(expr, ast.Expression):
+            self.tree = expr
+        else:
+            self.tree = ast.Expression(body=expr)
+            for n in ast.walk(self.tree):
+                if not hasattr(n, 'lineno'):
+                    n.lineno, n.col_offset = 1, 0
 
     # ── 求值 ──
     def evaluate(self, data: Dict[str, np.ndarray]) -> np.ndarray:
@@ -68,10 +83,18 @@ class AstExpression:
     # ── 结构自省 ──
     @property
     def expr(self) -> str:
-        return self._expr if self._expr is not None else ast.dump(self.tree)
+        """可读表达式（[新增] 始终反映当前树 —— 手术后就地生效，不留旧串）。"""
+        return expr_str(self.tree)
 
     def canonical_key(self) -> str:
+        """精确去重 key（交换律稳定；常量字面量参与键）。"""
         return canonical_key(self.tree.body)
+
+    def subtree_keys(self, *, min_depth: int = 2, max_depth: int = 4
+                     ) -> Dict[str, int]:
+        """真深度窗口内的子树键计数（频繁子树回避 / 结构去重）。"""
+        return subtree_keys(self.tree, min_depth=min_depth,
+                            max_depth=max_depth)
 
     @property
     def depth(self) -> int:
@@ -89,34 +112,37 @@ class AstExpression:
     def variables(self) -> List[str]:
         return get_variables(self.tree)
 
+    # ── 手术（[新增] 2026-10-04 身份面自带改写：消费端不再直接摸 tree） ──
+    def sites(self, mode: str = 'any') -> list:
+        """可替换子树位（mode: any/value/bool；自动排除函数名位）。"""
+        return _sites(self.tree, mode)
+
+    def param_sites(self, space=None) -> list:
+        """标量参数位：(Call 节点, 槽序号, 实参节点)，按声明 data_args 判定。"""
+        return _param_sites(self.tree, space)
+
+    def replace(self, old: ast.AST, new: ast.AST, *, guard=None) -> bool:
+        """替换子树（护栏见 node_ops.replace）；成功后本对象即新表达式。"""
+        ok = _replace(self.tree, old, new, guard=guard)
+        if ok:
+            self._expr = None      # 原始串失效 → expr 改为按树重算
+        return ok
+
+    def simplify(self):
+        """结构恒等化（就地）；返回 self 便于链式。"""
+        _simplify(self.tree)
+        self._expr = None
+        return self
+
     def __repr__(self) -> str:
         return f'AstExpression({self.expr!r})'
 
 
 # ============================================================
-# 造树器（GP 引擎直造 AST 用；只保留有实证需求的三个）
+# 造树器已迁至 registry（2026-10-04）——声明层持有「怎么造」，
+#   make_var/make_const/make_call 经包契约面从 registry 导出，
+#   本模块顶部 __all__ 保留同名转发（旧导入路径不断）。
 # ============================================================
-
-def make_var(name: str) -> ast.Name:
-    return ast.Name(id=name.upper(), ctx=ast.Load())
-
-
-def make_const(value: float) -> ast.Constant:
-    return ast.Constant(value=float(value))
-
-
-def make_call(name: str, args: list, keywords: dict = None) -> ast.Call:
-    """name 须已注册（声明即契约：造树期即过 arity 闸）。"""
-    from .registry import SearchSpace
-    if name not in FUNC_REGISTRY:
-        raise DSLError(f'未注册的函数: {name}')
-    node = ast.Call(func=ast.Name(id=name, ctx=ast.Load()),
-                    args=list(args),
-                    keywords=[ast.keyword(arg=k, value=v)
-                              for k, v in (keywords or {}).items()])
-    space = SearchSpace(functions={name}, variables=None)
-    space.check_call(name, len(node.args) + len(node.keywords))
-    return node
 
 
 # ============================================================

@@ -66,6 +66,25 @@
 
 > 附注（冻结层，未处理）：`mcts/v1/ast_utils.py:16,258` 另有一份 `_expr_str` / `_canonicalize_key` **重复实现**，同时 `mcts/v1/tree.py:30,31` 又从 surgery import 同名符号 —— v1 为冻结层，暂不动。
 
+### ✅ v3 手术面 `v3/node_ops.py`（2026-10-04 新增，P2-20 的**替代解**）
+
+ast.v3 **不复用 surgery 的私有名**，而是自建正式手术契约面 `v3/node_ops.py`（8 个公共名）：
+
+| 公共名 | 取代 surgery 私有名 | 相比旧实现的增强 |
+|---|---|---|
+| `walk` / `depth` | `_walk_nodes` / `_ast_depth` | 单一深度口径（转发 `parse.tree_depth`） |
+| `expr_str` / `same` | `_expr_str` / `_nodes_equal` | `same` 补 `IfExp`/`Call` 逐字段比对 |
+| `sites` | `_collect_replaceable` | 同 mode 语义，标注**不排除参数位** |
+| `param_sites` | （无对应） | **按声明 `data_args` 判参数位** → 修 P2-10（float 标量位不再裸奔） |
+| `replace` | `_replace_subtree` | 内置 **deepcopy + fix_missing_locations** → 修 P2-15；护栏可注入 `guard` |
+| `simplify` | `_simplify_ast` | 就地改写并回填父节点 field（初版曾丢弃递归返回值，已修） |
+
+**surgery.py 现状定性**：**旧消费端过渡件**，随 `gp/v51`·`mcts/v2` 升级逐步废弃。当前 14 个模块仍在用，故**保留不动**；v3 **不反向 import 它**（约 40 行 simplify 规则有意并存，不做同步维护）。
+
+**消费端迁移时的目标形态**：只 import `AstExpression` + `SearchSpace` + `node_ops` 三者，不再 import surgery 私有名、不再遍历 `param_pool`/`param_ranges`/`data_vars`。`SearchSpace` 六出口（`sample_call`/`sample_params`/`resample_slot`/`sample_function`/`siblings`/`build_call`）已可完全覆盖 GP 造树·参数变异·换函数三处解读逻辑。
+
+> **rng 消耗顺序 = 兼容基线**：`sample_call` 固定按 `data_vars（不耗 rng）→ 数据子树 → 标量槽` 消耗，与旧 `gp/v51/tree_gen.py:_build_call_args` 逐行一致。这是未来迁移做到「同 seed 逐位复现」的前提，**改动此顺序须视为破坏性变更**。
+
 ## 注册表 (registry.py)
 
 **AI 只需读这里**：所有可用函数、变量、宏的注册定义。

@@ -25,11 +25,17 @@ utils/ast/v3 — 编译式 DSL 引擎（v2 冻结后的新一代，宏=展开期
   [门面]  eval_panel / AstExpression —— 签名与 v2 一致, 消费端近零迁移
   [编译]  pipeline: parse → desugar(宏展开) → 契约闸 → 闭包编译 + cs 提升
   [声明]  registry: frozen 声明(读 core 声明数据构造) + 宏模板 + SearchSpace
+  [手术]  node_ops: sites/param_sites/replace/simplify/walk/depth/expr_str/same
   [内核]  utils/ast/core —— **版本中立原语层**(numba 内核+声明数据+变量+宏),
           v3 是它的消费引擎之一; 引擎可换代, 原语不换代
 
-独立性: **v3 不 import v2**。原语资产集中于 utils/ast/core;
-  v2↔v3 求值逐位一致由 regression_test parity 红线锁定。
+[新增] 2026-10-04 接口原子化（消费面成型）:
+  消费端从「读 FuncSpec 字段自行解读声明」改为「问 SearchSpace 要能力」——
+  sample_call / sample_params / resample_slot / sample_function / siblings /
+  build_call 六出口覆盖造树·变异·换函数；手术面独立成 node_ops（取代
+  utils/ast/surgery.py 的 8 个私有名，后者是旧消费端过渡件）。
+  消费端迁移时的目标形态：**只碰 AstExpression + SearchSpace + node_ops**，
+  不再 import surgery 私有名、不再遍历 param_pool/param_ranges/data_vars。
 
 三转变:
   ① 宏降维   MacroTemplate = 参数化 AST 模板, parse 期一次性展开为普通
@@ -53,6 +59,9 @@ from .parse import (
     parse_expression, get_variables, get_functions, tree_depth,
     tree_node_count,
 )
+from .node_ops import (
+    walk, depth, expr_str, same, sites, param_sites, replace, simplify,
+)
 # parse 已就绪 → 内置宏数据转展开期模板（beta 等）
 _registry_mod._load_core_macros()
 from .compiler import (
@@ -65,6 +74,7 @@ from .registry import (
     SearchSpace, is_valid_variable, get_var_category, valid_var_prefixes,
     register_function, register_macro, register_variable,
     unregister_function, unregister_variable, unregister_macro,
+    make_var, make_const, make_call,
 )
 from .signature import canonical_key, subtree_keys
 from .spec import AstExpression, grammar_spec_compact, make_var, make_const, \
@@ -79,6 +89,9 @@ __all__ = [
     'parse_expression', 'get_variables', 'get_functions',
     'tree_depth', 'tree_node_count', 'canonical_key', 'subtree_keys',
     'compile_expr', 'cross_sectional_rank',
+    # ── AST 手术（[新增] node_ops：取代 surgery.py 私有件） ──
+    'walk', 'depth', 'expr_str', 'same', 'sites', 'param_sites',
+    'replace', 'simplify',
     # ── 注册与搜索空间 ──
     'register_function', 'register_macro', 'register_variable',
     'unregister_function', 'unregister_variable', 'unregister_macro',

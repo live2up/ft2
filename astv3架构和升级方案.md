@@ -1,8 +1,9 @@
 # utils/ast v3 — 架构与升级方案
 
 > **文档性质**：v3 架构说明 + v2→v3 升级路线。与《astv2升级.md》（v2 问题册，权威版本）、《gp升级方案.md》并列。
-> **生成日期**：2026-10-04。环境快照：CPython 3.14.7 / numba 0.67.0 / numpy 2.5.2。
-> **当前状态**：v3 已落地（回归 **25/25**，v2↔v3 parity **位级一致**）；v2 冻结可用；宏关键字实参分叉**待拍板**（§5.2）。
+> **生成日期**：2026-10-04（**2026-10-04 晚复核修订**：环境版本实测订正、原语数订正、行号引用去腐化、第四转变状态更新）。
+> **环境快照（实测复核）**：CPython **3.14.7** / numba **0.66.0** / numpy **2.4.6**（原文写 0.67.0 / 2.5.2 有误，已订正；此后不必再手工维护，用 `python -c "import numba,numpy;print(numba.__version__,numpy.__version__)"` 现查）。
+> **当前状态**：v3 已落地（回归 **35/35**，v2↔v3 parity **位级一致**）；**消费接口原子化 L0 出口层已实施**（§6 U1.5-0）；v2 冻结可用；宏关键字实参分叉**待拍板**（§5.2）。
 > **实施依据**：v3 按《astv2升级.md》§0.5 架构结论实施——v2 的五条同类缺陷（P1-2/P1-15/P1-16/P1-17/P2-30）同一根因：**同一份 FunctionSpec 被 9 个解读点各自翻译，声明交得出、行为交不出**。v3 的出口不是逐条修，而是换架构：解读口径收敛为 `SearchSpace` 单一出口。
 
 ---
@@ -21,7 +22,7 @@
 | ② | **编译化** | 每列一次 AST 递归解释 | 每表达式**编译一次闭包链，N 列共享** |
 | ③ | **声明出口** | 声明被 9 个解读点各自翻译（gp v5/v6/v51、mcts v1/v2 跨代逐字复制） | `SearchSpace` = GP 采样器 / MCTS 动作表 / 验证闸的**单一来源**，引擎不再自行解读声明 |
 
-（第四转变「消费接口原子化」已立项为 U1.5 提案，见 §6——纯出口层重排，编译器本体不动。）
+（**第四转变「消费接口原子化」已落地（L0 出口层，2026-10-04）** —— `SearchSpace` 六出口 + `node_ops.py` 手术面 + `AstExpression` 自带手术；编译器 / parse 本体一行未动。L1 组合子（`CompiledExpr` / `SearchKit`）未做，见 §6 U1.5-0。）
 
 ### 1.3 边界原则：资产与策略分离
 
@@ -40,12 +41,18 @@
               │  import（当前指向 v2 顶层契约面，U2 阶段切换）
 引擎层    utils/ast/v2（冻结维护）      utils/ast/v3（主线，独立优化）
               │                              │
-              └──────── 求值位级 parity（25/25 回归守门）────────┘
+              └──────── 求值位级 parity（回归守门，35/35）────────┘
               │                              │
 资产层    utils/ast/core —— 零引擎依赖，单向消费
           functions.py（numba 内核逐字节同冻结 v2 + 组合型原语段）
-          declarations.py（89 原语声明 + 63 变量前缀 + beta 宏 + 分类表，纯数据）
+          declarations.py（88 原语声明 + 63 变量前缀 + beta/ts_var 宏 + 9 分类表，纯数据）
+
+【2026-10-04 新增】v3 出口面（U1.5-0，引擎本体之外）
+          SearchSpace 六出口 —— 造树/采样/变异/加权/换函数/验证
+          node_ops 手术面   —— sites/param_sites/replace/simplify（取代 surgery 私有名）
+          AstExpression     —— 身份面自带手术（消费端不再直接摸 tree）
 ```
+> 原语数以 `utils/ast/core/declarations.py` 的 `len(DECLARATIONS)` 为准（实测 **88**；原文 89 是 ts_var 转宏前的旧值）。分类 9 个，其中 `diagnostic` 1 个默认被 `SearchSpace` 隔离 → 默认可搜空间 **87** 个原语。
 
 ### 2.2 v3 文件图与数据流
 
@@ -53,10 +60,11 @@
 |------|------|
 | `errors.py` | 错误族单一基类 `DSLError`：DSLSyntaxError / DSLSecurityError / DSLParamError / ScopeError（`except DSLError` 一网打尽） |
 | `parse.py` | 安全 parse → **宏脱糖**（`_MacroExpander`，deepcopy 模板 + 形参替换）→ 契约闸（arity + 字面量值域，`_check_call_contract`） |
-| `registry.py` | frozen 声明（FuncSpec/VarSpec）+ `MACROS` 模板表 + `scalar_slots_of`/`validate_scalar`（镜像 v2 同名语义）+ `SearchSpace` |
+| `registry.py` | frozen 声明（FuncSpec/VarSpec/MacroTemplate）+ `MACROS` 模板表 + `scalar_slots_of`/`validate_scalar`（镜像 v2 同名语义）+ **`SearchSpace`（含六出口：arity / sample_params / resample_slot / sample_call / build_call / sample_function / siblings / violations / check）** + **造树原语 `make_var`/`make_const`/`make_call`**（U1.5-0 迁入） |
 | `compiler.py` | 闭包编译 + cs_* 提升（镜像 v2 resolver 语义）；门面 `eval_panel`/`evaluate` 签名与 v2 一致 |
 | `signature.py` | `canonical_key` / `subtree_keys`（结构签名，作用于**展开后的纯原语树**） |
-| `spec.py` | `AstExpression` 门面对象 + `make_var/make_const/make_call` 造树器 + LLM 语法出口 |
+| `node_ops.py` | **AST 手术面**（`walk/depth/expr_str/same/sites/param_sites/replace/simplify`）——P2-20 的替代解，取代旧消费端直取 `surgery.py` 私名名的局面（详见 U1.5 实施记录） |
+| `spec.py` | `AstExpression` 门面对象（身份面：**自带手术** `sites/param_sites/replace/simplify` + 惰性结构自省）+ LLM 语法出口；**造树器已于 U1.5 迁至 registry**，本模块只作同名转发 |
 
 ```
 表达式字符串
@@ -76,9 +84,11 @@ eval_panel：逐列复用闭包 → 终局 inf→NaN → ranked 剥外层 cs_ran
 | 版本 | 文件 | 行数 |
 |------|------|------|
 | v2 | descriptions / dsl / registry / resolver / runtime / spec / \_\_init\_\_ | **3046** |
-| v3 | errors / parse / registry / compiler / signature / spec / \_\_init\_\_ | **1330**（44%） |
+| v3（U0 落地时） | errors / parse / registry / compiler / signature / spec / \_\_init\_\_ | **1330**（44%） |
+| v3（+U1.5 接口原子化） | 上述 + `node_ops.py`，registry/spec/\_\_init\_\_ 增量 | **2111**（69%） |
 
 精简主因：resolver 层整体删除（cs 语义并入 compiler 的提升变换）+ 宏运行期路径（编译器/形参改名防线）消失。
+U1.5 接口原子化的增量（+781）几乎全是**新增出口**而非引擎本体：`node_ops` 手术面 279 行 + `SearchSpace` 六出口 91 行 + `AstExpression` 手术方法 26 行 —— 编译器 / parse 本体一行未动（性质与 U1.5 提案「纯出口层重排」一致）。
 
 ### 2.4 独立性红线
 
@@ -92,7 +102,7 @@ eval_panel：逐列复用闭包 → 终局 inf→NaN → ranked 剥外层 cs_ran
 
 | | v2 | v3 |
 |---|----|----|
-| 宏身份 | 编译后的**可调用**（`_compile_macro`，P1-13 装 Python 签名） | **AST 模板**（`MacroTemplate`，v3/registry.py L132-145） |
+| 宏身份 | 编译后的**可调用**（`_compile_macro`，P1-13 装 Python 签名） | **AST 模板**（`MacroTemplate` / `register_macro`，见 `v3/registry.py`） |
 | 注册表 | 与原语**共表** `FUNC_REGISTRY`（`macro_body` 字段标记） | **独立** `MACROS` 表；`FUNC_REGISTRY` 纯原语 |
 | 求值 | 宏调用与原语调用同一 `_eval_node`，运行期不可区分 | **运行期无宏**——parse 期脱糖为纯原语子树 |
 | 防线 | 注册期编译器 + 形参改名 `_mp_` 前缀 + 死参数拦截（P1-13） | 宏套宏注册期拒绝 + 展开期 arity/关键字拦截 + 展开产物过原语闸（smuggling 结构上不可能） |
@@ -113,7 +123,7 @@ eval_panel：逐列复用闭包 → 终局 inf→NaN → ranked 剥外层 cs_ran
 | `test_parity_macro_beta` 增补（ts_var 转宏对照 ×2） | v2 lambda 原语 vs v3 宏脱糖 **位级一致** |
 | `test_native_macro_seed_expansion_and_parity` | 自注册宏 `mom_ratio` vs 手写展开式**逐位一致** |
 | `test_macro_desugared_no_macro_node` | 展开后树中零宏节点残留 |
-| 回归套件整体 | **25/25 passed**（`python -m utils.ast.v3.regression_test`） |
+| 回归套件整体 | **35/35 passed**（`python -m utils.ast.v3.regression_test`；U1.5-0 新增 H 组 10 项，parity 组原样保留） |
 
 ---
 
@@ -121,8 +131,8 @@ eval_panel：逐列复用闭包 → 终局 inf→NaN → ranked 剥外层 cs_ran
 
 契约面 = "同一表达式 → 位级同结果"。守住它靠三条纪律：
 
-1. **一致的是语义，不是实现。** 宏 body/参数声明在 core 共享（已做到）；宏的调用语法契约（收不收 kw）属引擎自由度——但行使自由必须**同步改自己的语法出口**。反例即现存问题：v3 `spec.py` L115 统一宣传 `func(arg1, arg2, kw=val)`，但宏 parse 期拒绝 kw（§5.2）。
-2. **校验镜像 = 手工同步负债，挂账看管。** v3 `scalar_slots_of`/`validate_scalar`（registry.py L152-217）镜像 v2 `_build_call_rules`/`_validate_scalar_param`，同步机制 = parity 测试。**规矩：v2 侧校验规则再变（如 P1-17 类），必须同批带 v3 跑双回归。** 若镜像逻辑长到难维护，再把"声明→标量槽规则"推导上收 core（现在 50 行，不值得提前抽象）。
+1. **一致的是语义，不是实现。** 宏 body/参数声明在 core 共享（已做到）；宏的调用语法契约（收不收 kw）属引擎自由度——但行使自由必须**同步改自己的语法出口**。反例即现存问题：v3 `spec.py::grammar_spec_compact` 统一宣传 `func(arg1, arg2, kw=val)`，但宏 parse 期拒绝 kw（§5.2）。
+2. **校验镜像 = 手工同步负债，挂账看管。** v3 `scalar_slots_of`/`validate_scalar`（`v3/registry.py`）镜像 v2 `_build_call_rules`/`_validate_scalar_param`，同步机制 = parity 测试。**规矩：v2 侧校验规则再变（如 P1-17 类），必须同批带 v3 跑双回归。** 若镜像逻辑长到难维护，再把"声明→标量槽规则"推导上收 core（现在 50 行，不值得提前抽象）。
 3. **新原语/宏一律先进 core。** 禁止在 v3/registry 里直接注册新原语——那会让 core 不再是完整声明源，"两版一致"范围缩水且 parity 测不到。哪天出现 v3 需要、v2 给不了的原语，那是 v2 该退役的信号，不是分叉的理由。
 
 **终点**：v3 验证成熟 → 硬删 v2（注释留痕 + 迁移表，不留别名）→ core 资产长存。收敛方向 = 一个引擎 + 一份资产。
@@ -139,9 +149,12 @@ eval_panel：逐列复用闭包 → 终局 inf→NaN → ranked 剥外层 cs_ran
 | D2 | 非法窗口报错指向 `beta(CLOSE, VOLUME, 0)` | 报宏名 `'beta'` | 报展开后原语名 `'ts_cov'` | 语义等价，定位粒度不同 |
 | D3 | 宏内省 API `is_macro` / `list_macros` / `macro_to_str` | 有 | 无（直接查 `MACROS` dict，`MacroTemplate` 自带元数据） | 接口形态变化，消费方自查 |
 | D4 | 错误族 | `DSLSecurityError` / `DSLSyntaxError` | 增 `DSLError` 基类 + `DSLParamError` / `ScopeError` | 消费端建议 `except DSLError` |
-| D5 | `evaluate` 1D 的 inf 政策 | **保留 inf**（P2-28 现状） | **同样保留 inf**（compiler.py L342 明确同语义） | v3 忠实镜像，**P2-28 未被 v3 解决**，仍挂账 |
+| D5 | `evaluate` 1D 的 inf 政策 | **保留 inf**（P2-28 现状） | **同样保留 inf**（`v3/compiler.py::evaluate` 明确同语义） | v3 忠实镜像，**P2-28 未被 v3 解决**，仍挂账 |
 | D6 | 宏结构签名 | 宏调用以宏名参与结构 | 展开后以原语组合参与（与手写展开式同签名） | 特性：去重更干净 |
 | D7 | 宏参数错误时机 | parse 期（P1-17 后） | parse 期（展开器 + 展开后契约闸） | 一致 |
+| **D8** | **AST 手术面** | 无公共面；消费端直取 `utils/ast/surgery.py` 的 **8 个私有名**（14 模块当契约用） | `v3/node_ops.py` 公共契约面（8 个公共名）；**两处更强**：`param_sites` 按声明 `data_args` 判参数位（修 P2-10）、`replace` 内置 deepcopy + `fix_missing_locations`（修 P2-15） | 新旧并存：`surgery.py` 保留为旧消费端过渡件（随 U2 退役）；约 40 行 `simplify` 规则**有意不同步维护** |
+| **D9** | **造树原语位置** | `v2/spec.py` 定义 `make_var/make_const/make_call` | 迁至 `v3/registry.py`（声明层持有"怎么造"），**顶层导出路径不变** | 位置调整，非破坏性；`make_call` 内部改走 `SearchSpace.check_call` 过 arity 闸 |
+| **D10** | **`AstExpression` 入口宽度** | 基类**不含**求值方法（由子类实现） | 直接带 `evaluate/evaluate_panel/evaluate_ranked` + 手术方法，且**接受裸子树节点**（造树产出可直接包成身份对象） | 消费端 `factor/v6`·`signals/v5` 的 `FactorExpression(AstExpression)` 可简化；回溯兼容（`from_tree` 仍在） |
 
 ### 5.2 待拍板：宏关键字实参（阻塞 U1）
 
@@ -149,14 +162,18 @@ eval_panel：逐列复用闭包 → 终局 inf→NaN → ranked 剥外层 cs_ran
 
 | 方案 | 内容 | 代价 | 后果 |
 |------|------|------|------|
-| **A（对齐 v2）** | `_MacroExpander` 把 kw 按形参名映射回位置（`d=60` → `args[2]`），约 10 行；翻掉 `test_macro_arity_and_kw_rejected_at_parse` 的 kw 断言 | 小 | v2 历史写法零迁移；语法出口 L115 不用动，自洽 |
+| **A（对齐 v2）** | `_MacroExpander` 把 kw 按形参名映射回位置（`d=60` → `args[2]`），约 10 行；翻掉 `test_macro_arity_and_kw_rejected_at_parse` 的 kw 断言 | 小 | v2 历史写法零迁移；`grammar_spec_compact` 不用动，自洽 |
 | **B（维持拒绝）** | 代码不动；`spec.py` 语法出口对宏标注"仅位置实参"；迁移表记录此差异 | 更小 | LLM/手写历史表达式中的 `beta(..., d=60)` 在 v3 明确报错（非静默） |
 
 两案都消除"语法出口宣传 kw、宏却拒绝"的内部矛盾；差别只在**兼容旧写法**还是**收窄语法面**。
 
-### 5.3 文档过期点（现存，顺手修）
+### 5.3 文档过期点
 
-- `AGENTS.md` 技能路由表仍指向 `utils/ast/v2/functions.py`——该文件已随 `b5ba369` 删除，应改为 `utils/ast/core` + 对应版本引擎。
+- [x] `AGENTS.md` 技能路由表指向 `utils/ast/v2/functions.py`（该文件已随 `b5ba369` 删除）—— **2026-10-04 已修**：DSL 行改指 `utils/ast/AI.md` + `v3/__init__.py`，另加一行「原语声明数据 / numba 内核 → `utils/ast/core/`」；快速导入改 v3；新增「AST 引擎双轨状态」表（v2 冻结 / v3 即将转主线）与「§7 声明解读权归引擎」（SearchSpace 六出口对照表 + rng 顺序红线）。措辞保留「即将」——消费端尚未切换。
+- [x] `utils/ast/AI.md` 缺 v3 章节 —— **2026-10-04 已补**「v3 手术面」节，并给 `surgery.py` 补定性（旧消费端过渡件）。
+- [x] 本文件 §2.2 文件图 / §2.3 代码量未含 `node_ops.py` —— **2026-10-04 已补**。
+- [x] **全文行号引用腐化**（`registry.py L152-217` / `spec.py L115` / `compiler.py L342` / `v3/registry.py L132-145`）—— **已去腐化**：改为符号引用（`函数名::` 或模块名 + 函数名）。行号是这类文档的头号腐化源，改动代码即失效。
+- [x] **写死数字失真** —— 环境版本（numba 0.67.0→**0.66.0**、numpy 2.5.2→**2.4.6**）、原语数（89→**88**）、回归数（25/25→**35/35**）、契约面名字数（约 40→**47**）已按实测订正，并注明「以代码为准，现查不手写」。
 
 ---
 
@@ -168,15 +185,15 @@ eval_panel：逐列复用闭包 → 终局 inf→NaN → ranked 剥外层 cs_ran
 - [x] adapters.py 并入 functions.py（同日追加，模块十二「组合型原语」；解析退化为 `.functions` 单源，core 收敛为两文件；v2 44/44 + v3 25/25 双回归绿）
 - [x] [实验] ts_var 原语→宏（同日追加，v3 先行）：core 声明 89→88 + `TS_VAR_MACRO`；v2 冻结层保留 lambda 原语形态作 parity 对照（`_MACRO_EXPRS` 增 2 表达式锁定位级一致）；签名合并 `ts_var(...) ≡ ts_std(...)**2`，volatility 池腾出冗余名额。判定判据：body 纯组合即宏位，原语位只留给独立算法/外部绑定（logret/reg_* 因独立语义或 regression 未注册而保留原语位）
 - [x] v3 引擎全量：parse 脱糖 / 契约闸 / 闭包编译 / cs 提升 / SearchSpace / 签名
-- [x] parity 红线：25/25（`python -m utils.ast.v3.regression_test`）
+- [x] parity 红线：25/25（`python -m utils.ast.v3.regression_test`）—— *此处为 U0 落地时的历史值，U1.5-0 后扩至 **35/35**，parity 组本身未变*
 - [x] 顶层契约面：消费端一律 `from utils.ast.v3 import ...`，子模块属内部实现
 
 ### U1 契约面收口（前置：§5.2 拍板）
 
 - [ ] 宏 kw：按拍板结果实施方案 A 或 B
-- [ ] 语法出口与实现自洽（L115 与宏 kw 行为一致）
-- [ ] `AGENTS.md` 过期引用修正（§5.3）
-- [ ] 验收：回归 25/25 维持；kw 若走方案 A，补"kw 与位置实参等价"位级断言
+- [ ] 语法出口与实现自洽（`spec.py::grammar_spec_compact` 与宏 kw 行为一致）
+- [x] `AGENTS.md` 过期引用修正（§5.3）—— **2026-10-04 已修**（另附 `utils/ast/AI.md` v3 章节）
+- [ ] 验收：回归维持绿（现 **35/35**，U1.5-0 已扩到 10 项）；kw 若走方案 A，补"kw 与位置实参等价"位级断言
 
 ### U1.5 消费接口原子化（三层原子模型 · 提案 · U1.5a 先行，U1.5b 并入 U2 批次）
 
@@ -195,7 +212,7 @@ L2 角色门面   回测门面、搜索注入、LLM 语法出口 —— 只用 L
 
 **"脱离现有消费约束"的准确含义**：不是无视现存消费方（signals/v5、factor/v6 是主线，必须继续零适配层直连），而是 **L0 的设计词汇表里不出现任何消费方角色**——原子按引擎本征语义命名（树进树出、数据进数组出、签名进指纹出）。现存消费方迁移到 L1/L2；未来消费形态从 L0 自由拼装自己的 L1/L2。
 
-**现状缺口**（接口层残影）：顶层 `__all__` 平铺约 40 名，四类消费角色各自拼装——signals/factor 拿散装动词自行编排；gp/mcts 四个能力四个来源（SearchSpace + FuncSpec 布局 + make_* + canonical_key）；constraints 穿透 registry 内部。解读口径已收敛（SearchSpace），消费动作仍散装。
+**现状缺口**（接口层残影）：顶层 `__all__` 平铺 **47 名**（实测 `len(v3.__all__)`，U1.5-0 后由 40 增至 47 —— 增的 7 个即手术面 `walk/depth/expr_str/same/sites/param_sites/replace/simplify` 中的 8 个去掉未导出项后的净增），四类消费角色各自拼装——signals/factor 拿散装动词自行编排；gp/mcts 四个能力四个来源（SearchSpace + FuncSpec 布局 + make_* + canonical_key）；constraints 穿透 registry 内部。解读口径已收敛（SearchSpace），消费动作仍散装。
 
 **L0 原子盘点**（七成已就位）：
 
@@ -205,7 +222,8 @@ L2 角色门面   回测门面、搜索注入、LLM 语法出口 —— 只用 L
 | compile / eval | `compile_expr` / 闭包链 | 已纯 |
 | signature | `canonical_key` / `subtree_keys` | 已纯（零内部依赖） |
 | sample / validate | `SearchSpace` 方法 | 已对象化 |
-| make_* | `make_var` / `make_const` / `make_call` | 已纯 |
+| make_* | `make_var` / `make_const` / `make_call` | 已纯（U1.5-0 迁至 registry，导出路径不变） |
+| **surgery** | **`v3/node_ops.py`**（U1.5-0 新增，**本次补入清单**） | 已纯：`sites`/`param_sites`/`replace`/`simplify`/`walk`/`depth`/`expr_str`/`same` —— 取代 `surgery.py` 私有名被 14 模块当契约用的局面 |
 | register | **三张模块级全局表**（FUNC_REGISTRY / MACROS / _VAR_REGISTRY） | **唯一待重构件** → `Registry` 对象 + `DEFAULT` 实例保兼容；注册收敛为**一个原子** `add_callable(name, 载荷=内核|组合|宏)`，共享命名/分类/描述权威校验 |
 
 **Registry 对象化的实证收益**（含金量最高的 L0 动作）：回归测试 `register/unregister` 全靠 try/finally 兜底（单例全局态的伤口实证）；GP 实验性自定义原语会全局污染；多池并行 / 可复现快照无从谈起。对象化后三者白拿。
@@ -241,11 +259,35 @@ L2 角色门面   回测门面、搜索注入、LLM 语法出口 —— 只用 L
 
 **拍板项**：
 
-- [ ] CompiledExpr 先行（U1.5a）是否批准——向后兼容、独立可回退、不动引擎
+- [ ] CompiledExpr 先行（U1.5a）是否批准——**2026-10-04 用户选择「先做出口层，暂不做组合子」**，故未实施，仍待批
 - [ ] SearchKit 注入改造（U1.5b）是否与 U2 同批执行
 - [ ] Registry 对象化是否立项（U2 后独立批次；不立项则维持全局表 + try/finally 纪律）
+- [x] **手术面（`node_ops`）升为 L0 原子** —— 2026-10-04 已实施并追认（见 U1.5-0）；理由：P2-20 实锤（8 个私有名 × 14 模块被当契约用），不建公共面则每轮消费端迁移都要重踩一遍
 
-**验收**：回归 25/25 维持；四类消费角色各自 import 面收敛为 ≤1 个原子入口；gp/mcts 单测可用替身 kit 注入；（若 Registry 立项）测试无 try/finally 注册清理、实验池隔离可演示。
+**验收**：回归维持绿（**现状 35/35**）；四类消费角色各自 import 面收敛为 ≤1 个原子入口；gp/mcts 单测可用替身 kit 注入；（若 Registry 立项）测试无 try/finally 注册清理、实验池隔离可演示。
+
+#### U1.5-0 已实施（2026-10-04）：出口层原子化，**未触及 L1**
+
+用户在「不急迁移 gp v51 / mcts v2（两引擎后续还要大改）」的前提下批准先做引擎侧出口层。**实施范围与原提案的偏差需记录在案**：
+
+| 原提案（L1 组合子） | 本次实际 | 判定 |
+|---|---|---|
+| `CompiledExpr` = AstExpression 原地升格（惰性派生 + 缓存 + `__eq__/__hash__`） | **未做**（仅给 AstExpression 加了手术方法与裸子树接收） | U1.5a 未批准，保留待办 |
+| `SearchKit(scope_spec)` 注入 | **未做** | U1.5b，随 U2 同批 |
+| Registry 对象化 | **未做** | 仍按原计划 U2 后独立批次 |
+| L0 `sample` 原子（提案只写「已对象化」，无方法清单） | `SearchSpace` 六出口：`sample_call` / `build_call` / `resample_slot` / `sample_function` / `siblings` + 既有 `sample_params` | **本次核心交付** |
+| L0 `make_*`（提案已纯，未指明模块） | 从 `spec.py` **迁至 `registry.py`**（声明层持有「怎么造」），顶层导出路径不变 | 位置调整 |
+
+**方案外新增（P2-20 的替代解，须并入 L0 原子盘点）**：`v3/node_ops.py` 手术面。
+提案的 L0 原子清单（parse / compile / eval / signature / sample / validate / make_\* / register）**不含手术面**，而实测显示消费端 8 个 surgery 私有名被 14 个模块当契约用（`astv2升级.md` P2-20）。本轮以 v3 公共契约面取代，**不修改 `surgery.py`**（旧消费端仍在用，随 U2 迁移一并退役）：
+
+- 两处刻意强于旧实现：**`param_sites` 按声明 `data_args` 判参数位**（修 P2-10：float 标量位不再裸奔）、**`replace` 内置 deepcopy + `fix_missing_locations`**（修 P2-15：不再污染来源树 / 编译失败）。
+- 约 40 行 `simplify` 规则与 `surgery._simplify_ast` **有意并存**，不做同步维护。
+- 开发中实测并修掉一处真 bug：`simplify` 初版 `for child: _rewrite(child)` 丢弃递归返回值，子树化简结果从未回填父节点 field（`(x*1)+0` 化简不掉），已由 `test_simplify_keeps_semantics` 锁住。
+
+**新增红线（写进 AGENTS.md §7）**：`sample_call` 的 rng 消耗顺序（`data_vars`不耗rng → 数据子树 → 标量槽）与旧 `gp/v51/tree_gen.py:_build_call_args` 逐行一致，是未来迁移做到「同 seed 逐位复现」的前提 —— **改它等同破坏复现性，属破坏性变更**。
+
+**回归**：25/25 → **35/35**（新增 H 组 10 项，含 P2-10 / P2-15 针对性断言与一条消费面端到端闭环模板）。parity 组原样保留，故「求值逐位一致」这条主线未受影响。
 
 ### U2 消费端切换（v3 转主线）
 
@@ -305,6 +347,8 @@ L2 角色门面   回测门面、搜索注入、LLM 语法出口 —— 只用 L
 |------|------|------|
 | 校验镜像漂移（纪律 2 的负债） | 中 | parity 套件 + "v2 规则变更同批带 v3"规矩；长期可选上收 core |
 | v3-only 声明侵蚀 core 唯一源 | 中 | 纪律 3 写入评审清单 |
+| **双手术面并存漂移**（`v3/node_ops.py` 与 `utils/ast/surgery.py` 各一份 `simplify`/`replace`/`collect_replaceable`） | 中 | **有意为之**（v3 不背过渡层依赖）；缓解=纪律「只改 v3 侧、surgery 冻结不修」，surgery 随 U2 消费端迁移整体退役；若 U2 延期过久，**两边的简化规则会分叉**，届时的判定是「以 v3 为准，surgery 保持最后已知状态」 |
+| **`sample_call` rng 顺序被后人"优化"** | 中 | 已写进 `AGENTS.md` §7 红线 + 本档 U1.5-0；改它等同破坏同 seed 复现，须视为破坏性变更并在本文档记痕 |
 | kw 历史写法迁移炸点 | 低 | 明确报错非静默；U1 拍板后迁移表给改写样例 |
 | numba 首次 JIT（core 缓存路径与旧 v2 不同，首次调用重编译一次） | 低 | 已实测确认仅首调受影响，热态一致 |
 | P2-28 镜像保留（`evaluate` 1D 保留 inf） | 低 | 非新增问题；挂账在《astv2升级.md》，v3 不扩大 |
@@ -314,5 +358,6 @@ L2 角色门面   回测门面、搜索注入、LLM 语法出口 —— 只用 L
 ## 附：本文件与其他文档的关系
 
 - 《astv2升级.md》：v2 问题册与升级路线（**继续有效**，其中 §0.5 根因分析是 v3 的立项依据；v3 落地后其 Phase 2+ 待办需按本文 U1-U3 重新归位）
-- `utils/ast/AI.md`：API 速查（当前仍以 v2 为主，U3 重写）
+- `utils/ast/AI.md`：API 速查（**已补 v3 手术面章节 + surgery 定性 · 2026-10-04**；整体仍以 v2 为主，U3 时重写为 core + v3 双层说明）
+- `AGENTS.md`：主线路由（**已补 AST 双轨状态表 + §7 声明解读权归引擎 · 2026-10-04**；措辞「v3 即将转入主线」，转正时机待消费端切换完成后改）
 - `utils/ast/v2/审核报告.md`：v2 冻结前审核记录（历史存档）

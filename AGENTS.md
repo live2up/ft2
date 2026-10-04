@@ -2,7 +2,7 @@
 
 > AI 助手自动加载。**根据任务领域，按需读取对应模块的 AI.md 以获取最新 API 速查、架构图和参数说明。**
 >
-> **版本：v5 | 更新日期：2026-09-17**
+> **版本：v6 | 更新日期：2026-10-04**
 
 ## 按需读取规则
 
@@ -15,11 +15,28 @@
 | GP 遗传编程（v51 组件化引擎） | `utils/gp/AI.md` |
 | MCTS 蒙特卡洛树搜索（v2 统一架构） | `utils/mcts/mcts架构.md` |
 | 搜索契约 / orchestrator 编排 / 因子归档 | `utils/search/__init__.py` + `utils/search/规范架构.md` |
-| DSL 原语 / AST 解析 / 变量注册 | `utils/ast/v2/functions.py` + `utils/ast/v2/spec.py` |
+| DSL 原语 / AST 解析 / 变量注册 / **AST 引擎（v3 即将转主线）** | `utils/ast/AI.md` + `utils/ast/v3/__init__.py` |
+| 原语声明数据 / numba 内核（版本中立资产） | `utils/ast/core/declarations.py` + `utils/ast/core/__init__.py` |
 | 多模块交叉（如 信号回测→报告输出） | 按依赖顺序读取多个 AI.md |
 
 > `utils/` 各子模块（gp/mcts/search/ast）均有独立文档。
-> **新探索统一走 v6 评估硬件 + v51 GP / v2 MCTS**，v5 冻结仅维护兼容，v4 已归档，v3 已删除。
+> **新探索统一走 v6 评估硬件 + v51 GP / v2 MCTS + AST v3**；GP v5/v6 与 MCTS v1 冻结仅维护兼容，GP v4 已归档、GP v3 已删除（此处版本号均指 GP/MCTS 家族，与 AST v3 无关）。
+
+### AST 引擎双轨状态（2026-10-04 定）
+
+| | `utils/ast/v2` | `utils/ast/v3` |
+|---|---|---|
+| 定位 | **冻结保留**（求值逐位一致，parity 红线锁定） | **即将转入主线** |
+| 求值模型 | 每列一次 AST 递归解释 | 每表达式编译一次闭包链，N 列共享 |
+| 宏 | 求值期特殊路径 | parse 期展开为普通子树（求值链无宏节点） |
+| 声明 | `FunctionSpec` 可变、9 处解读点 | frozen dataclass + `SearchSpace` 单一出口 |
+| 错误 | 三足鼎立 | 单一基类 `DSLError` |
+| 手术面 | 无（消费端直取 `surgery.py` 私有名） | `v3/node_ops.py` 公共契约面 |
+
+- **新代码 / 新探索一律写 v3**：`from utils.ast.v3 import ...`（经顶层契约面；`v3/<子模块>` 属内部实现，随版本变动）。
+- **消费端尚未迁移，属已知待办**：`gp/v51` · `mcts/v2` · `factor/v6` · `signals/v5` 仍 import v2 —— 迁移刻意后置（两搜索引擎后续还要大改）。**不要在它们仍连 v2 时替它们改**，新写的消费端代码才走 v3。
+- **版本中立资产在 `utils/ast/core`**（numba 内核 + 原语声明 + 变量 + 宏数据），v2/v3 共用同一内核 —— **引擎可换代，原语不换代**。新增原语改 `core/declarations.py`，两代引擎自动同步。
+- **求值逐位一致由回归锁定**：`utils/ast/v3/regression_test.py`（含 v2↔v3 `tobytes` 对比）。改 v3 求值语义必须先跑它。
 
 ## 技能入口（工作流路由，与 AI.md 互补）
 
@@ -64,8 +81,11 @@ from utils.search import (
 )
 from utils.search import orchestrator  # relay() GP↔MCTS 互喂种子
 
-# ── DSL 基础设施（消费端一律经 utils.ast.v2 顶层 — 版本边界契约面） ──
-from utils.ast.v2 import register_function, register_variable, evaluate
+# ── DSL 基础设施（消费端一律经 utils.ast.v3 顶层 — 版本契约面） ──
+from utils.ast.v3 import (
+    parse_expression, eval_panel, register_function, register_variable,
+    register_macro, AstExpression, SearchSpace,
+)
 
 # ── Notebook 报告 ──
 from notebook import Notebook
@@ -90,7 +110,8 @@ from notebook import Notebook
   - 范例：`register_shortable` / account 层 `register_contract` **硬删除**（grep 确认业务代码零调用 → `[删除]` 留痕 + 迁移表 → 探针重跑逐位一致；同时给出"构造期声明"替代入口 —— `future_config['contracts']` / `account_type` 分流）；反面：`price_tick` / `exchange` 死字段**选择不删**（删了会破坏 `core/AI.md` 的示例调用写法）
 - **原语命名：一个语义一个名字，不留别名**（2026-09-14）
   - 别名与主名共享同一实现，却在 GP 权重池内各占 1 个名额 → 同一函数被**变相加权**；且 GP 会采出语义等价、名字不同的表达式，污染结构签名去重
-  - 处置 = **硬删除 + 注释留痕**：删除注册处**必须写清删除原因与迁移指引表**（范式见 `utils/ast/v2/registry.py` 的"旧名别名"段），旧代码按表改名**逐步迁移**
+  - 处置 = **硬删除 + 注释留痕**：删除注册处**必须写清删除原因与迁移指引表**（范式见 `utils/ast/v3/registry.py`；历史遗留段见冻结的 `utils/ast/v2/registry.py:854`），旧代码按表改名**逐步迁移**
+  - 原语声明改 `utils/ast/core/declarations.py`（版本中立），**不要**直接写进 v2 或 v3 的注册代码
   - **禁止**做运行时别名解析（保留任何后门都会让"减少调用面"落空）；**新增原语时禁止再注册旧名兼容别名**
 - **搜索范围：一份声明、两档表达、双道闸**（2026-09-14，契约7 见 `utils/search/规范架构.md` §8）
   - 范围统一用 `ScopeSpec`（`utils/ast/constraints.py`，零引擎依赖）：**分类 → 细分原语** 两层；两种形态——分层式（`categories=`）与扁平式（原语列表，分类自动归属）；**权重可省略**（省略即集合档，供 MCTS 等非概率引擎消费）
@@ -154,7 +175,7 @@ def stateful_engine(data, buy, sell):
 
 ### 4. 能主线就用主线
 
-ft2 已有功能的不要手写。主线版本：`core`（v3）、`signals.v5`、`factor.v6`、`utils.gp.v51`、`utils.mcts.v2`。
+ft2 已有功能的不要手写。主线版本：`core`（v3）、`signals.v5`、`factor.v6`、`utils.gp.v51`、`utils.mcts.v2`、`utils.ast.v3`。
 
 ```python
 # 好 — 用现成函数
@@ -180,6 +201,7 @@ from signals.v5 import stateful_signal, SigEngine
 from factor.v6 import FacEngine, FactorExpression
 from utils.gp.v51 import GPEngineV51
 from utils.mcts.v2 import MCTSEngine
+from utils.ast.v3 import parse_expression, eval_panel, AstExpression
 from utils.search import SeedSpec, SearchReport, ExpressionRecord, InMemoryArchive
 
 # 坏 — 多层 import 跳转
@@ -187,19 +209,40 @@ from signals.v5.expression import stateful_signal
 from signals.v5.engine import SigEngine
 from factor.v6.expression import FactorExpression
 from utils.gp.v51.engine import GPEngineV51
+from utils.ast.v3.dsl import parse_expression
 ```
 
-**版本边界（2026-09-29 定）**：AST 引擎消费端**一律经 `utils.ast.v2` 顶层**导入——`v2/__init__.py` 是版本契约面，`v2/<子模块>`（dsl / spec / registry / resolver / …）属内部实现，随版本变动。
-唯一例外：需触碰**私有件**（`_persist` / `_MACRO_NAMESPACE` 等顶层不导出者）的内部测试，可走子模块路径。
+**AST 版本边界（2026-10-04 更新）**：AST 引擎消费端**一律经 `utils.ast.v3` 顶层**导入——`v3/__init__.py` 是版本契约面，`v3/<子模块>`（parse / compiler / registry / node_ops / signature / spec）属内部实现，随版本变动。
+唯一例外：需触碰**私有件**的内部测试，可走子模块路径。
+**新代码不得再 import v2**；`v2` 已冻结，其顶层路径仅供尚未迁移的旧消费端（`gp/v51`·`mcts/v2`·`factor`·`signals`）继续使用。
 
 ```python
-# 好 — 顶层版本契约面（未来切 v3 只改此处一处）
-from utils.ast.v2 import parse_expression, FUNC_REGISTRY, register_function
+# 好 — 顶层版本契约面（未来切 v4 只改此处一处）
+from utils.ast.v3 import parse_expression, eval_panel, SearchSpace
 
 # 坏 — 子模块深路径（内部实现的物理布局）
-from utils.ast.v2.dsl import parse_expression
-from utils.ast.v2.registry import FUNC_REGISTRY
+from utils.ast.v3.parse import parse_expression
+
+# 坏 — 新代码 import 冻结的 v2
+from utils.ast.v2 import parse_expression
 ```
+
+### 7. 声明解读权归引擎（2026-10-04，AST v3 消费面铁律）
+
+**消费端不许自己读 `FuncSpec` 字段推导采样**。一律经 `SearchSpace` 六出口：
+
+| 需求 | 用 | 不要手写 |
+|---|---|---|
+| 造一棵调用 | `space.build_call(name, rng, subtree=...)` | 遍历 `data_vars` + `param_pool` + `param_ranges` |
+| 采全部标量槽 | `space.sample_params(name, rng)` | `rng.choice(spec.param_pool)` |
+| 改一个参数（变异） | `space.resample_slot(name, slot, rng)` | 自己数「pool 起点 / ranges 起点」偏移 |
+| 采函数名（加权） | `space.sample_function(rng, weights=...)` | 自己遍历 `FUNC_CATEGORIES` 合成权重 |
+| 换同元数函数 | `space.siblings(name)` | 自己遍历注册表比 arity |
+| 范围验证 | `space.check(tree)` / `violations(tree)` | 自己判变量闭集 / diagnostic 隔离 |
+
+手术面同理：改树用 `v3/node_ops`（`sites` / `param_sites` / `replace` / `simplify`），**不要** import `utils/ast/surgery.py` 的私有名（那是旧消费端过渡件，见 `utils/ast/AI.md`）。
+
+**`sample_call` 的 rng 消耗顺序是兼容基线**（`data_vars`不耗rng → 数据子树 → 标量槽），与旧 `gp/v51/tree_gen.py:_build_call_args` 逐行一致 —— 改它等同破坏同 seed 复现，属破坏性变更。
 
 ### 6. 调用链不超过 2 层
 
