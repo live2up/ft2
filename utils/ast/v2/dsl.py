@@ -719,7 +719,7 @@ def cross_sectional_rank(vals: np.ndarray) -> np.ndarray:
     vals = np.asarray(vals, dtype=float)
     if vals.ndim != 2:
         return vals
-    from .functions import _cs_rank_core
+    from utils.ast.core.functions import _cs_rank_core
     return _cs_rank_core(vals)
 
 

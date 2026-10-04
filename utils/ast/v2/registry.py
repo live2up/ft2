@@ -42,7 +42,8 @@ ast v2 架构总览（★ = 本文件；[N] = 层号，与调用顺序无关）
     · 宏体求值复用 dsl._eval_node（方案C）——不 exec 编译，故与 DSL 同一份算子语义
     · 延迟导入：_compile_macro / _validate_macro_body 在函数体内 import dsl，
       否则与 dsl→registry 形成循环
-    · `from .functions import *` 不带下划线名 → 21 个 _feature_* 需显式 import
+    · [调整] 2026-10-04: 内核唯一源 = utils/ast/core/functions.py（v2/functions.py
+      已删除）；`import *` 不带下划线名 → 21 个 _feature_* 需显式 import
 
 =============================================================================
 【二】函数结构关系 —— 1 个主入口 + 5 组配套
@@ -135,13 +136,11 @@ import numpy as np
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-# 取原语函数用于注册（方案C 后不再用作 exec namespace——宏体已复用 dsl._eval_node）
-from . import functions as _functions_mod
-# [新增] 2026-09-14 描述集中表（智能体/人的语义出口；register 内兜底合并）
-from .descriptions import DESCRIPTIONS
-from .functions import *  # noqa: F401,F403  导入原语函数名 (ts_mean/ts_cov/...)
+# [调整] 2026-10-04: 内核唯一源迁至 utils/ast/core/functions.py,
+#   v2/functions.py 已删除 —— 引擎(注册表)单向消费 core 原语层
+from utils.ast.core.functions import *  # noqa: F401,F403  导入原语函数名
 # [修复] 2026-07-15 import * 不导入 _ 开头的名字, 需显式导入特征函数
-from .functions import (
+from utils.ast.core.functions import (
     _feature_rsi, _feature_atr, _feature_atr_sma, _feature_bbwidth,
     _feature_stddev, _feature_adx, _feature_cci, _feature_macd,
     _feature_trima, _feature_ema, _wilder_smooth, _feature_tsf,
@@ -149,6 +148,8 @@ from .functions import (
     _feature_natr, _feature_var, _feature_linearreg,
     _feature_vol_ratio, _feature_amt_ratio,
 )
+# [新增] 2026-09-14 描述集中表（智能体/人的语义出口；register 内兜底合并）
+from .descriptions import DESCRIPTIONS
 
 
 # ============================================================
