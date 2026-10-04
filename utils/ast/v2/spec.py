@@ -486,6 +486,50 @@ def _functions_block() -> str:
     return '\n'.join(lines)
 
 
+def _call_skeleton(name: str) -> str:
+    """[新增] 2026-10-04 由声明渲染原语的**调用骨架** `name(实参槽...)`，供 LLM 出口。
+
+    为什么需要（astv2升级.md P3「`grammar_spec_compact` 是真正喂 LLM 的出口」）：
+      出口原先只列函数名，**完全不携带 arity / 依赖哪个变量**。LLM 只能猜：
+      `vol_ratio` 曾是 4 参 `vol_ratio(CLOSE,VOLUME,d1,d2)`，P1-16 删死形参后
+      变 3 参 `vol_ratio(VOLUME,d1,d2)` —— 出口无从体现，LLM 猜错即被解析期
+      arity 闸拒（2026-10-04 P1-2 上线后是「明确报错」，但仍属试错）。
+
+    槽名**直接取 `spec.call_rules[1]`**（registry 注册期由声明生成的那份，
+    与 P1-2/P1-17 双闸同一份真相）⇒ 语义名而非泛化 dN：
+      `macd(x, fast, slow, signal)` · `amt_ratio(amount, short, long)`
+    数据槽用 `x / y / z / x4…`（与 `registry._infer_params` 的推导同构）。
+    ⚠️ **多数据槽必须用互不相同的占位符**：若都写 `x`，LLM 会照抄成
+      `granger_f(CLOSE, CLOSE)` / `max(CLOSE, CLOSE)` —— 实测那样会**恒退化**
+      （granger_f 全 NaN、max 退化为逐元素比较），比 arity 错更难察觉。
+    无声明槽名时（call_rules 缺失，旧热注册件）回落 dN。
+
+    [成本] 每个原语约 +6~18 字符；90 个合计约 +0.8 KB，相对 1.8 KB 基线 +42%。
+    这是**主动用 token 换正确率**——出口本就是为正确性存在的，不是为省 token。
+    """
+    from .registry import FUNC_REGISTRY, spec_param_layout
+    spec = FUNC_REGISTRY.get(name)
+    if spec is None:
+        return name
+    n_data, n_pool, n_rng = spec_param_layout(spec)
+
+    # 数据槽：data_vars 的小写变量名；否则 x/y/z/x4…（与 _infer_params 同构）
+    if spec.data_vars:
+        slots = [v.lower() for v in spec.data_vars]
+    else:
+        slots = [('x', 'y', 'z')[i] if i < 3 else 'x%d' % (i + 1)
+                 for i in range(max(n_data, 0))]
+
+    # 标量槽：优先 call_rules 的声明槽名，退化才用 dN
+    rules = getattr(spec, 'call_rules', None)
+    if rules and len(rules) > 1 and rules[1]:
+        slots.extend(pname for pname, _rule in rules[1])
+    else:
+        slots.extend('d%d' % (i + 1) for i in range(n_pool))
+        slots.extend(pr.name for pr in (spec.param_ranges or ()))
+    return '%s(%s)' % (name, ', '.join(slots)) if slots else name
+
+
 def grammar_spec_compact() -> str:
     """返回紧凑版语法规格 (减少 token)。
 
@@ -493,6 +537,11 @@ def grammar_spec_compact() -> str:
       （NameError；因 utils/llm 零引用而未被触发——属于"死了的 bug"）。
     [重构] 2026-09-14（A 方案）：函数清单按 **category（8 场景分类 + diagnostic）**
       分组——组名与 `category_weights` / `weights` 的键同名，LLM 输出可直接使用。
+    [新增] 2026-10-04：函数名改渲染为**调用骨架**（带 arity 与依赖变量，见
+      `_call_skeleton`）。原出口只列名字，LLM 无法知道 `vol_ratio` 是 3 参、
+      `atr` 依赖 HIGH/LOW/CLOSE —— P1-2 的 arity 闸上线后，猜错即报错。
+      消费方（`utils/llm/prompts.py` / `factor/v5/llm/prompts.py`）均把本函数
+      **拼进 prompt 文本**，无结构化解析 ⇒ 格式变更为纯增量。
     """
     from .registry import CATEGORY_TITLES, FUNC_CATEGORIES, FUNC_REGISTRY, VAR_CATEGORIES
 
@@ -505,11 +554,12 @@ def grammar_spec_compact() -> str:
         "Variables: ALL_CAPS, window param: d",
         "",
         f"## Functions ({len(FUNC_REGISTRY)} total, by search category)",
+        "# 形如 name(实参槽...)：x=待生成子表达式, dN=第N个窗口, 其余=声明参数名",
     ]
     for cat in CATEGORY_TITLES:
         names = sorted(FUNC_CATEGORIES.get(cat, ()))
         if names:
-            lines.append(f"  {cat}: {', '.join(names)}")
+            lines.append(f"  {cat}: {', '.join(_call_skeleton(n) for n in names)}")
 
     lines.append("")
     # [修复] 2026-09-29 P3-N16: 动态计数 (原硬编码 "70+ prefixes", 实测 63)

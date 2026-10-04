@@ -256,7 +256,7 @@ kama(CLOSE, period)              trima(CLOSE, period)
 wma(CLOSE, period)               dema(CLOSE, period)
 hv(CLOSE, period)                natr(HIGH, LOW, CLOSE, period)
 var(CLOSE, period)               linearreg(CLOSE, period)
-stddev(CLOSE, period)            vol_ratio(CLOSE, VOLUME, short, long)
+stddev(CLOSE, period)            vol_ratio(VOLUME, short, long)
 amt_ratio(AMOUNT, short, long)   wilder_smooth(x, period)
 
 # 信号函数 (1个)
@@ -306,7 +306,7 @@ a if cond else b           # 三元
 "atr(HIGH, LOW, CLOSE, 7) > ts_mean(atr(HIGH, LOW, CLOSE, 7), 30) and macd(CLOSE) > 0"
 
 # 量价共振
-"vol_ratio(CLOSE, VOLUME, 5, 20) > 1.5 and ts_roc(CLOSE, 10) > 0"
+"vol_ratio(VOLUME, 5, 20) > 1.5 and ts_roc(CLOSE, 10) > 0"
 
 # 价格 Z-score (布林带位置)
 "(CLOSE - ts_mean(CLOSE, 50)) / ts_std(CLOSE, 50)"
@@ -322,7 +322,7 @@ a if cond else b           # 三元
 
 # 窗口内条件计数 (比较运算输出0/1, ts_sum=计数)
 "ts_sum(CLOSE > OPEN, 20) > 12"  # 过去20天超过12天收阳
-"ts_sum(vol_ratio(CLOSE,VOLUME,5,20) > 1.5, 10) > 3"  # 过去10天有3天以上放量
+"ts_sum(vol_ratio(VOLUME,5,20) > 1.5, 10) > 3"  # 过去10天有3天以上放量
 
 # 状态切换 (趋势市追涨, 震荡市抄底)
 "ema(CLOSE, 20) if adx(HIGH, LOW, CLOSE, 14) > 25 else rsi(CLOSE, 14)"
