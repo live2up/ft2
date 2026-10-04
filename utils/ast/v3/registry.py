@@ -112,9 +112,24 @@ class FuncSpec:
         ('finite',)                    仅有限实数
         ('range', lo, hi, pool, hard)  声明域；hard 时边界/枚举强制
     slot_names:   标量槽形参名（仅用于报错文案）。
+
+    [新增] 2026-10-05 元数据融合：宏不再是平行的 `MacroTemplate`，而是**同一种
+      FuncSpec 的第二种实现形态**。
+        · 原语形态：`func` = Python 可调用（core/functions.py 的 numba 内核）
+        · 宏形态  ：`func` = None，`template` = 参数化 AST，`params` = 形参名
+      「**元数据融合、实现分流**」——arity / scalar_slots / param_pool / 搜索空间
+      等声明类信息**只有一份**，SearchSpace 等工具不再需要认识「宏」这个类别；
+      而**实现**仍分两路：原语运行期直接调用，宏在 parse 期展开（不 exec、
+      无假签名，见 `parse._MacroExpander`）。
+      动机：融合前宏在 `FUNC_REGISTRY` 之外 ⇒ `SearchSpace.sample_function` /
+      `arity` / `siblings` / `build_call` 全部对它不可见（实测 400 次采样零命中、
+      `build_call('beta')` 抛 ScopeError）—— 声明有了却没出口，与 astv2 §0.5
+      「同一份声明被 9 个解读点各自翻译」是同一类病。
+      ⚠️ **实现分流不受本改动影响**：宏仍只在 parse 期展开，运行期无宏路径，
+      结构签名仍等于其手写展开式（parity 由 `_MACRO_EXPRS` 锁定）。
     """
     name: str
-    func: Callable
+    func: Optional[Callable]
     category: str
     data_args: int
     param_pool: Optional[Tuple[Any, ...]]
@@ -125,6 +140,14 @@ class FuncSpec:
     scalar_slots: Tuple[tuple, ...]
     slot_names: Tuple[str, ...]
     sig_arity: Optional[Tuple[int, int]]   # 签名口径 (n_required, n_total)；None=变参不校验
+    # ── 宏形态专用（元数据融合新增；原语恒为 None / ()）──
+    template: Optional[ast.Expression] = None   # 参数化 AST（形参名为 Name 占位符）
+    params: Tuple[str, ...] = ()                # 宏形参名（数据位在前的顺序）
+
+    @property
+    def is_macro(self) -> bool:
+        """是否宏形态（元数据融合新增：两种实现形态的统一判定）。"""
+        return self.template is not None
 
     @property
     def n_min(self) -> int:
@@ -137,13 +160,15 @@ class FuncSpec:
     # ── pickle: func 按名引用（跨进程恢复时经注册表取回）──
     # v2 包装函数按 qualname 反序列化会身份失配（P2-3 同族）；
     # v3 序列化声明数据 + 函数名，加载端从（同一真相的）注册表取实现。
+    # [新增 2026-10-05] 宏形态无 func，template 随声明一起 pickle（AST 可 pickle）。
     def __getstate__(self):
         state = dict(self.__dict__)
-        state['func'] = ('by-name', self.name)
+        if self.func is not None:
+            state['func'] = ('by-name', self.name)
         return state
 
     def __setstate__(self, state):
-        ref = state.pop('func')
+        ref = state.pop('func', None)
         if isinstance(ref, tuple) and ref[0] == 'by-name':
             state['func'] = FUNC_REGISTRY[ref[1]].func
         for k, v in state.items():
@@ -405,14 +430,47 @@ def register_macro(name: str, params, body: str, category: str = 'macro',
                         category=category, description=description,
                         param_pool=tuple(param_pool) if param_pool else None)
     MACROS[name] = tpl
+    # ── [新增] 2026-10-05 元数据融合：宏同时进 FUNC_REGISTRY（同一份元数据）──
+    # 声明侧字段（data_args / scalar_slots / slot_names / param_pool / sig_arity）
+    # 由**与原语同一套推导**产生，故 SearchSpace 等工具无须认识「宏」这一类别。
+    # 口径：宏形参 = 数据位（在前）+ 标量槽（在后）；标量槽规则仍走
+    # `scalar_slots_of`（与原语同源），故 beta(20,60) 的 d 槽同样是 ('window',)。
+    n_slots = len(scalar_slots_of(data_args=len(params),
+                                  param_pool=tpl.param_pool, param_ranges=()))
+    n_data = len(params) - n_slots
+    _add_spec(FuncSpec(
+        name=name, func=None, category=category,
+        data_args=n_data, param_pool=tpl.param_pool, param_rules=(),
+        data_vars=None, description=description, domain='panel',
+        scalar_slots=scalar_slots_of(data_args=n_data,
+                                     param_pool=tpl.param_pool,
+                                     param_ranges=()),
+        slot_names=params[n_data:],          # 标量槽形参名（如 beta 的 d）
+        sig_arity=(len(params), len(params)),  # 宏形参全必选（对齐 v3 宏契约）
+        template=template, params=params))
     return tpl
 
 
 def unregister_macro(name: str) -> bool:
-    return MACROS.pop(name, None) is not None
+    """注销宏。
+
+    [修复] 2026-10-05 元数据融合后**必须同时清两张表**：宏现在也进
+    FUNC_REGISTRY，只清 MACROS 会留下**幽灵条目**——它仍会被
+    `SearchSpace.functions` / `sample_function` / 语法出口看到，而 parse 期
+    展开却已经查不到模板 ⇒「看起来可用、实际报错」。与 astv2 P2-N4
+    「索引与注册表脱节」同源，本条即该缺陷在融合后的复现。
+    """
+    gone = MACROS.pop(name, None) is not None
+    # 清统一注册表（宏形态才清，避免误删同名原语）
+    spec = FUNC_REGISTRY.get(name)
+    if spec is not None and spec.is_macro:
+        _remove_spec(name)
+        gone = True
+    return gone
 
 
-def unregister_function(name: str) -> bool:
+def _remove_spec(name: str) -> bool:
+    """从 FUNC_REGISTRY + FUNC_CATEGORIES 移除一个条目（unregister 共用）。"""
     spec = FUNC_REGISTRY.pop(name, None)
     if spec is None:
         return False
@@ -420,6 +478,15 @@ def unregister_function(name: str) -> bool:
         if name in names:
             names.remove(name)
     return True
+
+
+def unregister_function(name: str) -> bool:
+    spec = FUNC_REGISTRY.get(name)
+    if spec is not None and spec.is_macro:
+        raise ValueError(
+            f"'{name}' 是宏（宏形态），请用 unregister_macro —— "
+            f"一个语义一个入口，不留双路")
+    return _remove_spec(name)
 
 
 def register_variable(name: str, category: str = '自定义',

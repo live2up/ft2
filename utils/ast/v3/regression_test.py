@@ -315,7 +315,69 @@ def test_signature_real_depth_and_subtrees():
 def test_searchspace_arity_and_sampling():
     space = SearchSpace()
     assert space.arity('ts_mean') == (2, 2)
-    assert 'beta' not in space.functions  # 宏不在原语空间
+    # [改写] 2026-10-05 元数据融合：原断言 `assert 'beta' not in space.functions`
+    #   （「宏不在原语空间」）**锁的是坑存在时的行为**，非正确行为 —— 融合前
+    #   `sample_function`/`arity`/`siblings`/`build_call` 对宏全部不可见
+    #   （实测采样 400 次零命中、`build_call('beta')` 抛 ScopeError），
+    #   与 astv2 §0.5「同一份声明被 9 个解读点各自翻译」同病。
+    #   现改为正向断言：**宏与原语同表、同工具**，元数据一份、实现分流。
+    assert 'beta' in space.functions, '宏须与原语同表（元数据融合）'
+    assert 'ts_var' in space.functions
+    assert space.arity('beta') == (3, 3), space.arity('beta')
+    assert space.sample_params('beta', random.Random(0)), '宏标量槽须可采样'
+    assert space.siblings('beta'), '宏须可查同元数同类'
+    # 两种实现形态共存于同一张表（决定「怎么算」，不影响声明口径）
+    assert FUNC_REGISTRY['ts_mean'].is_macro is False, '原语形态'
+    assert FUNC_REGISTRY['beta'].is_macro is True, '宏形态'
+    assert FUNC_REGISTRY['beta'].func is None, '宏无 Python 实现（parse 期展开）'
+
+
+def test_macro_metadata_fused_impl_split():
+    """[新增] 2026-10-05 元数据融合的核心不变量：**元数据一份、实现分流**。
+
+    分开锁三件事（任一被破坏都是回归）：
+      ① 元数据同表  —— 宏在 FUNC_REGISTRY 内，arity/采样/同类/搜索全部可用
+      ② 实现分流  —— 宏在 parse 期展开，**展开后树中零宏节点残留**；
+         结构签名等于其手写展开式（去重语境下天然算同一表达式）
+      ③ 注销双表  —— unregister_macro 必须同时清 FUNC_REGISTRY/MACROS/分类，
+         否则留下**幽灵条目**（看起来可用、实际 parse 查不到模板），
+         与 astv2 P2-N4「索引与注册表脱节」同源
+    """
+    # ① 元数据同表：宏对 SearchSpace 六出口全部可用
+    space = SearchSpace()
+    assert 'beta' in space.functions
+    assert space.arity('beta') == (3, 3)
+    assert space.sample_params('beta', random.Random(0))
+    assert space.sample_function(random.Random(0)) in space.functions
+
+    # ② 实现分流：展开后无宏节点 + 签名等同手写展开式
+    t = parse_expression('ts_mean(beta(CLOSE, VOLUME, 60), 10)')
+    leaked = [n.func.id for n in ast.walk(t)
+              if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+              and (FUNC_REGISTRY.get(n.func.id) is not None
+                   and FUNC_REGISTRY[n.func.id].is_macro)]
+    assert not leaked, f'展开后仍残留宏节点: {leaked}'
+    assert (canonical_key(parse_expression('beta(CLOSE, VOLUME, 60)'))
+            == canonical_key(parse_expression(
+                'ts_cov(CLOSE, VOLUME, 60) / (ts_std(VOLUME, 60) ** 2)'))), \
+        '宏与其手写展开式应同结构签名'
+
+    # ③ 注销双表：不得留幽灵条目
+    from .registry import FUNC_CATEGORIES as _CATS      # 用例局部引用，避免污染模块级 import 面
+    register_macro('tmp_fuse_probe', ['x'], 'ts_mean(x, 5)')
+    assert ('tmp_fuse_probe' in FUNC_REGISTRY
+            and 'tmp_fuse_probe' in MACROS
+            and 'tmp_fuse_probe' in _CATS.get('macro', []))
+    assert unregister_macro('tmp_fuse_probe')
+    assert 'tmp_fuse_probe' not in FUNC_REGISTRY, '幽灵条目：FUNC_REGISTRY 未清'
+    assert 'tmp_fuse_probe' not in MACROS, 'MACROS 未清'
+    assert 'tmp_fuse_probe' not in _CATS.get('macro', []), '分类索引未清'
+    # 一个语义一个入口：宏不许走 unregister_function
+    try:
+        unregister_function('beta')
+        raise AssertionError('宏应拒绝走 unregister_function（不留双路）')
+    except ValueError as e:
+        assert 'unregister_macro' in str(e), e
     rng1, rng2 = random.Random(7), random.Random(7)
     s1 = [space.sample_params('ts_mean', rng1) for _ in range(20)]
     s2 = [space.sample_params('ts_mean', rng2) for _ in range(20)]
