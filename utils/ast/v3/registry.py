@@ -1,0 +1,546 @@
+# -*- coding: utf-8 -*-
+"""
+utils/ast/v3/registry.py — 声明层（冻结 dataclass + v2 投影 + 宏模板 + SearchSpace）
+=============================================================================
+[新增] 2026-10-04 ast v3（架构提案三转变之一③）。
+
+设计要点:
+  1. **独立于 v2**：内核 functions.py 逐字节复制自冻结 v2（v2 冻结 ⇒ 复制即
+     零漂移）；90 条声明 + 63 变量前缀 + beta 宏经 tmp/codegen_v3_builtins.py
+     一次性物化为字面代码（_builtins.py），此后随 v3 演进手工维护。
+     v2↔v3 求值逐位一致由 regression_test parity 红线锁定。
+  2. **纯 frozen dataclass**：FuncSpec/ParamRule/VarSpec/MacroTemplate 全部
+     不可变、可 pickle/跨进程（v2 FunctionSpec 背 __getattr__ 透传导致
+     序列化 RecursionError 的 P2-3 在 v3 结构性消失）。
+  3. **宏 = 展开期种子模板**（转变①）：MacroTemplate 持参数化 AST 模板，
+     parse 期一次性展开为普通子树 —— v3 求值链上只有原语调用，宏没有
+     运行期路径（v2 的 body 编译/_mp_ 改名/Signature 装配整类消失）。
+  4. **SearchSpace 出口**：搜索引擎不再自行解读声明 —— 采样/arity/语法闸
+     由声明直接编译成一个对象（v2「9 个解读点」收敛的终点形态）。
+
+依赖方向: errors ← registry ← parse ← compiler ← (门面 eval_panel)
+          registry ──▶ .functions（numba 内核，仅第三方依赖）+ ._builtins（声明快照）
+"""
+from __future__ import annotations
+
+import ast
+import inspect
+import re
+from dataclasses import dataclass, field
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+import numpy as np
+
+from .errors import DSLParamError, ScopeError
+
+# ── 版本中立原语层（内核 + 声明数据；v3 是它的消费引擎之一）──
+from utils.ast.core import (
+    DECLARATIONS, VARIABLES, BETA_MACRO, VALID_FUNC_CATEGORIES,
+    resolve_primitive,
+)
+
+__all__ = [
+    'ParamRule', 'FuncSpec', 'VarSpec', 'MacroTemplate',
+    'FUNC_REGISTRY', 'FUNC_CATEGORIES', 'MACROS',
+    'VALID_FUNC_CATEGORIES', 'SAFE_CONSTANTS', 'valid_var_prefixes',
+    'is_valid_variable', 'get_var_category',
+    'register_function', 'register_macro', 'register_variable',
+    'unregister_function', 'unregister_variable', 'unregister_macro',
+    'scalar_slots_of', 'validate_scalar', 'SearchSpace',
+]
+
+# ============================================================
+# 基础常量（与 v2 同值）
+# ============================================================
+
+SAFE_CONSTANTS = {'True': 1.0, 'False': 0.0, 'None': 0.0,
+                  'pi': float(np.pi), 'e': float(np.e)}
+
+_NAME_RE = re.compile(r'^[a-z][a-z0-9_]*$')
+
+
+# ============================================================
+# 冻结声明类型
+# ============================================================
+
+@dataclass(frozen=True)
+class ParamRule:
+    """连续参数声明（投影自 v2 ParamRange，语义一致）。"""
+    name: str
+    dtype: str = 'float'
+    min_val: Optional[float] = None
+    max_val: Optional[float] = None
+    pool: Optional[Tuple[Any, ...]] = None
+    hard: bool = False
+
+
+@dataclass(frozen=True)
+class FuncSpec:
+    """原语声明 + 实现（纯数据，可 pickle）。
+
+    scalar_slots: 标量槽规则元组，与数据实参之后的位置一一对应：
+        ('window',)                    窗口/周期：有限 + 整数值 + ≥1
+        ('finite',)                    仅有限实数
+        ('range', lo, hi, pool, hard)  声明域；hard 时边界/枚举强制
+    slot_names:   标量槽形参名（仅用于报错文案）。
+    """
+    name: str
+    func: Callable
+    category: str
+    data_args: int
+    param_pool: Optional[Tuple[Any, ...]]
+    param_rules: Tuple[ParamRule, ...]
+    data_vars: Optional[Tuple[str, ...]]
+    description: str
+    domain: str                      # 'col'（1D 逐列）| 'panel'（cs_* 2D 面板）
+    scalar_slots: Tuple[tuple, ...]
+    slot_names: Tuple[str, ...]
+    sig_arity: Optional[Tuple[int, int]]   # 签名口径 (n_required, n_total)；None=变参不校验
+
+    @property
+    def n_min(self) -> int:
+        return self.sig_arity[0] if self.sig_arity else self.data_args
+
+    @property
+    def n_max(self) -> int:
+        return self.sig_arity[1] if self.sig_arity else self.n_min
+
+    # ── pickle: func 按名引用（跨进程恢复时经注册表取回）──
+    # v2 包装函数按 qualname 反序列化会身份失配（P2-3 同族）；
+    # v3 序列化声明数据 + 函数名，加载端从（同一真相的）注册表取实现。
+    def __getstate__(self):
+        state = dict(self.__dict__)
+        state['func'] = ('by-name', self.name)
+        return state
+
+    def __setstate__(self, state):
+        ref = state.pop('func')
+        if isinstance(ref, tuple) and ref[0] == 'by-name':
+            state['func'] = FUNC_REGISTRY[ref[1]].func
+        for k, v in state.items():
+            object.__setattr__(self, k, v)
+
+
+@dataclass(frozen=True)
+class VarSpec:
+    name: str
+    category: str = '自定义'
+    is_prefix: bool = False
+    description: str = ''
+
+
+@dataclass(frozen=True)
+class MacroTemplate:
+    """宏 = 参数化 AST 模板（展开期种子，无运行期路径）。
+
+    template: 以形参名为 Name 占位符的已验证 AST（只含原语调用）。
+    param_pool: 搜索侧候选窗口（如 beta 的 (20, 60)），供 SearchSpace 采样；
+                仅是采样偏好，不影响展开语义。
+    """
+    name: str
+    params: Tuple[str, ...]
+    template: ast.Expression
+    category: str = 'macro'
+    description: str = ''
+    param_pool: Optional[Tuple[Any, ...]] = None
+
+
+# ============================================================
+# 标量槽规则（镜像 v2 _build_call_rules / _validate_scalar_param 语义）
+# ============================================================
+
+def scalar_slots_of(*, data_args: int, param_pool, param_ranges) -> Tuple[tuple, ...]:
+    """从声明生成标量槽规则（与 v2 逐槽语义一致）。
+
+    标量 pool → 1 个 ('window',) 槽；tuple pool 按槽位判「跨池成员全 int」
+    （非 int 槽 → ('finite',)）；ParamRule → ('range', lo, hi, pool, hard)。
+    """
+    slots: List[tuple] = []
+    if param_pool:
+        first = param_pool[0]
+        if isinstance(first, tuple):
+            for i in range(len(first)):
+                members = [t[i] for t in param_pool]
+                all_int = all(isinstance(m, int) and not isinstance(m, bool)
+                              for m in members)
+                slots.append(('window',) if all_int else ('finite',))
+        else:
+            slots.append(('window',))
+    for r in (param_ranges or ()):
+        pool_t = tuple(r.pool) if getattr(r, 'pool', None) else None
+        slots.append(('range', r.min_val, r.max_val, pool_t, bool(r.hard)))
+    return tuple(slots)
+
+
+def _slot_names(func: Callable, data_args: int, n_slots: int) -> Tuple[str, ...]:
+    """按签名位置取标量槽形参名（仅用于报错文案；不足补 arg{i}）。"""
+    try:
+        params = [p.name for p in inspect.signature(func).parameters.values()
+                  if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)]
+    except (TypeError, ValueError):
+        params = []
+    names = params[data_args:data_args + n_slots]
+    while len(names) < n_slots:
+        names.append(f'arg{len(names)}')
+    return tuple(names)
+
+
+def validate_scalar(rule: tuple, func_name: str, pname: str, value) -> float:
+    """单标量校验（与 v2 _validate_scalar_param 同语义）→ 返回 float 值。"""
+    if isinstance(value, bool) or not isinstance(
+            value, (int, float, np.integer, np.floating)):
+        raise DSLParamError(
+            f"参数 '{pname}'={value!r} 必须是数值标量（函数: '{func_name}'）")
+    fv = float(value)
+    if not np.isfinite(fv):
+        raise DSLParamError(
+            f"参数 '{pname}'={fv} 非有限实数（NaN/±inf 不允许；函数: '{func_name}'）")
+    kind = rule[0]
+    if kind == 'window':
+        if not (fv == int(fv)) or fv < 1:
+            raise DSLParamError(
+                f"窗口/周期参数 '{pname}'={fv} 无效（函数: '{func_name}'）："
+                f"必须是 ≥1 的整数")
+    elif kind == 'range':
+        _, lo, hi, pool_t, hard = rule
+        if hard:
+            if pool_t is not None:
+                if not any(fv == float(m) for m in pool_t):
+                    raise DSLParamError(
+                        f"参数 '{pname}'={fv} 不在硬域枚举 {list(pool_t)} 内"
+                        f"（函数: '{func_name}'）")
+            else:
+                if (lo is not None and fv < lo) or (hi is not None and fv > hi):
+                    raise DSLParamError(
+                        f"参数 '{pname}'={fv} 超出硬域 [{lo}, {hi}]"
+                        f"（函数: '{func_name}'）")
+    return fv
+
+
+# ============================================================
+# 注册表（v3 自有可变状态；内置内容 = v2 投影）
+# ============================================================
+
+FUNC_REGISTRY: Dict[str, FuncSpec] = {}
+FUNC_CATEGORIES: Dict[str, List[str]] = {}
+MACROS: Dict[str, MacroTemplate] = {}
+_VAR_REGISTRY: Dict[str, VarSpec] = {}
+
+
+def _reindex_category(name: str, category: str) -> None:
+    FUNC_CATEGORIES.setdefault(category, []).append(name)
+
+
+def _add_spec(spec: FuncSpec) -> None:
+    old = FUNC_REGISTRY.get(spec.name)
+    if old is not None:  # 覆盖注册：先清旧分类（对齐 v2 纪律）
+        for cat, names in FUNC_CATEGORIES.items():
+            if spec.name in names:
+                names.remove(spec.name)
+    FUNC_REGISTRY[spec.name] = spec
+    _reindex_category(spec.name, spec.category)
+
+
+def _make_func_spec(name: str, func: Callable, category: str, *,
+                    data_args: Optional[int], param_pool=None,
+                    param_rules: Tuple[ParamRule, ...] = (),
+                    data_vars=None, description: str = '') -> FuncSpec:
+    """FuncSpec 工厂：推导 domain/标量槽/arity，做声明↔签名对账。"""
+    if not _NAME_RE.match(name):
+        raise ValueError(f"函数名 '{name}' 不合法（需 snake_case 小写开头）")
+    dv = tuple(data_vars) if data_vars else None
+    da = len(dv) if dv is not None else (data_args if data_args is not None else 1)
+    pool_t = tuple(param_pool) if param_pool else None
+    slots = scalar_slots_of(data_args=da, param_pool=pool_t, param_ranges=param_rules)
+    # 签名口径 arity（镜像 v2 _callee_arity：arity 读签名，声明管值域）
+    sig_arity: Optional[Tuple[int, int]]
+    try:
+        sig = inspect.signature(func)
+        plist = list(sig.parameters.values())
+        if any(p.kind in (inspect.Parameter.VAR_POSITIONAL,
+                          inspect.Parameter.VAR_KEYWORD) for p in plist):
+            sig_arity = None
+        else:
+            n_required = sum(1 for p in plist
+                             if p.default is inspect.Parameter.empty)
+            sig_arity = (n_required, len(plist))
+    except (TypeError, ValueError):
+        sig_arity = None
+    # 声明↔签名对账（镜像 v2 _check_param_arity：少声明在注册期报错）
+    if sig_arity is not None and sig_arity[1] < da + len(slots):
+        raise ValueError(
+            f"注册 '{name}' 失败: 声明参数数 {da + len(slots)} > "
+            f"签名位置参数数 {sig_arity[1]}")
+    domain = 'panel' if name.startswith('cs_') else 'col'
+    return FuncSpec(name=name, func=func, category=category, data_args=da,
+                    param_pool=pool_t, param_rules=tuple(param_rules),
+                    data_vars=dv, description=description, domain=domain,
+                    scalar_slots=slots,
+                    slot_names=_slot_names(func, da, len(slots)),
+                    sig_arity=sig_arity)
+
+
+# ============================================================
+# core 原语层装载（89 原语声明 + 63 变量前缀 + 内置宏 → 引擎对象）
+# ============================================================
+
+def _load_core_primitives() -> None:
+    """读 core 声明数据 → v3 FuncSpec（声明解释是引擎层职责）。"""
+    for name, d in DECLARATIONS.items():
+        rules = tuple(
+            ParamRule(name=r['name'], dtype=r['dtype'], min_val=r['min_val'],
+                      max_val=r['max_val'],
+                      pool=tuple(r['pool']) if r['pool'] else None,
+                      hard=bool(r['hard']))
+            for r in d.get('param_ranges', ()))
+        _add_spec(_make_func_spec(
+            name, resolve_primitive(d['func']), d['category'],
+            data_args=d.get('data_args'),
+            param_pool=d.get('param_pool'),
+            param_rules=rules,
+            data_vars=d.get('data_vars'),
+            description=d.get('description', '')))
+    for vn, cat, is_prefix, desc in VARIABLES:
+        register_variable(vn, cat, is_prefix, desc)
+
+
+def _load_core_macros() -> None:
+    """内置宏数据 → 展开期模板。
+
+    调用时机: 包 __init__ 在导入 parse 之后（register_macro 需要解析宏体）。
+    """
+    register_macro(**BETA_MACRO)
+
+
+def register_function(name: str, func: Callable, category: str, *,
+                      data_args: Optional[int] = None, param_pool=None,
+                      param_ranges=None, data_vars=None,
+                      description: str = '') -> FuncSpec:
+    """注册新原语（v3 原生入口；声明即契约，注册期完成对账）。"""
+    if category not in VALID_FUNC_CATEGORIES:
+        raise ValueError(
+            f"分类 '{category}' 不合法，可选: {sorted(VALID_FUNC_CATEGORIES)}")
+    rules = tuple(
+        r if isinstance(r, ParamRule) else
+        ParamRule(name=r.name, dtype=r.dtype, min_val=r.min_val,
+                  max_val=r.max_val,
+                  pool=tuple(r.pool) if r.pool else None, hard=bool(r.hard))
+        for r in (param_ranges or ()))
+    spec = _make_func_spec(name, func, category, data_args=data_args,
+                           param_pool=param_pool, param_rules=rules,
+                           data_vars=data_vars, description=description)
+    _add_spec(spec)
+    return spec
+
+
+def register_macro(name: str, params, body: str, category: str = 'macro',
+                   description: str = '', param_pool=None) -> MacroTemplate:
+    """注册宏模板（展开期种子；宏体只允许原语，禁止宏套宏）。
+
+    延迟导入 parse：parse → registry 是正向依赖，registry 的宏体解析
+    在函数体内 import，避免循环（与 v2 同一手法）。
+    """
+    from .parse import parse_expression
+    if not _NAME_RE.match(name):
+        raise ValueError(f"宏名 '{name}' 不合法（需 snake_case 小写开头）")
+    if name in FUNC_REGISTRY:
+        raise ValueError(f"宏名 '{name}' 与原语冲突")
+    params = tuple(params)
+    if not params or not all(isinstance(p, str) and p.isidentifier()
+                             and p.islower() for p in params):
+        raise ValueError(f"宏 '{name}' 形参名需为小写标识符: {params}")
+    # 宏套宏前置检测（宏名不在 FUNC_REGISTRY，正式 parse 会报"未注册函数"，
+    # 这里提前给出准确语义）
+    try:
+        raw = ast.parse(body.strip(), mode='eval')
+    except SyntaxError as e:
+        raise ValueError(f"宏 '{name}' 宏体语法错误: {e.msg}") from e
+    for nd in ast.walk(raw.body):
+        if (isinstance(nd, ast.Call) and isinstance(nd.func, ast.Name)
+                and nd.func.id in MACROS):
+            raise ValueError(
+                f"宏 '{name}' 的宏体调用了其他宏 '{nd.func.id}'："
+                f"v3 不允许宏套宏（需要组合请直接写成更长的宏体）")
+    # 宏体解析：不展开宏（_expand_macros=False）+ 形参视为占位符变量
+    template = parse_expression(body, _expand_macros=False,
+                                _macro_params=params)
+    for node in ast.walk(template.body):
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                and node.func.id in MACROS):
+            raise ValueError(f"宏 '{name}' 的宏体调用了其他宏 '{node.func.id}'："
+                             f"v3 不允许宏套宏（需要组合请直接写成更长的宏体）")
+    tpl = MacroTemplate(name=name, params=params, template=template,
+                        category=category, description=description,
+                        param_pool=tuple(param_pool) if param_pool else None)
+    MACROS[name] = tpl
+    return tpl
+
+
+def unregister_macro(name: str) -> bool:
+    return MACROS.pop(name, None) is not None
+
+
+def unregister_function(name: str) -> bool:
+    spec = FUNC_REGISTRY.pop(name, None)
+    if spec is None:
+        return False
+    for cat, names in FUNC_CATEGORIES.items():
+        if name in names:
+            names.remove(name)
+    return True
+
+
+def register_variable(name: str, category: str = '自定义',
+                      is_prefix: bool = False, description: str = '') -> VarSpec:
+    spec = VarSpec(name.upper(), category, is_prefix, description)
+    _VAR_REGISTRY[spec.name] = spec
+    return spec
+
+
+def unregister_variable(name: str) -> bool:
+    return _VAR_REGISTRY.pop(name.upper(), None) is not None
+
+
+def is_valid_variable(name: str) -> bool:
+    """与 v2 同语义：精确名或 is_prefix 前缀（前缀后需为 [A-Za-z0-9_]+）。"""
+    upper = name.upper()
+    if upper in _VAR_REGISTRY:
+        return True
+    for spec in _VAR_REGISTRY.values():
+        if spec.is_prefix and upper.startswith(spec.name + '_'):
+            rest = upper[len(spec.name) + 1:]
+            if rest and all(c.isascii() and (c.isalnum() or c == '_')
+                            for c in rest):
+                return True
+    return False
+
+
+def get_var_category(name: str) -> str:
+    upper = name.upper()
+    spec = _VAR_REGISTRY.get(upper)
+    if spec is not None:
+        return spec.category
+    for spec in _VAR_REGISTRY.values():
+        if spec.is_prefix and upper.startswith(spec.name + '_'):
+            return spec.category
+    return '自定义'
+
+
+def valid_var_prefixes() -> List[str]:
+    """实时变量前缀快照（数量随 register_variable 变化，不写死）。"""
+    return list(_VAR_REGISTRY.keys())
+
+
+# ============================================================
+# SearchSpace — 搜索空间的单一出口（声明 → 采样/arity/语法闸）
+# ============================================================
+
+class SearchSpace:
+    """由声明直接编译的搜索空间对象（GP 采样器 / MCTS 动作表 / 验证闸）。
+
+    [设计] v2 的「9 个解读点」在 v3 收敛为这一个出口：引擎不再读
+    FuncSpec 字段自行解释 param_pool/param_ranges，一律经本对象。
+
+    Args:
+        functions:          允许的原语名集合；None = 全部原语
+                            （默认排除 diagnostic 类——诊断隔离的声明式封死）
+        variables:          变量闭集（前缀或精确名）；None = 全部已注册变量
+        allow_diagnostics:  True 时 diagnostic 类进入函数集（显式聚焦才用）
+    """
+
+    def __init__(self, functions: Optional[set] = None,
+                 variables: Optional[set] = None,
+                 allow_diagnostics: bool = False):
+        if functions is None:
+            functions = {n for n, s in FUNC_REGISTRY.items()
+                         if allow_diagnostics or s.category != 'diagnostic'}
+        else:
+            unknown = set(functions) - set(FUNC_REGISTRY)
+            if unknown:
+                raise ScopeError(f"SearchSpace 含未注册函数: {sorted(unknown)}")
+        self.functions: Dict[str, FuncSpec] = {n: FUNC_REGISTRY[n]
+                                               for n in functions}
+        self.variables: Optional[frozenset] = (
+            frozenset(v.upper() for v in variables) if variables is not None
+            else None)
+
+    # ── arity ──
+    def arity(self, name: str) -> Tuple[int, int]:
+        spec = self.functions.get(name)
+        if spec is None:
+            raise ScopeError(f"函数 '{name}' 不在搜索空间内")
+        return spec.n_min, spec.n_max
+
+    # ── 采样（rng: random.Random；确定性由调用方的种子保证） ──
+    def sample_params(self, name: str, rng) -> list:
+        spec = self.functions.get(name)
+        if spec is None:
+            raise ScopeError(f"函数 '{name}' 不在搜索空间内")
+        out: list = []
+        for slot in spec.scalar_slots:
+            kind = slot[0]
+            if kind == 'window' and spec.param_pool:
+                # 标量 pool / tuple pool 的窗口槽：从池成员取同槽值
+                first = spec.param_pool[0]
+                if isinstance(first, tuple):
+                    idx = len(out)
+                    out.append(rng.choice([t[idx] for t in spec.param_pool]))
+                else:
+                    out.append(rng.choice(list(spec.param_pool)))
+            elif kind == 'range':
+                _, lo, hi, pool_t, _hard = slot
+                if pool_t:
+                    out.append(rng.choice(list(pool_t)))
+                else:
+                    lo_v = 0.0 if lo is None else lo
+                    hi_v = 1.0 if hi is None else hi
+                    out.append(rng.uniform(lo_v, hi_v))
+            else:
+                out.append(20)  # ('finite',) 无池无域：中性默认
+        return out
+
+    # ── 验证闸 ──
+    def check_call(self, name: str, n_args: int) -> None:
+        n_min, n_max = self.arity(name)
+        if n_args < n_min:
+            raise ScopeError(f"'{name}' 实参不足: {n_args} < {n_min}")
+        if n_args > n_max:
+            raise ScopeError(f"'{name}' 实参过多: {n_args} > {n_max}")
+
+    def violations(self, tree: ast.Expression) -> List[str]:
+        """静态扫树：返回全部范围违约（函数白名单/变量闭集/arity）。"""
+        out: List[str] = []
+        func_names = {n.func.id for n in ast.walk(tree.body)
+                      if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)}
+        for node in ast.walk(tree.body):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+                fn = node.func.id
+                if fn not in self.functions:
+                    out.append(f"函数 '{fn}' 越界")
+                else:
+                    n = len(node.args) + len(node.keywords)
+                    n_min, n_max = self.functions[fn].n_min, self.functions[fn].n_max
+                    if n < n_min or n > n_max:
+                        out.append(f"'{fn}' 实参数 {n} 越界 [{n_min},{n_max}]")
+            elif (isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)
+                  and node.id not in func_names):
+                if node.id in SAFE_CONSTANTS:
+                    continue
+                if not is_valid_variable(node.id):
+                    out.append(f"变量 '{node.id}' 未注册")
+                elif self.variables is not None:
+                    up = node.id.upper()
+                    if not any(up == v or up.startswith(v + '_')
+                               for v in self.variables):
+                        out.append(f"变量 '{node.id}' 越出变量闭集")
+        return out
+
+    def check(self, tree: ast.Expression) -> None:
+        """有违约即抛 ScopeError（首条），无违约静默返回。"""
+        bad = self.violations(tree)
+        if bad:
+            raise ScopeError('范围违约: ' + '; '.join(bad[:5]))
+
+
+# ── 模块加载：装载 core 原语/变量（宏模板延后到 __init__，待 parse 就绪）──
+_load_core_primitives()

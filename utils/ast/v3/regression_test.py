@@ -1,0 +1,425 @@
+# -*- coding: utf-8 -*-
+"""utils/ast/v3 回归测试 — v2↔v3 逐位 parity 是验收红线
+
+运行: OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
+      python -m pytest utils/ast/v3/regression_test.py -q
+      python utils/ast/v3/regression_test.py
+
+用例组:
+  A. v2↔v3 parity   时序/数学/比较/布尔/IfExp + 嵌套 cs_* + beta 宏
+                    （同数据同表达式，eval_panel 输出 tobytes 逐位一致）
+  B. 宏降维          parse 后树中无宏节点；宏套宏注册期拒绝；展开产物过原语闸
+  C. 契约闸          缺/多参、窗口 0/-1/20.5、NaN 字面量、硬域越界、
+                    非法 kwarg、字符串常量 → parse 期 DSLSecurityError
+  D. 动态参数        子树实参求值后 NaN → 运行期 DSLParamError（两种 strict 上浮）
+  E. 签名一套        交换律稳定（A+B≡B+A）、真深度、subtree_keys
+  F. SearchSpace     arity/采样确定性/变量闭集/诊断隔离/越界拒绝
+  G. 声明冻结        FuncSpec 可 pickle（v2 P2-3 治本）；契约面精确
+"""
+import ast
+import pickle
+import random
+import sys
+
+import numpy as np
+
+sys.path.insert(0, r'd:\01-Doc\Quant\ft2')
+
+from utils.ast.v3 import (
+    DSLError, DSLParamError, DSLSecurityError, DSLSyntaxError, FuncSpec,
+    FUNC_REGISTRY, MACROS, SearchSpace, ScopeError, canonical_key,
+    eval_panel, evaluate, get_functions, grammar_spec_compact,
+    is_valid_variable, normalize_data_keys, parse_expression,
+    register_function, register_macro, subtree_keys, tree_depth,
+    unregister_function, unregister_macro, AstExpression,
+)
+from utils.ast.v2 import eval_panel as v2_eval_panel, evaluate as v2_evaluate
+from utils.ast.v2 import parse_expression as v2_parse
+
+
+# ============================================================
+# 数据（两引擎共用同一份，parity 才有意义）
+# ============================================================
+
+def _make_data(T=80, N=5, seed=7):
+    rs = np.random.RandomState(seed)
+    base = np.cumsum(rs.randn(T, N) * 0.5 + 0.01, axis=0) + 50
+    data = {
+        'CLOSE': base,
+        'OPEN': base * (1 + rs.randn(T, N) * 0.002),
+        'HIGH': base * (1 + np.abs(rs.randn(T, N)) * 0.004),
+        'LOW': base * (1 - np.abs(rs.randn(T, N)) * 0.004),
+        'VOLUME': rs.rand(T, N) * 1e6 + 1e5,
+        'AMOUNT': rs.rand(T, N) * 1e8 + 1e6,
+    }
+    data_1d = {k: v[:, 0].copy() for k, v in data.items()}
+    return data, data_1d
+
+
+DATA, DATA_1D = _make_data()
+
+_TS_MATH_EXPRS = [
+    'ts_mean(CLOSE, 10)',
+    'ts_std(CLOSE, 20) / ts_mean(VOLUME, 5)',
+    'ts_roc(CLOSE, 20) > 0',
+    'ts_rank(CLOSE, 10) + ts_rank(VOLUME, 10) * 0.5',
+    'logret(CLOSE)',
+    'signed_power(ts_zscore(CLOSE, 20), 0.5)',
+    'ts_corr(CLOSE, VOLUME, 30)',
+    '(CLOSE > OPEN) and (VOLUME > 0)',
+    '(CLOSE - OPEN) or (HIGH - LOW)',
+    'ts_max(HIGH, 5) if ts_roc(CLOSE, 3) > 0 else ts_min(LOW, 5)',
+    '-ts_delta(CLOSE, 5) + 1.0',
+    'abs(ts_zscore(CLOSE, 15)) * sign(ts_delta(CLOSE, 2))',
+    'not (CLOSE > OPEN)',
+    'ts_quantile(CLOSE, 20, 0.5)',
+    'cs_winsorize(CLOSE, 2.5)',
+]
+
+_CS_EXPRS = [
+    'cs_rank(ts_delta(CLOSE, 5))',
+    'cs_rank(ts_mean(CLOSE, 10)) - 0.5',
+    'cs_zscore(ts_roc(CLOSE, 20))',
+    'cs_rank(ts_delta(cs_rank(CLOSE), 5))',          # 嵌套 cs
+    'ts_mean(cs_rank(CLOSE), 10)',                    # cs 结果再过时序
+    'cs_scale(ts_std(CLOSE, 20), 1.5)',
+    'cs_quantile(ts_roc(CLOSE, 10), 0.3)',
+]
+
+_MACRO_EXPRS = [
+    'beta(CLOSE, VOLUME, 60)',
+    'beta(CLOSE, HIGH, 20)',
+    'ts_mean(beta(CLOSE, VOLUME, 60), 10)',
+]
+
+
+def _bits(x):
+    return np.asarray(x, dtype=float).tobytes()
+
+
+def _assert_parity(expr, data, ranked=False, strict=False):
+    t2 = v2_parse(expr)
+    t3 = parse_expression(expr)
+    r2 = v2_eval_panel(t2, data, ranked=ranked, strict=strict)
+    r3 = eval_panel(t3, data, ranked=ranked, strict=strict)
+    assert r2.shape == r3.shape, f'{expr}: shape {r2.shape} vs {r3.shape}'
+    assert _bits(r2) == _bits(r3), f'{expr}: v2↔v3 输出非逐位一致'
+
+
+# ============================================================
+# A. v2↔v3 parity
+# ============================================================
+
+def test_parity_ts_math_2d():
+    for expr in _TS_MATH_EXPRS:
+        _assert_parity(expr, DATA, ranked=False)
+
+
+def test_parity_ts_math_ranked():
+    for expr in _TS_MATH_EXPRS:
+        _assert_parity(expr, DATA, ranked=True)
+
+
+def test_parity_cs_expressions():
+    for expr in _CS_EXPRS:
+        _assert_parity(expr, DATA, ranked=False)
+        _assert_parity(expr, DATA, ranked=True)
+
+
+def test_parity_macro_beta():
+    for expr in _MACRO_EXPRS:
+        _assert_parity(expr, DATA, ranked=False)
+        _assert_parity(expr, DATA, ranked=True)
+
+
+def test_parity_1d_evaluate():
+    for expr in ['ts_mean(CLOSE, 10)', 'ts_roc(CLOSE, 5) > 0',
+                 'signed_power(ts_zscore(CLOSE, 20), 0.75)']:
+        r2 = v2_evaluate(v2_parse(expr), DATA_1D)
+        r3 = evaluate(parse_expression(expr), DATA_1D)
+        assert _bits(r2) == _bits(r3), f'{expr}: 1D 非逐位一致'
+
+
+def test_parity_1d_eval_panel_inf_to_nan():
+    # 1/0 → inf：门面政策 inf→NaN（1D 与 2D 同政策）
+    expr = 'CLOSE / (CLOSE * 0)'
+    t2, t3 = v2_parse(expr), parse_expression(expr)
+    r2 = v2_eval_panel(t2, DATA)
+    r3 = eval_panel(t3, DATA)
+    assert _bits(r2) == _bits(r3)
+    assert np.isinf(r3).sum() == 0
+
+
+# ============================================================
+# B. 宏降维
+# ============================================================
+
+def test_macro_desugared_no_macro_node():
+    tree = parse_expression('beta(CLOSE, VOLUME, 60)')
+    fns = get_functions(tree)
+    assert 'beta' not in fns, '展开后树中不得残留宏节点'
+    assert set(fns) == {'ts_cov', 'ts_std'}, f'展开产物异常: {fns}'
+
+
+def test_macro_arity_and_kw_rejected_at_parse():
+    for bad in ['beta(CLOSE, VOLUME)', 'beta(CLOSE, VOLUME, 20, 60)',
+                'beta(CLOSE, VOLUME, d=60)']:
+        try:
+            parse_expression(bad)
+        except DSLSecurityError:
+            continue
+        raise AssertionError(f'{bad} 未被解析期闸拦截')
+
+
+def test_macro_in_macro_rejected_at_register():
+    try:
+        register_macro('m_wrap_beta', ['x', 'd'], 'beta(x, x, d)')
+    except ValueError as e:
+        assert '宏套宏' in str(e) or '其他宏' in str(e)
+        return
+    finally:
+        unregister_macro('m_wrap_beta')
+    raise AssertionError('宏套宏未被注册期拒绝')
+
+
+def test_native_macro_seed_expansion_and_parity():
+    """v3 原生注册宏（GP/MCTS 种子语义）→ 展开正确 + 求值正确。"""
+    register_macro('mom_ratio', ['x', 'fast', 'slow'],
+                   'ts_roc(x, fast) / (ts_roc(x, slow) + 1.0)',
+                   description='动量比: 短窗ROC/长窗ROC')
+    try:
+        tree = parse_expression('mom_ratio(CLOSE, 5, 20)')
+        assert set(get_functions(tree)) == {'ts_roc'}
+        r3 = eval_panel(tree, DATA)
+        manual = parse_expression(
+            'ts_roc(CLOSE, 5) / (ts_roc(CLOSE, 20) + 1.0)')
+        assert _bits(r3) == _bits(eval_panel(manual, DATA))
+    finally:
+        unregister_macro('mom_ratio')
+
+
+# ============================================================
+# C. 解析期契约闸
+# ============================================================
+
+def test_gate_arity():
+    for bad in ['ts_mean(CLOSE)', 'ts_mean()', 'ts_mean(CLOSE, 5, 6)',
+                'cs_rank()']:
+        try:
+            parse_expression(bad)
+        except DSLSecurityError as e:
+            assert '实参' in str(e)
+            continue
+        raise AssertionError(f'{bad} 未被 arity 闸拦截')
+
+
+def test_gate_window_literals():
+    for bad in ['ts_mean(CLOSE, 0)', 'ts_mean(CLOSE, -3)',
+                'ts_mean(CLOSE, 20.5)', 'ts_mean(CLOSE, np.nan)'.replace('np.', ''),
+                'ts_quantile(CLOSE, 20, 1.5)', 'ts_quantile(CLOSE, 20, -0.1)']:
+        try:
+            parse_expression(bad)
+        except DSLSecurityError:
+            continue
+        raise AssertionError(f'{bad} 未被字面量闸拦截')
+
+
+def test_gate_bad_kwarg_and_str_constant():
+    for bad in ['ts_mean(CLOSE, w=5)', "'ab' + CLOSE"]:
+        try:
+            parse_expression(bad)
+        except (DSLSecurityError, DSLSyntaxError):
+            continue
+        raise AssertionError(f'{bad} 未被解析期拒绝')
+
+
+def test_soft_domain_out_of_range_allowed():
+    """软域（winsorize.std）越界合法保留——只查有限性（v2 行为继承）。"""
+    parse_expression('cs_winsorize(CLOSE, 1.5)')
+    parse_expression('cs_winsorize(CLOSE, 9.9)')
+
+
+# ============================================================
+# D. 动态参数运行期闸
+# ============================================================
+
+def test_dynamic_nan_param_raises_both_strict_modes():
+    # ts_std*0/0 → NaN 动态窗口 → 运行期 DSLParamError（v2 同款语义）
+    expr = 'ts_mean(CLOSE, ts_std(CLOSE, 5) * 0 / 0)'
+    t3 = parse_expression(expr)
+    for strict in (False, True):
+        try:
+            eval_panel(t3, DATA, strict=strict)
+        except DSLParamError:
+            continue
+        except DSLError as e:
+            raise AssertionError(f'strict={strict} 抛了非 Param 类: {e!r}')
+        raise AssertionError(f'strict={strict}: NaN 动态窗口未上浮')
+    # v2 行为对照（同款上浮）
+    t2 = v2_parse(expr)
+    try:
+        v2_eval_panel(t2, DATA, strict=False)
+        raise AssertionError('v2 对照: 未上浮？')
+    except ValueError:
+        pass  # v2 DSLParamError 继承 ValueError
+
+
+# ============================================================
+# E. 签名一套
+# ============================================================
+
+def test_signature_commutative_stability():
+    k1 = canonical_key(parse_expression('CLOSE + HIGH').body)
+    k2 = canonical_key(parse_expression('HIGH + CLOSE').body)
+    assert k1 == k2, 'CLOSE+HIGH 与 HIGH+CLOSE 应同键'
+    k3 = canonical_key(parse_expression('CLOSE * VOLUME').body)
+    k4 = canonical_key(parse_expression('VOLUME * CLOSE').body)
+    assert k3 == k4
+    k5 = canonical_key(parse_expression('CLOSE - HIGH').body)
+    k6 = canonical_key(parse_expression('HIGH - CLOSE').body)
+    assert k5 != k6, '非交换算子不得同键'
+    k7 = canonical_key(parse_expression('CLOSE and HIGH').body)
+    k8 = canonical_key(parse_expression('HIGH and CLOSE').body)
+    assert k7 == k8
+
+
+def test_signature_real_depth_and_subtrees():
+    expr = 'ts_mean(ts_mean(ts_mean(CLOSE, 5), 5), 5)'
+    tree = parse_expression(expr)
+    assert tree_depth(tree.body) == 4, f'真深度应为 4, 得 {tree_depth(tree.body)}'
+    keys = subtree_keys(tree, min_depth=2, max_depth=4)
+    assert len(keys) >= 3, '应收集到多层子树键'
+    assert all(isinstance(v, int) and v >= 1 for v in keys.values())
+
+
+# ============================================================
+# F. SearchSpace
+# ============================================================
+
+def test_searchspace_arity_and_sampling():
+    space = SearchSpace()
+    assert space.arity('ts_mean') == (2, 2)
+    assert 'beta' not in space.functions  # 宏不在原语空间
+    rng1, rng2 = random.Random(7), random.Random(7)
+    s1 = [space.sample_params('ts_mean', rng1) for _ in range(20)]
+    s2 = [space.sample_params('ts_mean', rng2) for _ in range(20)]
+    assert s1 == s2, '同 seed 采样必须可复现'
+    for win in s1:
+        assert win[0] in (5, 10, 20, 60), f'窗口采样出池: {win}'
+    pq = [space.sample_params('ts_quantile', random.Random(1))
+          for _ in range(50)]
+    # ts_quantile 槽序: [窗口 d(池采样), p(硬域 [0,1] 均匀采样)]
+    assert all(0.0 <= p[1] <= 1.0 for p in pq), 'p 采样越硬域'
+    assert all(p[0] in (5, 10, 20, 60) for p in pq), 'd 采样出池'
+
+
+def test_searchspace_scope_gates():
+    space = SearchSpace()
+    assert 'granger_f' not in space.functions, '诊断类默认须排除'
+    assert 'granger_f' in SearchSpace(allow_diagnostics=True).functions
+    bad_tree = parse_expression('ts_mean(CLOSE, 5)')
+    space.check(bad_tree)  # 不抛
+    # 变量闭集：只允许 CLOSE
+    tight = SearchSpace(variables={'CLOSE'})
+    bad = parse_expression('ts_mean(HIGH, 5)')
+    try:
+        tight.check(bad)
+    except ScopeError as e:
+        assert '越出变量闭集' in str(e) or 'HIGH' in str(e)
+        return
+    raise AssertionError('变量越界未被拒绝')
+
+
+def test_searchspace_smuggled_function_rejected():
+    space = SearchSpace()
+    viol = space.violations(parse_expression('ts_mean(CLOSE, 5)'))
+    assert viol == []
+    # 伪造树（绕过 parse 直接构造）也逃不过语法闸 —— GP 直造树场景
+    fake = ast.parse('granger_f(CLOSE, VOLUME, 20, 5)', mode='eval')
+    viol = space.violations(fake)
+    assert any('granger_f' in v for v in viol), '越界函数须被语法闸捕获'
+
+
+# ============================================================
+# G. 声明冻结 + 契约面
+# ============================================================
+
+def test_funcspec_pickle():
+    spec = FUNC_REGISTRY['ts_mean']
+    clone = pickle.loads(pickle.dumps(spec))
+    assert clone.name == spec.name and clone.n_min == spec.n_min
+    assert clone.scalar_slots == spec.scalar_slots
+
+
+def test_v3_native_register_unregister():
+    calls = []
+
+    def _ts_mean3(x, y, z):
+        calls.append(1)
+        return (x + y + z) / 3.0
+
+    spec = register_function('ts_mean3', _ts_mean3, 'stats',
+                             data_args=3,
+                             description='v3 原生注册冒烟')
+    assert spec.n_min == 3
+    try:
+        r = eval_panel(parse_expression('ts_mean3(CLOSE, OPEN, HIGH)'), DATA)
+        assert r.shape == DATA['CLOSE'].shape
+    finally:
+        unregister_function('ts_mean3')
+    try:
+        parse_expression('ts_mean3(CLOSE, OPEN, HIGH)')
+        raise AssertionError('注销后 parse 应失败')
+    except DSLSecurityError:
+        pass
+
+
+def test_contract_surface_and_grammar():
+    import utils.ast.v3 as v3
+    for name in v3.__all__:
+        assert getattr(v3, name, None) is not None, f'契约面死条目: {name}'
+    spec = grammar_spec_compact()
+    assert 'Macro seeds' in spec and 'beta' in spec
+    assert 'ts_mean' in spec and 'cs_rank' in spec
+    assert is_valid_variable('CLOSE') and is_valid_variable('REL_CLOSE_5')
+    assert not is_valid_variable('not_a_var')
+
+
+def test_facade_object():
+    f = AstExpression('cs_rank(ts_roc(CLOSE, 20))')
+    assert f.depth == 3 and f.node_count >= 5
+    assert f.functions == ['cs_rank', 'ts_roc']
+    assert f.variables == ['CLOSE']
+    r = f.evaluate_panel(DATA, ranked=True)
+    assert r.shape == DATA['CLOSE'].shape
+    assert float(np.nanmin(r)) > 0 and float(np.nanmax(r)) <= 1.0
+
+
+def test_astexpression_expr_str():
+    f = AstExpression('ts_mean(CLOSE, 20)')
+    assert f.expr == 'ts_mean(CLOSE, 20)'
+
+
+# ============================================================
+# main 入口（与 pytest 双兼容）
+# ============================================================
+
+def main() -> int:
+    import traceback
+    tests = [(k, v) for k, v in sorted(globals().items())
+             if k.startswith('test_') and callable(v)]
+    failed = 0
+    for name, fn in tests:
+        try:
+            fn()
+            print(f'  PASS {name}')
+        except Exception:
+            failed += 1
+            print(f'  FAIL {name}')
+            traceback.print_exc()
+    print(f'\n{len(tests) - failed}/{len(tests)} passed')
+    return 1 if failed else 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

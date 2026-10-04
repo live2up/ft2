@@ -1,0 +1,79 @@
+# -*- coding: utf-8 -*-
+"""
+utils/ast/v3 — 编译式 DSL 引擎（v2 冻结后的新一代，宏=展开期种子）
+=============================================================================
+[新增] 2026-10-04 ast v3。按《astv2升级.md》架构提案实施：
+
+四个环节（比 v2 少一层）:
+  [门面]  eval_panel / AstExpression —— 签名与 v2 一致, 消费端近零迁移
+  [编译]  pipeline: parse → desugar(宏展开) → 契约闸 → 闭包编译 + cs 提升
+  [声明]  registry: frozen 声明(读 core 声明数据构造) + 宏模板 + SearchSpace
+  [内核]  utils/ast/core —— **版本中立原语层**(numba 内核+声明数据+变量+宏),
+          v3 是它的消费引擎之一; 引擎可换代, 原语不换代
+
+独立性: **v3 不 import v2**。原语资产集中于 utils/ast/core;
+  v2↔v3 求值逐位一致由 regression_test parity 红线锁定。
+
+三转变:
+  ① 宏降维   MacroTemplate = 参数化 AST 模板, parse 期一次性展开为普通
+             子树 —— 求值链无宏路径; 宏套宏禁止; 宏体 smuggling 在结构上
+             不可能(展开产物过原语闸)
+  ② 编译化   每表达式编译一次闭包链, N 列共享(对比 v2 每列一次 AST 递归)
+  ③ 声明出口 SearchSpace = GP 采样器/MCTS 动作表/验证闸的单一来源,
+             引擎不再自行解读声明
+
+错误: 全部继承 DSLError(`except DSLError` 一网打尽):
+  DSLSyntaxError / DSLSecurityError / DSLParamError / ScopeError
+
+版本边界: 消费端一律经本文件 import; v3/<子模块> 属内部实现。
+v2 保持冻结可用(v3 导入 v2 只读投影, 不回写)。
+"""
+from .errors import (
+    DSLError, DSLSyntaxError, DSLSecurityError, DSLParamError, ScopeError,
+)
+from . import registry as _registry_mod
+from .parse import (
+    parse_expression, get_variables, get_functions, tree_depth,
+    tree_node_count,
+)
+# parse 已就绪 → 内置宏数据转展开期模板（beta 等）
+_registry_mod._load_core_macros()
+from .compiler import (
+    eval_panel, evaluate, compile_expr, cross_sectional_rank,
+    normalize_data_keys,
+)
+from .registry import (
+    FUNC_REGISTRY, FUNC_CATEGORIES, MACROS,
+    ParamRule, FuncSpec, VarSpec, MacroTemplate,
+    SearchSpace, is_valid_variable, get_var_category, valid_var_prefixes,
+    register_function, register_macro, register_variable,
+    unregister_function, unregister_variable, unregister_macro,
+)
+from .signature import canonical_key, subtree_keys
+from .spec import AstExpression, grammar_spec_compact, make_var, make_const, \
+    make_call
+
+__all__ = [
+    # ── 求值（签名与 v2 一致）──
+    'eval_panel', 'evaluate', 'normalize_data_keys',
+    # ── 表达式对象 ──
+    'AstExpression',
+    # ── 解析与结构自省 ──
+    'parse_expression', 'get_variables', 'get_functions',
+    'tree_depth', 'tree_node_count', 'canonical_key', 'subtree_keys',
+    'compile_expr', 'cross_sectional_rank',
+    # ── 注册与搜索空间 ──
+    'register_function', 'register_macro', 'register_variable',
+    'unregister_function', 'unregister_variable', 'unregister_macro',
+    'FUNC_REGISTRY', 'FUNC_CATEGORIES', 'MACROS',
+    'FuncSpec', 'ParamRule', 'VarSpec', 'MacroTemplate',
+    'SearchSpace', 'is_valid_variable', 'get_var_category',
+    'valid_var_prefixes',
+    # ── 造树（GP）──
+    'make_var', 'make_const', 'make_call',
+    # ── LLM 语法出口 ──
+    'grammar_spec_compact',
+    # ── 错误族（单一基类）──
+    'DSLError', 'DSLSyntaxError', 'DSLSecurityError', 'DSLParamError',
+    'ScopeError',
+]
