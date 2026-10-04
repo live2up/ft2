@@ -2,19 +2,64 @@
 """
 utils/ast/core/functions.py — 原语内核（numba 纯计算，版本中立原语层）
 =============================================================================
-[物化] 2026-10-04: 代码逐字节复制自冻结 v2 的 functions.py（纯计算层，
-依赖仅 numpy/numba/talib/scipy，零内部依赖）。
+[物化] 2026-10-04: 模块一~八的 numba 内核逐字节复制自冻结 v2 的
+functions.py（纯计算层，依赖仅 numpy/numba/talib/scipy，零内部依赖）。
+[合并] 2026-10-04: adapters.py 撤销并入 —— 模块十二「组合型原语」9 个
+def 逐字同 v2 注册行 lambda（原 adapters.py 全部内容，见文件尾）。
 [删除] 2026-10-04: v2/functions.py 已删除，本文件升格为 **v2 + v3 共享的
 唯一内核源**（v2/registry、v2/dsl 直接 import 本模块；对象同一、numba
 缓存同一），内核优化单点生效，改任何内核须跑 v2(44) + v3(25) 两套回归
 确认 parity 影响面。v2↔v3 求值逐位一致由 v3/regression_test.py 锁定。
 
 =============================================================================
-【一】架构结构 —— core 层：原语资产（引擎无关）
-  结构位置    与 v2/v3 引擎平级：内核 + 声明数据在此，引擎层只消费
-  上游依赖    无（numpy / numba / ta-lib / scipy 之外零依赖）
-  下游被依赖  v3/registry（经 declarations.py 的 func 名解析到本层实现）
-  本层职责    只做数值计算：numpy 数组进 → numpy 数组出
+【一】架构位置 —— core 资产层：原语内核（引擎无关）
+  结构位置    utils/ast 三层架构的最底层: core 资产层 ← v2/v3 引擎层 ← 消费层
+  上游依赖    无（numpy / numba / ta-lib / scipy 之外零依赖, 不 import v2/v3）
+  下游被依赖  v2/registry、v2/dsl 直接 import 本模块; v3 经
+              __init__.resolve_primitive（declarations.py 的 func 名 →
+              本层实现; 本文件是原语实现的唯一来源）
+  本层职责    只做数值计算: numpy 数组进 → numpy 数组出;
+              语义解释 / 参数校验 / 声明推导是引擎层的事, 不在本层
+=============================================================================
+【二】函数功能说明 —— 导航摘要（每个原语的**权威语义描述** =
+     declarations.py DECLARATIONS 的 description 字段, 此处只给导航,
+     两处不得各自演化 —— v2 descriptions.py 的 granger_f 死文本即双源漂移教训）
+
+  · 内部工具    _rolling / _expanding（1D 防护滚动/扩展窗框架, P3 挂账疑似
+                死代码, 见《astv2升级.md》）、_persist_core / _persist（持续性）、
+                _validate_window（窗口参数校验 d≥1 整数）
+  · 时序统计    _ts_*_core numba 内核 + ts_* 公共包装:
+                  基础统计  ts_mean / ts_std / ts_sum / ts_max / ts_min / ts_median
+                  排序分位  ts_rank / ts_argmax / ts_argmin / ts_quantile
+                  相关性    ts_corr / ts_cov / ts_autocorr
+                  高阶矩    ts_skew / ts_kurt
+                  变换      ts_zscore / ts_scale / ts_decay_linear /
+                            ts_product / ts_step / ts_hump
+                  差分延迟  ts_delta / ts_delay / ts_roc / ts_av_diff
+  · 回归族      _regression_core / _ts_linear_reg_core →
+                ts_resid / ts_slope / ts_rsq / ts_intercept / ts_predict
+                （一元滚动回归五态）、ts_ar_resid（AR 残差）、
+                regression（通用入口, rettype 选态; reg_* 五个组合原语
+                是其具名出口, 见模块十二）
+  · 扩展窗族    expanding_mean / median / std / percentile（自起点累计统计,
+                min_p 为输出起始位置; _pairwise_sum / _pw_* 为百分位数
+                精度块; _warn_degenerate 为退化输入告警）
+  · 截面族      _cs_*_core → cs_rank / cs_zscore / cs_scale / cs_winsorize /
+                cs_normalize / cs_quantile（输入面板, 输出同形面板）
+  · 安全数学    safe_abs / log / sqrt / sign / exp / tanh / sigmoid / relu /
+                neg / gauss / p4 / softsign / square_sigmoid / max / min、
+                signed_power（域收缩防 inf/NaN 扩散）
+  · TA 特征族   _feature_*（TA-Lib 封装; _wilder_core / _wilder_smooth /
+                _ema_core / _hv_core 为自实现内核）:
+                rsi / atr / atr_sma / ema / bbwidth / stddev / adx / cci /
+                macd / trima / tsf / kama / wma / dema / hv / natr / var /
+                linearreg / vol_ratio / amt_ratio
+  · 诊断族      _accum_row / _solve_normal_eq / _granger_f_core → granger_f
+                （Granger 因果 F 统计量; 引擎侧归 diagnostic 类做隔离）
+  · 组合原语    logret / reg_slope / reg_intercept / reg_resid /
+                reg_predict / reg_rsq / sin / cos（模块十二）—— 无独立
+                内核, 定义即组合既有原语, 表达式逐字同 v2 注册行
+                （ts_var 已转宏, 见 declarations.TS_VAR_MACRO）
 =============================================================================
 """
 
@@ -2441,3 +2486,39 @@ def granger_f(x, y, d=60, lag=5):
 
 # [重构] 2026-07-15 模块九~十一 (注册/变量/用户API) 已移到 registry.py
 # functions.py 现在只保留纯原语实现 (模块一~八)
+
+# ============================================================
+# 模块十二: 组合型原语（2026-10-04 自 adapters.py 并入）
+# ------------------------------------------------------------
+# v2 注册表中 9 个以 lambda 形态注册的原语, 此处转正为具名 def。
+# [实验] 2026-10-04: ts_var 转宏迁出（declarations.TS_VAR_MACRO, v3 先行;
+#   body 纯组合与 beta 同构 → 原语位只留给有独立算法/外部绑定的名字）。
+# 纪律: 函数体表达式逐字同 v2 注册行 —— 本段不含任何新算法,
+# 每个函数的全部工作 = 组合上方模块一~八的既有内核。
+# 存在理由: 引擎按名字解析实现 (resolve_primitive), 这些声明名
+# 需要可调用的身体; 具名 def 可内省签名 (引擎标量槽名推导依赖)。
+# ============================================================
+
+def logret(x):
+    return (safe_log(x / ts_delay(x, 1)))
+
+def reg_slope(y, x, d):
+    return (regression(y, x, d, 0))
+
+def reg_intercept(y, x, d):
+    return (regression(y, x, d, 1))
+
+def reg_resid(y, x, d):
+    return (regression(y, x, d, 2))
+
+def reg_predict(y, x, d):
+    return (regression(y, x, d, 3))
+
+def reg_rsq(y, x, d):
+    return (regression(y, x, d, 4))
+
+def sin(x):
+    return (np.sin(x))
+
+def cos(x):
+    return (np.cos(x))

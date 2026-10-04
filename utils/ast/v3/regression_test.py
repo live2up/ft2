@@ -1,6 +1,17 @@
 # -*- coding: utf-8 -*-
 """utils/ast/v3 回归测试 — v2↔v3 逐位 parity 是验收红线
 
+架构位置:
+  v3 验收红线（非运行时模块，仅供 pytest / 直跑）。经顶层契约面导入 v3，
+  并只读导入 v2 做 parity 对比（v3 不回写 v2）。
+
+内部函数关系:
+  _make_data → 生成 2D 面板与 1D 两份共用数据（模块级 DATA / DATA_1D，
+  两引擎喂同一份才有 parity 意义）；
+  _bits / _assert_parity → 同表达式喂 v2/v3 双求值，tobytes 逐位对比；
+  用例组 A–G 分别覆盖: parity（时序/数学/cs/宏/1D）、宏降维、契约闸、
+  动态参数、签名一套、SearchSpace、声明冻结（FuncSpec pickle）。
+
 运行: OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
       python -m pytest utils/ast/v3/regression_test.py -q
       python utils/ast/v3/regression_test.py
@@ -90,6 +101,10 @@ _MACRO_EXPRS = [
     'beta(CLOSE, VOLUME, 60)',
     'beta(CLOSE, HIGH, 20)',
     'ts_mean(beta(CLOSE, VOLUME, 60), 10)',
+    # [实验] 2026-10-04 ts_var 转宏: v2 仍为 lambda 原语 / v3 为宏脱糖,
+    # 两条路径必须位级一致 —— 宏≡原语 的活体对照实验
+    'ts_var(CLOSE, 20)',
+    'ts_mean(ts_var(CLOSE, 20), 10)',
 ]
 
 

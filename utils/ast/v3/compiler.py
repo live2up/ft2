@@ -2,6 +2,25 @@
 """
 utils/ast/v3/compiler.py — 编译管线后段：闭包编译 + cs 提升 + 面板门面
 =============================================================================
+架构位置:
+  v3 编译管线后段 + 求值门面。上游: parse（_static_numeric/get_variables/
+  tree_depth/tree_node_count）、registry（FUNC_REGISTRY/SAFE_CONSTANTS/
+  validate_scalar）、errors；下游: spec（evaluate/eval_panel 的唯一消费方）。
+  数值内核在 utils/ast/core/functions（numba，如 _cs_rank_core）。
+
+内部函数关系:
+  编译链: compile_expr（data_keys 变量预检）→ _build 按节点类型递归出闭包:
+    Constant/Name（→ _name_lookup）│ BinOp/UnaryOp/Compare（→ _BINOP/
+    _UNARY/_CMPOP 算子表，镜像 v2 逐位一致）│ BoolOp/IfExp │
+    Call（→ _build_call: 实参子闭包 + 动态标量槽运行期 _unwrap +
+    registry.validate_scalar 校验）。
+  门面链: eval_panel = normalize_data_keys → ranked 剥外层
+    （_is_outer_cs_rank）→ _has_cs 检测 → _CSHoister（bottom-up 提升 cs_*:
+    inner 子树走 _colwise、extra 实参走 _eval_raw→_build 一次性求值、
+    产物注入 _CS_RESOLVED_n）→ _colwise（闭包编译一次 N 列复用，异常按
+    _CONTRACT_ERRORS 分级）→ 终局 cross_sectional_rank（core numba 内核）。
+  evaluate = compile_expr + 闭包单次调用（1D 直通，保留 inf）。
+
 [新增] 2026-10-04 ast v3（架构提案转变②：求值编译化）。
 
 核心变化 vs v2:

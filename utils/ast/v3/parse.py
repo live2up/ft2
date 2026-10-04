@@ -2,6 +2,26 @@
 """
 utils/ast/v3/parse.py — 编译管线前段：parse → desugar(宏展开) → 契约闸
 =============================================================================
+架构位置:
+  v3 编译管线前段。上游: registry（FUNC_REGISTRY/MACROS/SAFE_CONSTANTS/
+  validate_scalar/is_valid_variable）+ errors；下游: compiler（复用
+  _static_numeric 与结构自省四件）、spec（AstExpression 构造入口）、
+  signature（tree_depth）。包 __init__ 在导入本模块后才触发
+  registry._load_core_macros()。
+
+内部函数关系:
+  主链 = parse_expression 五步:
+    ① ast.parse（失败 → DSLSyntaxError）
+    ② _MacroExpander.visit 不动点循环: visit_Call 命中 MACROS →
+       _substitute 深拷贝模板并替换形参（防模板污染）—— 展开产物已无宏节点
+    ③ _check_safety（_ALLOWED_NODES/_FORBIDDEN 节点闸 + 常量类型 +
+       变量注册校验）；其中 Call 节点转 _check_call_contract 做
+       arity/关键字名/字面量值域（经 _static_numeric 识别字面量 →
+       registry.validate_scalar）
+    ④ _check_complexity（tree_depth / tree_node_count 上限）
+  结构自省: get_variables / get_functions / tree_depth / tree_node_count
+    供 compiler、spec、signature 复用（v3 无第二套深度口径）。
+
 [新增] 2026-10-04 ast v3（架构提案转变①②的解析半边）。
 
 与 v2 的三处结构性差异:

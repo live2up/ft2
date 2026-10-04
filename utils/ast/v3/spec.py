@@ -2,6 +2,20 @@
 """
 utils/ast/v3/spec.py — 表达式门面对象 + LLM 语法出口
 =============================================================================
+架构位置:
+  消费端门面层（包依赖链最上游）: 聚合 parse / registry / compiler /
+  signature 的能力为对象与方法，对外与 v2 同名 API 对齐；本身不实现
+  求值与校验逻辑。
+
+内部函数关系:
+  AstExpression.__init__ → parse.parse_expression（唯一解析入口）;
+  evaluate / evaluate_panel / evaluate_ranked → compiler 同名函数;
+  expr / canonical_key / depth / node_count / functions / variables
+    → signature.canonical_key + parse 结构自省四件。
+  make_call → registry.SearchSpace.check_call（造树期 arity 闸，声明即契约）;
+  grammar_spec_compact → 读 FUNC_CATEGORIES / MACROS / valid_var_prefixes
+    生成 LLM 语法说明（宏是合法语法的一部分）。
+
 [新增] 2026-10-04 ast v3。AstExpression 与 v2 同名同核心方法（evaluate /
 evaluate_ranked），消费端迁移近似零成本；v3 附加 canonical_key（签名一套）。
 """

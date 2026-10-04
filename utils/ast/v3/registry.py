@@ -2,6 +2,33 @@
 """
 utils/ast/v3/registry.py — 声明层（冻结 dataclass + v2 投影 + 宏模板 + SearchSpace）
 =============================================================================
+架构位置:
+  v3 声明层（管线中游）。上游: errors（异常族）+ utils/ast/core（版本中立
+  声明数据 DECLARATIONS/VARIABLES/BETA_MACRO 与 numba 内核）；下游:
+  parse（读 FUNC_REGISTRY/MACROS 做安全与契约闸）、compiler（读
+  FUNC_REGISTRY 取原语实现 + validate_scalar）、spec（造树闸与语法出口）。
+  v3↔core 关系 = 「消费引擎 ↔ 声明资产」: core 出数据，v3 出引擎对象。
+
+内部函数关系:
+  模块加载期: _load_core_primitives() 逐条声明走
+    _make_func_spec()（推 domain/标量槽/签名 arity + 声明↔签名对账）
+      ├─ scalar_slots_of()  声明参数 → 标量槽规则元组
+      ├─ _slot_names()      函数签名 → 槽名（仅报错文案）
+      └─ _add_spec()        写 FUNC_REGISTRY + FUNC_CATEGORIES（覆盖注册先清旧分类）
+    变量走 register_variable() → _VAR_REGISTRY；
+    宏装载延后到包 __init__（parse 就绪后 _load_core_macros() →
+    register_macro() → MACROS）。
+  注册 API: register_function → _make_func_spec → _add_spec；
+    register_macro 延迟 import parse.parse_expression 校验宏体（禁宏套宏）；
+    unregister_function / unregister_variable / unregister_macro 反向清理。
+  校验件（解析/运行两侧共用）: validate_scalar 被 parse._check_call_contract
+    （解析期字面量）与 compiler._build_call（运行期动态实参）调用；
+    is_valid_variable / get_var_category / valid_var_prefixes 被
+    parse._check_safety 与 SearchSpace.violations 消费。
+  SearchSpace: 构造读 FUNC_REGISTRY 过滤（默认隔离 diagnostic 类）；
+    arity / check_call / sample_params / violations / check 是 GP 采样、
+    MCTS 动作表、验证闸的单一出口。
+
 [新增] 2026-10-04 ast v3（架构提案三转变之一③）。
 
 设计要点:
@@ -35,8 +62,8 @@ from .errors import DSLParamError, ScopeError
 
 # ── 版本中立原语层（内核 + 声明数据；v3 是它的消费引擎之一）──
 from utils.ast.core import (
-    DECLARATIONS, VARIABLES, BETA_MACRO, VALID_FUNC_CATEGORIES,
-    resolve_primitive,
+    DECLARATIONS, VARIABLES, BETA_MACRO, TS_VAR_MACRO,
+    VALID_FUNC_CATEGORIES, resolve_primitive,
 )
 
 __all__ = [
@@ -310,6 +337,9 @@ def _load_core_macros() -> None:
     调用时机: 包 __init__ 在导入 parse 之后（register_macro 需要解析宏体）。
     """
     register_macro(**BETA_MACRO)
+    # [实验] 2026-10-04: ts_var 原语→宏（body 纯组合, 与 beta 同构;
+    # v2 侧暂保留 lambda 原语形态, parity 由 regression _MACRO_EXPRS 锁定）
+    register_macro(**TS_VAR_MACRO)
 
 
 def register_function(name: str, func: Callable, category: str, *,

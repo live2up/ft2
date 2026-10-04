@@ -2,6 +2,19 @@
 """
 utils/ast/v3/signature.py — 单一 canonical 签名（子树去重/频繁项监控共用）
 =============================================================================
+架构位置:
+  结构签名单一实现（v3「签名一套」，v2 SubtreeHasher/_node_depth 双口径
+  的收敛终点）。近叶子模块: 仅在函数内延迟 import parse.tree_depth；
+  消费方: spec.AstExpression.canonical_key 与 MCTS 子树监控/去重。
+
+内部函数关系:
+  canonical_key 按 AST 节点类型递归产出规范键；交换律算子（
+  _COMMUTATIVE_BINOPS/_COMMUTATIVE_CMPOPS/_COMMUTATIVE_BOOLOPS）先递归
+  取子键再排序，保证 A+B ≡ B+A。
+  subtree_keys 遍历整树，用 parse.tree_depth 判定真深度窗口
+  [min_depth, max_depth]，窗口内子树调 canonical_key 计数 —— 注册与
+  查询两侧共用本函数，键空间由构造保证一致。
+
 [新增] 2026-10-04 ast v3（架构提案：签名一套）。
 
 v2 在案病灶在本实现中结构性消除:

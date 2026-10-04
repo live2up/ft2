@@ -2,6 +2,19 @@
 """
 utils/ast/v3/errors.py — 统一契约异常族
 =============================================================================
+架构位置:
+  v3 全包依赖链的最底层叶子：被 registry / parse / compiler / spec 引用，
+  自身零内部依赖、零第三方依赖；全 v3 错误策略的单一事实源。
+
+内部函数关系:
+  DSLError 基类 ← 四个子类（仅语义区分，无行为差异），抛出点分布:
+    DSLSyntaxError   ← parse.parse_expression（ast.parse 失败）
+    DSLSecurityError ← parse 各道闸（安全/契约/复杂度）+ compiler 编译期拒绝
+    DSLParamError    ← registry.validate_scalar（运行期标量校验，经
+                       parse._check_call_contract / compiler._build_call 触达）
+    ScopeError       ← registry.SearchSpace（范围闸: 函数白名单/变量闭集/arity）
+  compiler._CONTRACT_ERRORS 据本族成员做异常分级上浮。
+
 [新增] 2026-10-04 ast v3: 单一基类设计（v2 三足鼎立的治本）。
 
 v2 痛点: DSLSecurityError/DSLSyntaxError 继承 Exception、DSLParamError 继承

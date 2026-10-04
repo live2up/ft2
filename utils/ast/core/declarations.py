@@ -2,17 +2,48 @@
 """
 utils/ast/core/declarations.py — 原语声明数据（纯数据，零引擎依赖）
 =============================================================================
-[物化] 2026-10-04: 89 原语声明 + 63 变量前缀 + beta 宏 + 分类表，
+[物化] 2026-10-04: 89 原语声明 + 63 变量声明 + beta 宏 + 分类表，
 逐条物化自冻结 v2 注册表（tmp/codegen_ast_core.py 生成）。
+[实验] 2026-10-04: ts_var 自原语声明（89→88）转宏（TS_VAR_MACRO，v3 先行）。
 
-数据形态（零引擎依赖，引擎层自行解释）:
-  DECLARATIONS[name] = dict(func=<内核函数名字符串>, category=, data_args=,
-                            param_pool=, param_ranges=(dict(...),),
-                            data_vars=, description=)
-  VARIABLES          = ((前缀, 分类, is_prefix, 描述), ...)
-  BETA_MACRO         = 内置宏模板数据（name/params/body/category/description/pool）
-  VALID_FUNC_CATEGORIES  合法分类 frozenset
-func 名解析: 先查 .functions，再查 .adapters（见 __init__.resolve_primitive）
+=============================================================================
+【一】架构位置 —— core 资产层：唯一声明源（引擎只解释, 不定义）
+  结构位置    core 三件套之一; v2/v3 引擎启动时读取本表构造各自的
+              FuncSpec / 注册表 —— 声明的解释（值域规则 / arity 推导 /
+              变量校验）是引擎层的事, 本文件不解释
+  数据形态    纯数据零引擎依赖: 本文件不 import 任何引擎模块
+  权威性      DECLARATIONS 的 description 字段是每个原语的**唯一权威
+              语义描述** —— 其他文档（AI.md / 语法出口 / 各文件头注释）
+              只可引用不得复制改写, 防双源漂移（v2 descriptions.py 的
+              granger_f 死文本即教训）
+=============================================================================
+【二】数据功能说明
+  DECLARATIONS           88 条原语声明, dict[name → dict]:
+                           func          内核函数名字符串（经
+                                         __init__.resolve_primitive 解析:
+                                         .functions 单源）
+                           category      9 分类之一（VALID_FUNC_CATEGORIES:
+                                         cross_section / diagnostic / location /
+                                         math / momentum / relation / stats /
+                                         trend / volatility）
+                           data_args     前 N 个位置实参为数据（缺省 1）
+                           param_pool    标量候选池（搜索侧采样偏好, 非硬闸;
+                                         元素为 int 标量或等长 tuple）
+                           param_ranges  ParamRange 形态 dict 列表
+                                         (name / dtype / min_val / max_val /
+                                         pool / hard)
+                           data_vars     语义数据形参名, 如
+                                         ('HIGH', 'LOW', 'CLOSE')
+                           description   权威语义描述
+  VARIABLES              63 条变量声明 (前缀, 分类, is_prefix, 描述):
+                         61 个具名变量（CLOSE / VOLUME / 市场宽度族 …）
+                         + 2 个前缀族（is_prefix=True）
+  BETA_MACRO             内置宏模板数据 (name / params / body / category /
+                         description / param_pool) —— body 为 DSL 字符串,
+                         引擎 parse 后成为展开期模板（v3 MacroTemplate）
+  TS_VAR_MACRO           同上（ts_var 转宏实验, 2026-10-04）
+  VALID_FUNC_CATEGORIES  合法分类 frozenset（引擎注册期校验用）
+func 名解析: .functions 单源（见 __init__.resolve_primitive）
 """
 
 VALID_FUNC_CATEGORIES = frozenset(['cross_section', 'diagnostic', 'location', 'math', 'momentum', 'relation', 'stats', 'trend', 'volatility'])
@@ -100,7 +131,6 @@ DECLARATIONS = {
     'ts_std': dict(func='ts_std', category='volatility', param_pool=(10, 20, 60), description='滚动标准差。用途：波动幅度、通道宽度。'),
     'ts_step': dict(func='ts_step', category='stats', param_pool=(5, 10, 20, 60), description='窗口内符号持续性：是否从未翻负（全部 ≥0）。输出 0/1。'),
     'ts_sum': dict(func='ts_sum', category='stats', param_pool=(5, 10, 20, 60), description='滚动求和。用途：区间累计（如 n 日累计量）。'),
-    'ts_var': dict(func='ts_var', category='volatility', param_pool=(10, 20, 60), description='滚动方差（std 的平方）。'),
     'ts_zscore': dict(func='ts_zscore', category='location', param_pool=(10, 20, 60), description='(当前值 − 窗口均值) / 标准差。用途：标准化偏离幅度。'),
     'tsf': dict(func='_feature_tsf', category='trend', param_pool=(10, 20, 60), description='时序预测（滚动线性回归外推下一期）。'),
     'var': dict(func='_feature_var', category='volatility', param_pool=(10, 20), description='滚动方差（talib 对齐版）。'),
@@ -183,4 +213,16 @@ BETA_MACRO = dict(
     category='relation',
     description='Beta系数: Cov(资产,市场) / Var(市场)',
     param_pool=(20, 60),
+)
+
+# [实验] 2026-10-04: ts_var 自 DECLARATIONS 原语转宏（v3 先行; v2 冻结层暂
+# 保留 lambda 原语形态, 两引擎求值位级一致由 v3 regression parity 锁定）。
+# 转宏依据: body 纯属既有原语组合（ts_std 的平方）, 与 beta 同构; 且方差与
+# std 单调等价, 转宏腾出 volatility 池一个冗余名额（种子仍可用）。
+TS_VAR_MACRO = dict(
+    name='ts_var', params=('x', 'd'),
+    body='ts_std(x, d) ** 2',
+    category='volatility',
+    description='滚动方差（std 的平方）。',
+    param_pool=(10, 20, 60),
 )

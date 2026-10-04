@@ -2,6 +2,23 @@
 """
 utils/ast/v3 — 编译式 DSL 引擎（v2 冻结后的新一代，宏=展开期种子）
 =============================================================================
+架构位置:
+  v3 包的唯一对外出口（版本契约面），消费端一律经本文件 import。
+  内部依赖链（自底向上）:
+    errors（异常族叶子）→ registry（声明层，读 utils/ast/core 声明数据）
+    → parse（管线前段，读 registry 注册表）→ compiler（管线后段+求值门面）
+    → signature（结构签名叶子）→ spec（消费端门面，聚合以上全部）。
+  与 v2 平行（不 import v2）；与 utils/ast/core 是「消费引擎 ↔ 版本中立资产」。
+
+内部函数关系:
+  本文件不定义业务函数，职责是**按依赖序装配**:
+    ① import errors（异常族先就位）
+    ② import parse（管线前段）
+    ③ registry._load_core_macros() —— 内置宏数据转展开期模板，
+       必须在 parse 就绪后调用（register_macro 需解析宏体）
+    ④ import compiler → registry → signature → spec
+  最后经 __all__ 重导出六模块全部公开名。
+
 [新增] 2026-10-04 ast v3。按《astv2升级.md》架构提案实施：
 
 四个环节（比 v2 少一层）:
