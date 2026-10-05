@@ -3,7 +3,9 @@
 > **文档性质**：v3 架构说明 + v2→v3 升级路线。与《astv2升级.md》（v2 问题册，权威版本）、《gp升级方案.md》并列。
 > **生成日期**：2026-10-04（**2026-10-04 晚复核修订**：环境版本实测订正、原语数订正、行号引用去腐化、第四转变状态更新）。
 > **环境快照（实测复核）**：CPython **3.14.7** / numba **0.66.0** / numpy **2.4.6**（原文写 0.67.0 / 2.5.2 有误，已订正；此后不必再手工维护，用 `python -c "import numba,numpy;print(numba.__version__,numpy.__version__)"` 现查）。
-> **当前状态**：v3 已落地（回归 **36/36**，v2↔v3 parity **位级一致**）；**消费接口原子化 L0 出口层已实施**（§6 U1.5-0）；**宏元数据融合进统一注册表（转变④，B1 修复）已实施**（§3.5 / §5.0）；种子来源层 **U1.6 路线 C（消费侧 `MacroSeedFactory`）已落地**（`utils/search/seeds.py`）；v2 冻结可用；宏关键字实参分叉**待拍板**（§5.2）。
+> **当前状态**：v3 已落地（回归 **36/36**，v2↔v3 parity **位级一致**）；**消费接口原子化 L0 出口层已实施**（§6 U1.5-0）；**宏元数据融合进统一注册表（转变④，B1 修复）已实施**（§3.2 / §5.0）；种子来源层 **U1.6 路线 C（消费侧 `MacroSeedFactory`）已落地**（`utils/search/seeds.py`）；v2 冻结可用；宏关键字实参分叉**待拍板**（§5.2）。
+> **v3 相对 v2 的净收益**（实测 2026-10-05）：引擎 **3520 → 2618 行（−26%）**；层数 6 → **4 环节**；**声明元数据一份**（原语与宏同表同推导，§3.2）；**手术面公共化**（`node_ops` 取代 `surgery.py` 8 私有名，P2-20 债基本清偿）；**错误族单一基类**（`DSLError`）；**宏运行期路径归零**（parse 期展开，零 exec、零假签名）；编译化实测峰值 **1.41x @ N=30**（`cs_*` 路径收益不明显，见 §2.5 注）。
+> **尚未完成**：消费端切换 U2 零进度（实测 6 个消费方仍全量 import v2，§2.4）；`registry.py` 644 行 / 44 定义已成最重模块，后续可考虑切「SearchSpace 六出口」与「注册/声明存储」。
 > **实施依据**：v3 按《astv2升级.md》§0.5 架构结论实施——v2 的五条同类缺陷（P1-2/P1-15/P1-16/P1-17/P2-30）同一根因：**同一份 FunctionSpec 被 9 个解读点各自翻译，声明交得出、行为交不出**。v3 的出口不是逐条修，而是换架构：解读口径收敛为 `SearchSpace` 单一出口。
 
 ---
@@ -39,7 +41,7 @@
 
 ```
 消费层    signals/v5 · factor/v6 · utils/gp/v51 · utils/mcts/v2 · utils/llm · utils/search
-              │  import（当前指向 v2 顶层契约面，U2 阶段切换）
+              │  import（⚠️ 实测仍**全部指向 v2**，U2 阶段切换）
 引擎层    utils/ast/v2（冻结维护）      utils/ast/v3（主线，独立优化）
               │                              │
               └──────── 求值位级 parity（回归守门，36/36）────────┘
@@ -52,16 +54,70 @@
           SearchSpace 六出口 —— 造树/采样/变异/加权/换函数/验证
           node_ops 手术面   —— sites/param_sites/replace/simplify（取代 surgery 私有名）
           AstExpression     —— 身份面自带手术（消费端不再直接摸 tree）
-```
-> 原语数以 `utils/ast/core/declarations.py` 的 `len(DECLARATIONS)` 为准（实测 **88**；原文 89 是 ts_var 转宏前的旧值）。分类 9 个，其中 `diagnostic` 1 个默认被 `SearchSpace` 隔离 → 默认可搜空间 **87** 个原语。
 
-### 2.2 v3 文件图与数据流
+【2026-10-05 新增】元数据融合（转变④，见 §3.2 / §5.0 B1）
+          宏不再是平行 MACROS 表的独立类型，而是 **FuncSpec 的第二种实现形态**
+          （func=None + template=AST + params，is_macro 判定）⇒ 原语与宏**同表同推导**，
+          工具层无须认识「宏」类别；实现仍 parse 期展开（求值链无宏路径）。
+```
+> 原语数以 `utils/ast/core/declarations.py` 的 `len(DECLARATIONS)` 为准（实测 **88**；原文 89 是 ts_var 转宏前的旧值）。分类 9 个，其中 `diagnostic` 1 个默认被 `SearchSpace` 隔离 → 默认可搜空间 **87** 个原语。**注册后 `FUNC_REGISTRY` 共 90 条**（88 原语 + `beta`/`ts_var` 两宏，元数据融合后同表，见 §3.2）。
+
+### 2.2 v3 模块依赖链（自底向上 · 单向无环 · 实测 2026-10-05）
+
+```
+errors (48 行 · 5 定义)
+   │  DSLError 基类 → DSLSyntaxError / DSLSecurityError / DSLParamError / ScopeError
+   │  （`except DSLError` 一网打尽；零内部依赖）
+   ▼
+registry (644 行 · 44 定义)          ★ 本层最重
+   │  FuncSpec（原语/宏两形态）· VarSpec · MacroTemplate · MACROS(派生视图)
+   │  SearchSpace 六出口 · scalar_slots_of / validate_scalar · 变量注册 · 造树原语
+   ▼  ⚠️ 唯一需延迟导入的边：register_macro 要解析宏体（函数体内 import parse）
+parse (269 行 · 12 定义)
+   │  安全 parse → 契约闸(arity+字面量值域) → _MacroExpander 宏脱糖 → 展开产物复检
+   ▼  ★ 宏在此展开，之后树中无宏节点
+compiler (375 行 · 21 定义)
+   │  闭包编译（每表达式一次，N 列共享）+ cs_* 提升 + 求值门面
+   ▼
+signature (86 行 · 3 定义)   node_ops (279 行 · 13 定义)
+   │  canonical_key/subtree_keys        sites/param_sites/replace/simplify/walk
+   ▼  ★ node_ops 取代 utils/ast/surgery.py 的 8 个私有名
+spec (165 行 · 18 定义)
+      AstExpression 身份面（自带 evaluate + 手术）+ LLM 语法出口
+   ▼
+__init__ (93 行) —— 契约面装配，47 名
+```
+
+**求值主路径**（`"cs_rank(ts_roc(CLOSE, 20))"` 为例）：
+
+```
+parse_expression ─ ① ast.parse 语法错→DSLSyntaxError
+                 ─ ② _check_node_safety：白/黑名单 + 全节点递归
+                      └ Call → _check_call_contract：arity 闸 + 字面量值域闸
+                 ─ ③ _check_complexity：深度/节点数上限
+                 ─ ④ _MacroExpander 不动点循环：beta(...) → deepcopy模板+形参替换
+                 ─ ⑤ 展开产物复检（仍须过原语闸 ⇒ 宏体 smuggling 结构上不可能）
+compile_expr   ─ ⑥ 闭包编译一次（对比 v2 每列一次 AST 递归解释）
+              ─ ⑦ cs_* 提升为预计算面板变量，剥外层 cs_rank
+eval_panel     ─ ⑧ 逐列复用闭包 → 终局 inf→NaN → ranked 出最终截面排名
+                 → ndarray (T,N) → GP fitness / signals 信号 / factor 面板
+```
+
+**声明的三种形态**（同一张表，`is_macro` 统一判定）：
+
+| 形态 | 载体 | `func` | `template` | 运行期 |
+|---|---|---|---|---|
+| 原语 | `FuncSpec` | Python 内核（core） | — | 直接调用 |
+| 宏 | `FuncSpec` | `None` | 参数化 AST | parse 期已展开，运行期无宏路径 |
+| 变量 | `VarSpec` | — | — | 名称/前缀白名单 |
+
+### 2.2b 各文件职责明细
 
 | 文件 | 职责 |
 |------|------|
 | `errors.py` | 错误族单一基类 `DSLError`：DSLSyntaxError / DSLSecurityError / DSLParamError / ScopeError（`except DSLError` 一网打尽） |
 | `parse.py` | 安全 parse → **宏脱糖**（`_MacroExpander`，deepcopy 模板 + 形参替换）→ 契约闸（arity + 字面量值域，`_check_call_contract`） |
-| `registry.py` | frozen 声明（FuncSpec/VarSpec/MacroTemplate）+ `MACROS` 模板表 + `scalar_slots_of`/`validate_scalar`（镜像 v2 同名语义）+ **`SearchSpace`（含六出口：arity / sample_params / resample_slot / sample_call / build_call / sample_function / siblings / violations / check）** + **造树原语 `make_var`/`make_const`/`make_call`**（U1.5-0 迁入） |
+| `registry.py` | frozen 声明（FuncSpec/VarSpec/MacroTemplate）+ `MACROS` 派生视图 + `scalar_slots_of`/`validate_scalar`（镜像 v2 同名语义）+ **`SearchSpace`（含六出口：arity / sample_params / resample_slot / sample_call / build_call / sample_function / siblings / violations / check）** + **造树原语 `make_var`/`make_const`/`make_call`**（U1.5-0 迁入）；**元数据融合后宏的构造亦在此**（`register_macro` 内部转 `FuncSpec`，§3.2） |
 | `compiler.py` | 闭包编译 + cs_* 提升（镜像 v2 resolver 语义）；门面 `eval_panel`/`evaluate` 签名与 v2 一致 |
 | `signature.py` | `canonical_key` / `subtree_keys`（结构签名，作用于**展开后的纯原语树**） |
 | `node_ops.py` | **AST 手术面**（`walk/depth/expr_str/same/sites/param_sites/replace/simplify`）——P2-20 的替代解，取代旧消费端直取 `surgery.py` 私名名的局面（详见 U1.5 实施记录） |
@@ -80,7 +136,37 @@
 eval_panel：逐列复用闭包 → 终局 inf→NaN → ranked 剥外层 cs_rank
 ```
 
-### 2.3 代码量（截至 2026-10-05，不含回归测试）
+### 2.3 消费面：四条原子出口（消费端迁移后的目标形态）
+
+| 需求 | 出口 | 不可手写（自读声明的旧做法） |
+|---|---|---|
+| 造一棵调用 | `SearchSpace.build_call(name, rng, subtree=…)` | 遍历 `data_vars`+`param_pool`+`param_ranges` |
+| 采全部标量槽 | `SearchSpace.sample_params(name, rng)` | `rng.choice(spec.param_pool)` |
+| 改一个参数（变异） | `SearchSpace.resample_slot(name, slot, rng)` | 自己数 pool/ranges 起点偏移 |
+| 采函数名（加权） | `SearchSpace.sample_function(rng, weights=…)` | 遍历 `FUNC_CATEGORIES` 合成权重 |
+| 换同元数函数 | `SearchSpace.siblings(name)` | 遍历注册表比 arity |
+| 范围验证 | `SearchSpace.check(tree)` / `violations(tree)` | 自行判变量闭集 / diagnostic 隔离 |
+| 改树（手术） | `node_ops.sites`/`param_sites`/`replace`/`simplify` | import `utils/ast/surgery.py` 私有名 |
+| 表达式对象 | `AstExpression`（自带 evaluate + 手术） | 直接摸 `ast.Expression` |
+
+**判据统一**：`FUNC_REGISTRY` + `is_macro`，**不直接摸 `MACROS`**（派生视图，§5.0 B3）。
+
+⚠️ `SearchSpace.sample_call` 的 **rng 消耗顺序是兼容基线**（data_vars 不耗 rng → 数据子树 → 标量槽），与 `gp/v51/tree_gen.py::_build_call_args` 逐行一致——改它等同破坏同 seed 复现，属破坏性变更。
+
+### 2.4 消费端切换现状（实测 2026-10-05）
+
+| 消费方 | 仍 import v2 处数 | 已用 v3 |
+|---|---|---|
+| `signals/v5` | 13 | 0 |
+| `utils/gp/v51` | 11 | 0 |
+| `utils/mcts/v2` | 6 | 0 |
+| `factor/v6` | 5 | 0 |
+| `utils/llm` | 3 | 0 |
+| `utils/search` | 3（仅探针） | 3（`MacroSeedFactory` 注入 v3 `MACROS`） |
+
+**U2 尚未开始**（§6）。`utils/search/seeds.py` 是唯一已接 v3 的模块，且它走**注入式**（零引擎依赖红线不破）。
+
+### 2.5 代码量（截至 2026-10-05，不含回归测试）
 
 | 版本 | 文件 | 行数 |
 |------|------|------|
@@ -93,7 +179,17 @@ eval_panel：逐列复用闭包 → 终局 inf→NaN → ranked 剥外层 cs_ran
 U1.5 接口原子化的增量（+781）几乎全是**新增出口**而非引擎本体：`node_ops` 手术面 279 行 + `SearchSpace` 六出口 91 行 + `AstExpression` 手术方法 26 行 —— 编译器 / parse 本体一行未动（性质与 U1.5 提案「纯出口层重排」一致）。
 10-05 元数据融合只动**声明侧**（`FuncSpec` 字段 + `register_macro` 构造），**parse/compiler 展开逻辑一行未动**，故增量极小且 parity 零变化。
 
-### 2.4 独立性红线
+> **编译化收益实测**（2026-10-05，v2/v3 同表达式 `eval_panel`，仅计求值）：
+
+| 表达式 | N=1 | N=6 | N=30 | N=100 |
+|---|---|---|---|---|
+| `ts_mean(CLOSE,5)` | 1.03x | 1.28x | **1.41x** | 1.26x |
+| `ts_roc(CLOSE,10)` | 1.06x | 1.17x | 1.25x | 1.23x |
+| `cs_rank(ts_roc(CLOSE,10))` | **0.89x** | 0.96x | 1.19x | **0.99x** |
+
+⚠️ **勿只报好数字**：收益**温和且不均匀**，峰值 1.41x @ N=30；**`cs_*` 路径基本无收益**（N=100 时 0.99x），而 `cs_*` 是 `factor/v6` 主力；**1D 下 v3 反慢**（无列共享 ⇒ 白付编译开销）。故「编译化」的正当性主要在**结构**（求值链无宏路径、声明单一出口），性能是次要收益。
+
+### 2.6 独立性红线
 
 **v3 源码零 import v2**（内核唯一源 = core）；全库唯一同时驱动两版的是 `v3/regression_test.py`（parity 断言需要，测试不算依赖）。
 
