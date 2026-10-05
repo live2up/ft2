@@ -159,7 +159,8 @@ class FrequentSubtreeMonitor:
       freq_table 只有 hash → count, 人工无法审查 (V0/V1 规范化哈希反查不出
       表达式)。keep_samples 开启后为每个 hash 保留最多 max_samples 条原始
       unparse 文本, 供「频繁子树 → 宏候选」人工确认流程使用
-      (流程见 utils/ast/AI.md 宏系统章节)。默认关闭, 零额外开销。
+      (流程见 utils/ast/v2/AI.md 宏系统章节 —— [调整] 2026-10-06 v2 手册已回迁
+      utils/ast/v2/AI.md；本文件属顶层共享件，位置不变)。默认关闭, 零额外开销。
     """
 
     def __init__(self, threshold: int = 5, keep_samples: bool = False,

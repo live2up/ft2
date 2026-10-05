@@ -1067,7 +1067,7 @@ def _validate_macro_body(body: str, params: List[str]) -> None:
     #   宏侧可静态判定 (body 就是本文件能看到的 AST); 原语侧函数体是 Python
     #   代码, 判定"形参未使用"需字节码分析 (co_varnames 只给形参名,
     #   co_names 只给全局名), 成本远超收益 —— 故**只对宏设卡**, 原语侧
-    #   记为已知限制 (utils/ast/AI.md)。
+    #   记为已知限制 (utils/ast/v2/AI.md 宏系统章节 —— [调整] 2026-10-06 手册回迁)。
     #   收集必须排除 Call.func: ast.walk 会把函数名一并算作 Name,
     #   但函数名不在 param_set 里, 集合差天然滤除, 无需特判。
     used = {

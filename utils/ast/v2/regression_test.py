@@ -36,6 +36,16 @@ ast v2 架构总览（★ = 本文件；[N] = 层号，与调用顺序无关）
       也是内部实现件的唯一测试入口（CsResolver / eval_colwise 等）
     · 探针注册会污染 FUNC_REGISTRY ⇒ import 期对内置原语做快照
       （_BUILTIN_PRIMITIVES），守卫按快照遍历，**结果不依赖用例执行顺序**
+    · [登记] 2026-10-06 **包外依赖（v2 独立性审计的已知缺口，刻意保留）**：
+      v2 生产代码已零包外依赖（functions.py 2026-10-06 恢复为包内自带），但**本测试
+      文件**仍留 2 处跨模块用例 —— 它们是"用 v2 注册表做注入"的集成测试，2026-10-06
+      用户决策**不迁出**，仅登记依赖方向：
+        ① `test_p2_30_type_constraint_arity_with_ranges` → `utils.ast.constraints`
+           （共享件 TypeConstraint；借 FUNC_REGISTRY 注入 get_spec）
+        ② `test_p118_random_seed_reproduces_tree_rng` → `utils.gp.v51`
+           （GP 同 seed 复现；借 v2 的 eval_colwise 作 evaluator）
+      后果（知情接受）：**v2 回归套件不是自包含的** —— 上列模块若改动，本文件可能
+      失败，那属跨模块回归信号，不是 v2 行为变化；排查时先看这两处。
 
 【二】函数结构关系 —— 7 组用例（详见下方覆盖清单）
   ① 门面契约     test_facade_*：维度分流 / NaN 政策 / 排名口径 / strict / from_tree
@@ -561,6 +571,8 @@ def test_type_constraint_arity_with_ranges():
     (宏 spec 的 param_ranges 同样是连续参数), 故宏侧一并受益。
     """
     import ast as _ast
+    # [登记] 2026-10-06 包外依赖①（见本文件头「边界与注意」）：TypeConstraint 是
+    #   utils/ast/ 顶层共享件，本用例借 v2 的 FUNC_REGISTRY 注入 get_spec 来测它。
     from utils.ast.constraints import TypeConstraint
     from utils.ast.v2 import FUNC_REGISTRY
     tm = TypeConstraint(lambda name: FUNC_REGISTRY.get(name))
@@ -1247,6 +1259,8 @@ def test_p118_random_seed_reproduces_tree_rng():
     调用方显式 rng 不被引擎替换；rng 类型错误启动期拒绝。
     """
     import random as _random
+    # [登记] 2026-10-06 包外依赖②（见本文件头「边界与注意」）：GP v51 的 rng 用例
+    #   借 v2 的 eval_colwise 作 evaluator；属跨模块集成测试，依赖方向 = v2 测试 → gp。
     from utils.gp.v51 import GPEngineV51, EvolutionConfig
     from utils.gp.v51.config import TreeGenConfig
 

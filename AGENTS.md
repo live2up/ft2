@@ -15,8 +15,8 @@
 | GP 遗传编程（v51 组件化引擎） | `utils/gp/AI.md` |
 | MCTS 蒙特卡洛树搜索（v2 统一架构） | `utils/mcts/mcts架构.md` |
 | 搜索契约 / orchestrator 编排 / 因子归档 | `utils/search/__init__.py` + `utils/search/规范架构.md` |
-| DSL 原语 / AST 解析 / 变量注册 / **AST 引擎（v3 即将转主线）** | `utils/ast/AI.md` + `utils/ast/v3/__init__.py` |
-| 原语声明数据 / numba 内核（版本中立资产） | `utils/ast/core/declarations.py` + `utils/ast/core/__init__.py` |
+| DSL 原语 / AST 解析 / 变量注册 / **AST 引擎（v3 即将转主线）** | `utils/ast/AI.md`（顶层导航：共享件/v3/冻结边界）+ `utils/ast/v2/AI.md`（**v2 手册**）+ `utils/ast/v3/__init__.py` |
+| 原语声明数据 / numba 内核（**v3 及未来引擎**；v2 自 2026-10-06 起自带 `v2/functions.py`） | `utils/ast/core/declarations.py` + `utils/ast/core/__init__.py` |
 | 多模块交叉（如 信号回测→报告输出） | 按依赖顺序读取多个 AI.md |
 
 > `utils/` 各子模块（gp/mcts/search/ast）均有独立文档。
@@ -37,6 +37,8 @@
 - **消费端尚未迁移，属已知待办**：`gp/v51` · `mcts/v2` · `factor/v6` · `signals/v5` 仍 import v2 —— 迁移刻意后置（两搜索引擎后续还要大改）。**不要在它们仍连 v2 时替它们改**，新写的消费端代码才走 v3。
 - **版本中立资产在 `utils/ast/core`**（numba 内核 + 原语声明 + 变量 + 宏数据）—— **引擎可换代，原语不换代**。新增原语改 `core/declarations.py`，**只对 v3 及未来引擎生效**；**v2 自 2026-10-06 起自我封闭**：用自带的 `utils/ast/v2/functions.py`（分家时代码区与 core 逐字节一致），不再共享内核，要同步须显式决策。
 - **求值逐位一致由回归锁定**：`utils/ast/v3/regression_test.py`（含 v2↔v3 `tobytes` 对比）。改 v3 求值语义必须先跑它。
+- **v2 独立性（2026-10-06 定）**：`utils/ast/v2` 生产代码**零包外依赖** —— 内核自带（`v2/functions.py`），`utils/ast/__init__.py` 的 `.signature` 再导出已删（零消费的死条目）。**判据**：`import utils.ast.v2` 不应连带任何包外 ft2 模块。**不要**为"方便"把共享件再导出回顶层、或让 v2 生产代码 import 包外；v2 回归另有 **2 处已登记**的跨模块依赖（`utils.ast.constraints` / `utils.gp.v51`，见 `v2/regression_test.py` 文件头登记块），那是刻意保留、不是可顺手补的缺口。
+- **⛔ v2 冻结口径（2026-10-06 用户明确）**：**astv2 处于冻结阶段，不接受任何改动** —— **含注释与文档级**（此前对 v2 的改动被用户点名为"太激进"）。新需求一律落 **v3 / `core/` / 顶层文档**；确需动 v2 时**必须先获得用户明确指示**，并在提交信息里登记"改了什么、为什么非改不可"。2026-10-06 的两批 v2 触碰（内核回迁 `9402410`、依赖登记）是**冻结口径确立前的最后一批**。
 
 ## 技能入口（工作流路由，与 AI.md 互补）
 
