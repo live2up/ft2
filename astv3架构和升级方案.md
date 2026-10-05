@@ -2,10 +2,12 @@
 
 > **文档性质**：v3 架构说明 + v2→v3 升级路线。与《astv2升级.md》（v2 问题册，权威版本）、《gp升级方案.md》并列。
 > **生成日期**：2026-10-04（**2026-10-04 晚复核修订**：环境版本实测订正、原语数订正、行号引用去腐化、第四转变状态更新）。
+> **2026-10-05 宏模型重构**（`7a1a35a` 定稿 + 本次文档重构）：§3 由「两代机制对比」改写为**设计规范**（三条铁律：统一表 / 对外不透明 / 层级灵活），并同步 §1.2 转变表、§2.2 求值主路径、§2.3 消费面、§5.0 缺陷留档、§5.1 差异表、§6 批次、§7 风险。**本次只重构文档，不改引擎代码。**
 > **环境快照（实测复核）**：CPython **3.14.7** / numba **0.66.0** / numpy **2.4.6**（原文写 0.67.0 / 2.5.2 有误，已订正；此后不必再手工维护，用 `python -c "import numba,numpy;print(numba.__version__,numpy.__version__)"` 现查）。
-> **当前状态**：v3 已落地（回归 **36/36**，v2↔v3 parity **位级一致**）；**消费接口原子化 L0 出口层已实施**（§6 U1.5-0）；**宏元数据融合进统一注册表（转变④，B1 修复）已实施**（§3.2 / §5.0）；种子来源层 **U1.6 路线 C（消费侧 `MacroSeedFactory`）已落地**（`utils/search/seeds.py`）；v2 冻结可用；宏关键字实参分叉**待拍板**（§5.2）。
-> **v3 相对 v2 的净收益**（实测 2026-10-05）：引擎 **3520 → 2618 行（−26%）**；层数 6 → **4 环节**；**声明元数据一份**（原语与宏同表同推导，§3.2）；**手术面公共化**（`node_ops` 取代 `surgery.py` 8 私有名，P2-20 债基本清偿）；**错误族单一基类**（`DSLError`）；**宏运行期路径归零**（parse 期展开，零 exec、零假签名）；编译化实测峰值 **1.41x @ N=30**（`cs_*` 路径收益不明显，见 §2.5 注）。
-> **尚未完成**：消费端切换 U2 零进度（实测 6 个消费方仍全量 import v2，§2.4）；`registry.py` 644 行 / 44 定义已成最重模块，后续可考虑切「SearchSpace 六出口」与「注册/声明存储」。
+> **当前状态**：v3 已落地并**仍是冻结前的唯一主线候选**；v2↔v3 parity **位级一致**（12 组宏+原语混合表达式逐位比对）。**宏模型已定稿**（`7a1a35a`，2026-10-05）：树内保留宏节点 + **编译期展开** + **宏体对外不透明** + `canonical_key` 按展开式算键 —— 三条铁律见 §1.4 / §3。消费接口原子化 L0 出口层已实施（§6 U1.5-0）；宏元数据融合进统一注册表（转变④，B1 修复）已实施（§3.2 / §5.0）；种子来源层 U1.6 路线 C（消费侧 `MacroSeedFactory`）已落地（`utils/search/seeds.py`）；v2 冻结可用。宏关键字实参分叉**已消解**（`7a1a35a` 顺带消除 D1，§5.2）。
+> **回归现状（2026-10-05 实测）**：v2 **44/44** · `utils.search` **8/8** · v3 **37/38**。v3 唯一红项 `test_macro_metadata_fused_impl_split` 根因在**测试装配**（根目录 `ft2/__init__.py` 使 pytest 以 `ft2.utils.ast.v3` 加载，而文件内绝对导入为 `utils.ast.v3` ⇒ 同一引擎被实例化两份、两张注册表），**引擎行为经独立探针验证正确** —— 详见 §5.0 B5 与 §6 U1.7。
+> **v3 相对 v2 的净收益**（实测 2026-10-05）：引擎 **3520 → 2618 行（−26%）**；层数 6 → **4 环节**；**声明元数据一份**（原语与宏同表同推导，§3.2）；**手术面公共化**（`node_ops` 取代 `surgery.py` 8 私有名，P2-20 债基本清偿）；**错误族单一基类**（`DSLError`）；**宏运行期路径归零**（编译期展开，运行期链上无宏节点）；**宏体对外不透明**（外部算法只见宏节点，参数绑一起动，§3.4）。编译化实测峰值 **1.41x @ N=30**（`cs_*` 路径收益不明显，见 §2.5 注）。
+> **尚未完成**：① 消费端切换 U2 零进度（实测 6 个消费方仍全量 import v2，§2.4）；② **宏模型残留收口未做**（统一表的入口守卫、宏默认分类口径、`MACROS`/`FUNC_REGISTRY` 字段重叠无不变式、回归装配，§6 U1.7）；③ `registry.py` 644 行 / 44 定义已成最重模块，后续可考虑切「SearchSpace 六出口」与「注册/声明存储」。
 > **实施依据**：v3 按《astv2升级.md》§0.5 架构结论实施——v2 的五条同类缺陷（P1-2/P1-15/P1-16/P1-17/P2-30）同一根因：**同一份 FunctionSpec 被 9 个解读点各自翻译，声明交得出、行为交不出**。v3 的出口不是逐条修，而是换架构：解读口径收敛为 `SearchSpace` 单一出口。
 
 ---
@@ -16,22 +18,49 @@
 
 **引擎可换代，原语不换代**：数值语义资产沉淀在 `utils/ast/core`（版本中立），引擎（v2/v3）只是资产的消费方式。v3 是 core 的第二代消费引擎。
 
-### 1.2 四转变（相对 v2）
+### 1.2 五转变（相对 v2）
 
 | # | 转变 | v2 现状 | v3 做法 |
 |---|------|---------|---------|
-| ① | **宏降维** | 宏注册期编译为可调用，常驻 `FUNC_REGISTRY` 与原语共表，求值期与原语同路径（方案C） | `MacroTemplate` = 参数化 AST 模板，**parse 期一次性脱糖**为普通子树；求值链**无宏路径**；宏套宏注册期禁止 |
+| ① | **宏降维（定稿 `7a1a35a`）** | 宏注册期编译为可调用，常驻 `FUNC_REGISTRY` 与原语共表，求值期与原语同路径（方案C） | 宏 = **参数化 AST 模板**（`FuncSpec.template`），**编译期一次性展开**为普通子树；运行期链上**无宏路径**（零 exec、零假签名）；**树内保留宏节点**（不再 parse 期脱糖）⇒ 对外与原语同形。宏套宏注册期禁止 |
 | ② | **编译化** | 每列一次 AST 递归解释 | 每表达式**编译一次闭包链，N 列共享** |
 | ③ | **声明出口** | 声明被 9 个解读点各自翻译（gp v5/v6/v51、mcts v1/v2 跨代逐字复制） | `SearchSpace` = GP 采样器 / MCTS 动作表 / 验证闸的**单一来源**，引擎不再自行解读声明 |
-| ④ | **元数据融合 + 实现分流**<br>2026-10-05 | 宏与原语**两张平行表**：`FUNC_REGISTRY`(FuncSpec) vs `MACROS`(MacroTemplate)，声明元信息各存一份 | **元数据一份**：宏也是 `FuncSpec`（`func=None` + `template=AST`，`is_macro` 判定），与原语同表同推导（`scalar_slots_of`/`sig_arity` 同源）⇒ 工具层**无须认识「宏」这个类别**。<br>**实现仍分流**：原语运行期直接调用，宏 parse 期展开（不 exec、无假签名）。详见 §3.5 + §5.1 |
+| ④ | **元数据融合 + 实现分流**<br>2026-10-05 | 宏与原语**两张平行表**：`FUNC_REGISTRY`(FuncSpec) vs `MACROS`(MacroTemplate)，声明元信息各存一份 | **元数据一份**：宏也是 `FuncSpec`（`func=None` + `template=AST`，`is_macro` 判定），与原语同表同推导（`scalar_slots_of`/`sig_arity` 同源）⇒ 工具层**无须认识「宏」这个类别**。<br>**实现仍分流**：原语运行期直接调用，宏**编译期展开**。详见 §3.2 + §5.1 |
+| ⑤ | **层级灵活 + 对外不透明**<br>2026-10-05（`7a1a35a`） | 宏在 v2 里只是"一个能跑的函数"，占层与展开后一致；无"不透明"概念 | ① **宏在树里占 1 层**（`beta` 树内 2 层 vs 展开后 4 层）⇒ 深度预算可回收给外层组合；② **宏体对外不透明**（`walk_opaque_macros`）⇒ 外部变异算子只见宏节点、宏参数**绑在一起动**，不撕裂内部耦合语义。详见 §3.3 / §3.4 |
 
-（**第四转变另有前置**：①「消费接口原子化」L0 出口层，2026-10-04 —— `SearchSpace` 六出口 + `node_ops.py` 手术面 + `AstExpression` 自带手术；编译器 / parse 本体一行未动。L1 组合子（`CompiledExpr` / `SearchKit`）未做，见 §6 U1.5-0。**注意顺序**：原子化（L0，10-04）先落地，随即暴露出「SearchSpace 不认识宏」这个洞，10-05 才由元数据融合补上 —— 见 §5.1。）
+（**第四转变另有前置**：①「消费接口原子化」L0 出口层，2026-10-04 —— `SearchSpace` 六出口 + `node_ops.py` 手术面 + `AstExpression` 自带手术；编译器 / parse 本体一行未动。L1 组合子（`CompiledExpr` / `SearchKit`）未做，见 §6 U1.5-0。**注意顺序**：原子化（L0，10-04）先落地，随即暴露出「SearchSpace 不认识宏」这个洞，10-05 由元数据融合（④）补上；同日由 ⑤ 补上"层级/不透明"这两个 v2 从未面对过的维度 —— 见 §5.0。）
 
 ### 1.3 边界原则：资产与策略分离
 
 - **契约面（必须一致）**：同一表达式 → **位级同结果**。载体 = core 的内核代码 + 声明数据 + 宏 body/参数声明。
 - **自由面（各自演进）**：契约面之上的 parse / 编译 / 校验实现 / 语法出口 / 搜索空间组织。
 - 判据：改的是"结果从哪来"→ 必须动 core、双版对账；改的是"怎么算得更快更安全"→ v3 随便动，parity 红线兜底。
+
+### 1.4 宏模型三条铁律（2026-10-05 定稿 · 本文档的规范层）
+
+§1.2 是「转变表」（做了什么），本节是**规范层（必须保持什么）**。三条铁律按用户定调确立，是 §3 全部设计的唯一依据；后续任何宏相关改动，先对照本节判合规。
+
+| # | 铁律 | 一句话定义 | 判据（可执行） | 破坏它会怎样 |
+|---|------|-----------|--------------|------------|
+| **T1** | **原语与宏统一表管理** | 宏不是"另一类函数"，而是 `FUNC_REGISTRY` 里 `FuncSpec` 的**第二种实现形态**（`func=None` + `template`） | 宏相关能力上，`SearchSpace` 六出口 + `node_ops` 手术面**不得出现宏特判**；判定宏一律读 `FUNC_REGISTRY` + `is_macro` | 宏对工具层静默不可见（实测：采样 400 次零命中、`arity`/`build_call` 全抛 `ScopeError`，§5.0 B1） |
+| **T2** | **对外不透明** | 宏体内部节点与内部参数位**不进外部算法视野**；外部只面对"一个宏调用节点" | 遍历一律用 `walk_opaque_macros`；`param_sites` 只报宏自身的数据位/标量位 | 子树变异钻进宏体、参数只改一半 ⇒ **撕裂宏的耦合语义**（如"协方差窗口 = 波动率窗口"） |
+| **T3** | **层级灵活** | 宏在树中**占 1 层**，深度预算是外层组合的可支配资源 | `tree_depth` 对宏节点计 1；`max_depth` 闸按**树内层数**判定（不按展开后层数） | 宏反而**加深**表达式（实测 `beta` 展开后 4 层 > 手写等价式 3 层），`max_depth=2` 时手写通过而宏被拒 ⇒ 减层收益倒挂 |
+
+**三者的关系（一条因果链，不是三件独立的事）**：
+
+```
+T1 统一表      ── 提供能力：工具层能看见宏，能按声明采样 / 换函数 / 校验
+T3 层级灵活    ── 提供空间：宏占 1 层，深度预算可回收（树内保留宏节点）
+T2 对外不透明  ── 提供保护：外部算法整块操作宏，不破坏其内部耦合
+```
+
+**顺序不可颠倒**：先有 T3（树内保留宏）才需要 T2（不透明）；先有 T1（同表）才有"外部算法统一处理宏"这个前提。两次实测教训分别对应 T1（§5.0 B1）与 T3+T2 的组合（宏在树上消失 ⇒ 无法宏级变异、深度不减反增，`7a1a35a` 提交说明）。
+
+**边界声明（铁律不管的事）**：
+
+- **数值语义**归 §1.3 契约面（宏 body 在 core 共享 → parity 红线守）。
+- **"要不要把宏当种子"**属消费侧策略（U1.6 路线 C 的 `MacroSeedFactory`），不是引擎特性 —— 引擎只保证"宏可被采样、可被展开"。
+- **宏该归哪个分类**属声明治理（§3.7 挂账），T1 只保证"进表后与原语同权"。
 
 ---
 
@@ -44,7 +73,7 @@
               │  import（⚠️ 实测仍**全部指向 v2**，U2 阶段切换）
 引擎层    utils/ast/v2（冻结维护）      utils/ast/v3（主线，独立优化）
               │                              │
-              └──────── 求值位级 parity（回归守门，36/36）────────┘
+              └──────── 求值位级 parity（回归守门 · v2 44/44 · v3 37/38 见 §5.0 B5）────────┘
               │                              │
 资产层    utils/ast/core —— 零引擎依赖，单向消费
           functions.py（numba 内核逐字节同冻结 v2 + 组合型原语段）
@@ -55,10 +84,13 @@
           node_ops 手术面   —— sites/param_sites/replace/simplify（取代 surgery 私有名）
           AstExpression     —— 身份面自带手术（消费端不再直接摸 tree）
 
-【2026-10-05 新增】元数据融合（转变④，见 §3.2 / §5.0 B1）
-          宏不再是平行 MACROS 表的独立类型，而是 **FuncSpec 的第二种实现形态**
-          （func=None + template=AST + params，is_macro 判定）⇒ 原语与宏**同表同推导**，
-          工具层无须认识「宏」类别；实现仍 parse 期展开（求值链无宏路径）。
+【2026-10-05 新增】宏模型定稿（转变④⑤，见 §3 铁律 T1/T2/T3）
+          统一表：宏 = FuncSpec 第二形态（func=None + template=AST + params，is_macro 判定）
+                  ⇒ 原语与宏同表同推导，工具层无须认识「宏」类别
+          层级灵活：树内保留宏节点（占 1 层）⇒ 深度预算可回收给外层组合
+          对外不透明：walk_opaque_macros 供 sites/param_sites ⇒ 宏参数绑一起动
+          展开时机：编译期（compiler._build_call）⇒ 运行期链上无宏路径
+          唯一例外：canonical_key 按展开式算键 ⇒ 保住「宏 ≡ 手写展开式」去重等价
 ```
 > 原语数以 `utils/ast/core/declarations.py` 的 `len(DECLARATIONS)` 为准（实测 **88**；原文 89 是 ts_var 转宏前的旧值）。分类 9 个，其中 `diagnostic` 1 个默认被 `SearchSpace` 隔离 → 默认可搜空间 **87** 个原语。**注册后 `FUNC_REGISTRY` 共 90 条**（88 原语 + `beta`/`ts_var` 两宏，元数据融合后同表，见 §3.2）。
 
@@ -70,18 +102,18 @@ errors (48 行 · 5 定义)
    │  （`except DSLError` 一网打尽；零内部依赖）
    ▼
 registry (644 行 · 44 定义)          ★ 本层最重
-   │  FuncSpec（原语/宏两形态）· VarSpec · MacroTemplate · MACROS(派生视图)
+   │  FuncSpec（原语/宏两形态）· VarSpec · MacroTemplate · MACROS（宏模板存储，见 §3.2 注）
    │  SearchSpace 六出口 · scalar_slots_of / validate_scalar · 变量注册 · 造树原语
    ▼  ⚠️ 唯一需延迟导入的边：register_macro 要解析宏体（函数体内 import parse）
 parse (269 行 · 12 定义)
-   │  安全 parse → 契约闸(arity+字面量值域) → _MacroExpander 宏脱糖 → 展开产物复检
-   ▼  ★ 宏在此展开，之后树中无宏节点
+   │  安全 parse → 契约闸(arity+字面量值域，按 FuncSpec.params 判宏 arity)
+   ▼  ★ 树中**保留宏节点**（_expand_macros=False）——层级灵活(T3)的落点
 compiler (375 行 · 21 定义)
-   │  闭包编译（每表达式一次，N 列共享）+ cs_* 提升 + 求值门面
+   │  闭包编译（每表达式一次，N 列共享）+ 宏节点编译期展开 + cs_* 提升 + 求值门面
    ▼
 signature (86 行 · 3 定义)   node_ops (279 行 · 13 定义)
-   │  canonical_key/subtree_keys        sites/param_sites/replace/simplify/walk
-   ▼  ★ node_ops 取代 utils/ast/surgery.py 的 8 个私有名
+   │  canonical_key（遇宏先展开再算键）  walk_opaque_macros + sites/param_sites/replace/simplify
+   ▼  ★ node_ops 取代 utils/ast/surgery.py 的 8 个私有名；opaque 遍历=对外不透明(T2)
 spec (165 行 · 18 定义)
       AstExpression 身份面（自带 evaluate + 手术）+ LLM 语法出口
    ▼
@@ -92,51 +124,61 @@ __init__ (93 行) —— 契约面装配，47 名
 
 ```
 parse_expression ─ ① ast.parse 语法错→DSLSyntaxError
-                 ─ ② _check_node_safety：白/黑名单 + 全节点递归
+                 ─ ② _check_safety：白/黑名单 + 全节点递归
                       └ Call → _check_call_contract：arity 闸 + 字面量值域闸
+                         （宏按 FuncSpec.params 归位 ⇒ kw 合法，与原语同源）
                  ─ ③ _check_complexity：深度/节点数上限
-                 ─ ④ _MacroExpander 不动点循环：beta(...) → deepcopy模板+形参替换
-                 ─ ⑤ 展开产物复检（仍须过原语闸 ⇒ 宏体 smuggling 结构上不可能）
-compile_expr   ─ ⑥ 闭包编译一次（对比 v2 每列一次 AST 递归解释）
-              ─ ⑦ cs_* 提升为预计算面板变量，剥外层 cs_rank
-eval_panel     ─ ⑧ 逐列复用闭包 → 终局 inf→NaN → ranked 出最终截面排名
+                      ★ 按**树内层数**判（宏占 1 层）——层级灵活(T3)
+                 ─ ④ 树内保留宏节点（默认不脱糖）⇒ 对外同形、深度可回收
+compile_expr   ─ ⑤ 闭包编译一次（对比 v2 每列一次 AST 递归解释）
+                 └ 遇宏节点 → _build_call 查 FuncSpec.template 替换形参后编译展开式
+⑥ cs_* 提升为预计算面板变量，剥外层 cs_rank
+eval_panel     ─ ⑦ 逐列复用闭包 → 终局 inf→NaN → ranked 出最终截面排名
                  → ndarray (T,N) → GP fitness / signals 信号 / factor 面板
 ```
 
+> **两道"展开"的位置不同，是刻意的**：
+> - **parse 期**（`registry::register_macro` 内）：解析宏体 → 宏体**只含原语调用**（宏套宏在此拒绝，smuggling 结构上不可能）。
+> - **编译期**（`compiler::_build_call`）：形参替换 + 展开式编译 ⇒ 运行期链上零宏节点。
+>
+> 曾试过在 **parse 期**对**表达式**脱糖（`7a1a35a` 之前），已回退 —— 代价是宏在树上消失：GP/MCTS 变异算子全都作用在树上，宏不可见；`max_depth` 计展开后层数（`beta` 实测 5 层）反而更早被拒。**层级灵活（T3）是选择编译期展开的唯一决定性理由。**
+
 **声明的三种形态**（同一张表，`is_macro` 统一判定）：
 
-| 形态 | 载体 | `func` | `template` | 运行期 |
-|---|---|---|---|---|
-| 原语 | `FuncSpec` | Python 内核（core） | — | 直接调用 |
-| 宏 | `FuncSpec` | `None` | 参数化 AST | parse 期已展开，运行期无宏路径 |
-| 变量 | `VarSpec` | — | — | 名称/前缀白名单 |
+| 形态 | 载体 | `func` | `template` | 树上形态 | 求值期 |
+|---|---|---|---|---|---|
+| 原语 | `FuncSpec` | Python 内核（core） | — | `Call(原语名)` | 直接调用 |
+| 宏 | `FuncSpec` | `None` | 参数化 AST | `Call(宏名)`，**占 1 层** | 编译期展开后调用原语；运行期无宏路径 |
+| 变量 | `VarSpec` | — | — | `Name` | 名称/前缀白名单 |
+
+> **注意「树上形态」列**：v2 的宏在展开后进树，v3 的宏**在树上保持 Call 形态**。这是 T3（层级灵活）与 T1（对外同形）的共同前提，代价是消费端若直接 `ast.walk` 会同时看到宏名与原语名 —— 故一律用 `get_functions`/不透明遍历（§3.4）。
 
 ### 2.2b 各文件职责明细
 
 | 文件 | 职责 |
 |------|------|
 | `errors.py` | 错误族单一基类 `DSLError`：DSLSyntaxError / DSLSecurityError / DSLParamError / ScopeError（`except DSLError` 一网打尽） |
-| `parse.py` | 安全 parse → **宏脱糖**（`_MacroExpander`，deepcopy 模板 + 形参替换）→ 契约闸（arity + 字面量值域，`_check_call_contract`） |
-| `registry.py` | frozen 声明（FuncSpec/VarSpec/MacroTemplate）+ `MACROS` 派生视图 + `scalar_slots_of`/`validate_scalar`（镜像 v2 同名语义）+ **`SearchSpace`（含六出口：arity / sample_params / resample_slot / sample_call / build_call / sample_function / siblings / violations / check）** + **造树原语 `make_var`/`make_const`/`make_call`**（U1.5-0 迁入）；**元数据融合后宏的构造亦在此**（`register_macro` 内部转 `FuncSpec`，§3.2） |
-| `compiler.py` | 闭包编译 + cs_* 提升（镜像 v2 resolver 语义）；门面 `eval_panel`/`evaluate` 签名与 v2 一致 |
-| `signature.py` | `canonical_key` / `subtree_keys`（结构签名，作用于**展开后的纯原语树**） |
-| `node_ops.py` | **AST 手术面**（`walk/depth/expr_str/same/sites/param_sites/replace/simplify`）——P2-20 的替代解，取代旧消费端直取 `surgery.py` 私名名的局面（详见 U1.5 实施记录） |
-| `spec.py` | `AstExpression` 门面对象（身份面：**自带手术** `sites/param_sites/replace/simplify` + 惰性结构自省）+ LLM 语法出口；**造树器已于 U1.5 迁至 registry**，本模块只作同名转发 |
+| `parse.py` | 安全 parse → 契约闸（arity + 字面量值域，`_check_call_contract`；宏 arity 按 `FuncSpec.params` 归位，故 kw 合法）→ 复杂度闸（**按树内层数**）→ **树内保留宏节点**（默认不脱糖）。`_MacroExpander`/`_substitute` 仍在，但只服务于①注册期解析宏体②编译期展开 |
+| `registry.py` | frozen 声明（FuncSpec/VarSpec/MacroTemplate）+ `MACROS`（宏模板存储，另三处消费见 §3.2 注）+ `scalar_slots_of`/`validate_scalar`（镜像 v2 同名语义）+ **`SearchSpace`（六出口：arity / sample_params / resample_slot / sample_call / build_call / sample_function / siblings + violations / check）** + **造树原语 `make_var`/`make_const`/`make_call`** + **`register_macro` 内部转 `FuncSpec`**（T1 落点，§3.2） |
+| `compiler.py` | 闭包编译 + **宏节点编译期展开**（`_build_call` 查 `FuncSpec.template` 复用 `parse._substitute`）+ cs_* 提升（镜像 v2 resolver 语义）；门面 `eval_panel`/`evaluate` 签名与 v2 一致 |
+| `signature.py` | `canonical_key` / `subtree_keys`（结构签名；**遇宏先展开再算键** ⇒ 宏 ≡ 手写展开式，纯函数不改入参，§3.4 唯一例外） |
+| `node_ops.py` | **AST 手术面**（`walk_opaque_macros`/`walk`/`depth`/`expr_str`/`same`/`sites`/`param_sites`/`replace`/`simplify`）——P2-20 的替代解，取代旧消费端直取 `surgery.py` 私名名的局面；`sites`/`param_sites` 走**不透明遍历**（T2 落点） |
+| `spec.py` | `AstExpression` 门面对象（身份面：**自带手术** `sites`/`param_sites`/`replace`/`simplify` + 惰性结构自省）+ LLM 语法出口（`grammar_spec_compact` 读 `MACROS` 列宏清单）；造树器已于 U1.5 迁至 registry，本模块只作同名转发 |
 
 ```
 表达式字符串
    │ parse_expression
    ▼
-安全 parse ──► 宏脱糖（bottom-up，展开即 deepcopy+替换）──► 契约闸（arity/字面量值域）
-   │  展开后树中无宏节点（test_macro_desugared_no_macro_node 锁定）
+安全 parse ──► 契约闸（arity/字面量值域，宏按 params 归位）──► 复杂度闸（树内层数）
+   │  树中保留宏节点（对外同形 · 占 1 层）
    ▼
-闭包编译（一次）+ cs_* 提升为预计算面板变量
-   │
+闭包编译（一次）：遇宏节点 → 查 template 替换形参 → 编译展开式
+   │  + cs_* 提升为预计算面板变量
    ▼
 eval_panel：逐列复用闭包 → 终局 inf→NaN → ranked 剥外层 cs_rank
 ```
 
-### 2.3 消费面：四条原子出口（消费端迁移后的目标形态）
+### 2.3 消费面：原子出口（消费端迁移后的目标形态）
 
 | 需求 | 出口 | 不可手写（自读声明的旧做法） |
 |---|---|---|
@@ -147,9 +189,11 @@ eval_panel：逐列复用闭包 → 终局 inf→NaN → ranked 剥外层 cs_ran
 | 换同元数函数 | `SearchSpace.siblings(name)` | 遍历注册表比 arity |
 | 范围验证 | `SearchSpace.check(tree)` / `violations(tree)` | 自行判变量闭集 / diagnostic 隔离 |
 | 改树（手术） | `node_ops.sites`/`param_sites`/`replace`/`simplify` | import `utils/ast/surgery.py` 私有名 |
+| **遍历子树（不透明）** | **`node_ops.walk_opaque_macros(tree)`** | `ast.walk`（会钻进宏体，破坏宏语义） |
+| **去重/结构签名** | **`canonical_key`**（宏按展开式算键） | 按宏名单独自计键（宏 ≡ 展开式会被判成两个表达式） |
 | 表达式对象 | `AstExpression`（自带 evaluate + 手术） | 直接摸 `ast.Expression` |
 
-**判据统一**：`FUNC_REGISTRY` + `is_macro`，**不直接摸 `MACROS`**（派生视图，§5.0 B3）。
+**判据统一**：`FUNC_REGISTRY` + `is_macro`（T1）。**`MACROS` 的例外用途仅三处**（§3.2 注），新增宏逻辑时不得直接摸它。
 
 ⚠️ `SearchSpace.sample_call` 的 **rng 消耗顺序是兼容基线**（data_vars 不耗 rng → 数据子树 → 标量槽），与 `gp/v51/tree_gen.py::_build_call_args` 逐行一致——改它等同破坏同 seed 复现，属破坏性变更。
 
@@ -174,6 +218,7 @@ eval_panel：逐列复用闭包 → 终局 inf→NaN → ranked 剥外层 cs_ran
 | v3（U0 落地时） | errors / parse / registry / compiler / signature / spec / \_\_init\_\_ | **1330**（44%） |
 | v3（+U1.5 接口原子化） | 上述 + `node_ops.py`，registry/spec/\_\_init\_\_ 增量 | **2111**（69%） |
 | v3（+10-05 元数据融合） | 上述（`FuncSpec` 增 `template`/`params`/`is_macro`；`register_macro` 转 `FuncSpec`） | 约 **+30**（声明融合，实现未动） |
+| v3（+10-05 宏模型定稿 `7a1a35a`） | 上述 + `node_ops`（不透明遍历）/ `signature`（展开算键）/`parse`（保留宏节点）/`compiler`（编译期展开） | 约 **+120**（`walk_opaque_macros` + `_expand_macro` 为主要增量；求值链净增 ≈0，仍是"一表达式编译一次"） |
 
 精简主因：resolver 层整体删除（cs 语义并入 compiler 的提升变换）+ 宏运行期路径（编译器/形参改名防线）消失。
 U1.5 接口原子化的增量（+781）几乎全是**新增出口**而非引擎本体：`node_ops` 手术面 279 行 + `SearchSpace` 六出口 91 行 + `AstExpression` 手术方法 26 行 —— 编译器 / parse 本体一行未动（性质与 U1.5 提案「纯出口层重排」一致）。
@@ -195,47 +240,130 @@ U1.5 接口原子化的增量（+781）几乎全是**新增出口**而非引擎�
 
 ---
 
-## 3. 宏模型：从运行期融合到展开期融合
+## 3. 宏模型设计规范（定稿 2026-10-05）
 
-### 3.1 两代机制对比
+> **本节体例**：规范，不是历史记录。三条铁律（§1.4）在此逐条落地为可执行判据；每个设计选择都附**反例**（不这么做会怎样）与**实测证据**。历史决策与踩坑留痕在 §5.0 / §6，设计提案（宏种子 A′、`CompiledExpr`/`SearchKit`）在 §6 U1.5/U1.6。
+>
+> **一句话设计**：
+> > 宏 = **原语的二次开发**。对外**与原语同形**（同一个 `FUNC_REGISTRY`、同一条 `Call` 形态、同一套工具），对内**实现分流**（编译期展开成纯原语子树，运行期零宏路径），对外**不透明**（外部算法只见宏节点，不进宏体）。
 
-| | v2 | v3 |
-|---|----|----|
-| 宏身份 | 编译后的**可调用**（`_compile_macro`，P1-13 装 Python 签名） | **AST 模板**（`MacroTemplate` / `register_macro`，见 `v3/registry.py`） |
-| 注册表 | 与原语**共表** `FUNC_REGISTRY`（`macro_body` 字段标记） | **同表** `FUNC_REGISTRY`（`func=None` + `template=AST`，`is_macro` 判定）；`MACROS` 降为**派生视图**（宏数据读取入口，非真相）· **2026-10-05** |
-| 求值 | 宏调用与原语调用同一 `_eval_node`，运行期不可区分 | **运行期无宏**——parse 期脱糖为纯原语子树 |
-| 防线 | 注册期编译器 + 形参改名 `_mp_` 前缀 + 死参数拦截（P1-13） | 宏套宏注册期拒绝 + 展开期 arity/关键字拦截 + 展开产物过原语闸（smuggling 结构上不可能） |
-| 定位 | 二等运行期公民（能跑但要防） | **零成本语法糖 + 搜索种子**（展开完退场） |
-| 注销 | `unregister_function` 单路 | **双表同清**（`unregister_macro` 清 `FUNC_REGISTRY` + `MACROS` + 分类索引）；`unregister_function` 遇宏形态报错，**不留双路** · 2026-10-05 |
+### 3.1 铁律落地表（一页速查）
 
-### 3.2 宏的元数据与实现为什么必须分开（2026-10-05 转变④）
+| 铁律 | 实现落点（符号） | 实测判据 | 破坏形态 |
+|---|---|---|---|
+| **T1 统一表** | `registry.register_macro` 内部转 `FuncSpec`（`func=None` + `template` + `params`）；`FuncSpec.is_macro`；`unregister_macro` 双表同清 | `SearchSpace().arity('beta')=(3,3)` · `sample_params('beta')=[60]` · `siblings('beta')` 8 个 · `build_call('beta')` 通 · 1000 次采样命中宏 22 次（≈2/90 与表大小一致） | 宏对工具层**静默不可见**（400 次零命中，`arity`/`build_call` 抛 `ScopeError`） |
+| **T2 对外不透明** | `node_ops.walk_opaque_macros` 供 `sites` / `param_sites`；`param_sites` 按 `FuncSpec.data_args` 判参数位 | `ts_mean(beta(CLOSE,VOLUME,60),10)` 的 `param_sites` = **2 位**（`ts_mean`.d + `beta`.d），宏体 `ts_cov`/`ts_std` **不暴露**；`sites` 含宏节点可整块替换 | 参数位从 2 变 3，变异只改一半 ⇒ **撕裂宏的耦合语义** |
+| **T3 层级灵活** | `parse.parse_expression` 默认 `_expand_macros=False`（树内保留宏节点）；展开挪到 `compiler._build_call` | `beta(CLOSE,VOLUME,60)` 树内 **2 层** / 展开后 4 层；`ts_var(CLOSE,20)` 2 层 / 展开后 3 层；`max_depth=2` 时 `beta` **通过**而手写展开式被拒 | 深度**不减反增**（`beta` 展开后 4 层 > 手写等价式 3 层，嵌套时 5 层）⇒ 减层收益倒挂 |
 
-**问题**：宏降维（转变①）把宏移出 `FUNC_REGISTRY`，解决了运行期开销与签名正确性，却**留下一个洞**——`SearchSpace` 等工具只读 `FuncSpec`，于是宏对它们完全不存在：`sample_function` 采样 400 次零命中，`arity`/`siblings`/`build_call` 全抛 `ScopeError`（§5.0 B1）。
+### 3.2 T1 统一表：一表两形态
 
-**解法（用户定调）**：**元数据融合，实现分流**。
-- **元数据一份**：宏注册成 `FuncSpec` 的第二种实现形态（`func=None` + `template` + `params`），声明字段由**与原语同一套**推导（`scalar_slots_of` / `sig_arity` 同源）⇒ 工具层无须认识「宏」类别。
-- **实现仍分流**：原语运行期直接调用；宏**仍在 parse 期展开**（不 exec、无假 `inspect.Signature`）。**本次改动一行未动 parse/compiler 展开逻辑**，parity 零变化。
+**声明层**（`FUNC_REGISTRY`，实测 90 条 = 原语 88 + 宏 2）：
 
-**为什么不把实现也融合**（即回到 v2 的「注册期编译成可调用」）：那样要装假签名、要防形参名捕获（v2 的 `_mp_` 前缀），且宏节点 ≠ 手写展开式（去重语境下变成两个不同表达式）。**融合元数据拿「同表同工具」，不融合实现保「运行期无宏」** —— 两者不冲突，因为它们管的是不同层。
+| | 原语形态 | 宏形态 |
+|---|---|---|
+| `func` | Python 内核（`utils/ast/core/functions.py`） | `None` |
+| `template` | — | 参数化 AST（形参名占位） |
+| `params` | `()` | 形参名元组（数据位在前，标量槽在后） |
+| 声明类字段 | `data_args` / `scalar_slots` / `slot_names` / `sig_arity` / `data_vars` / `param_pool` / `param_rules` / `category` / `description` / `domain` —— **由 `scalar_slots_of` + 签名同源推导** |  |
+| `is_macro` | `False` | `True` |
+| 求值 | 运行期直接调用 | 编译期展开为原语子树后调用 |
 
-### 3.3 对外等同效果：结构保证而非对账保证
+**为什么元数据必须与实现分开**（这是本模型最容易被"顺手优化"掉的一点）：
 
-宏调用展开后与手写等价表达式是**同一棵 AST**，求值/编译/签名/去重只见原语树：
+- 若把实现也统一（即回到 v2 的"注册期编译成可调用"）→ 必须装假 `inspect.Signature`、必须防形参名捕获（v2 的 `_mp_` 前缀改名）、且**宏节点 ≠ 手写展开式**（去重语境变成两个不同表达式）。
+- 统一元数据拿的是"**同表同工具**"，不统一实现保的是"**运行期无宏**" —— 两者管的是不同层，不冲突。
 
-- `beta(CLOSE, VOLUME, 60)` 与 `ts_cov(CLOSE, VOLUME, 60) / (ts_std(VOLUME, 60) ** 2)` **同结构签名**——去重语境下天然算同一表达式（等同效果的直接推论，防伪去重漏洞）。
-- `param_pool`（如 beta 的 `(20, 60)`）**仅是 SearchSpace 采样偏好，不是对外校验闸**——`beta(x, y, 5)` 合法，v2/v3 行为一致。
+**> 注：`MACROS` 是什么**（**2026-10-05 阶段 1 已改写**）
 
-### 3.4 等同性实测证据（2026-10-04 验证，元数据融合后 2026-10-05 复跑）
+> **原描述（`5289fda`~`7a1a35a` 期间）**："`MACROS` 是派生视图（非真相）" —— **不准确**：当时它是宏的**存储表**，与 `FUNC_REGISTRY[name]` 字段重叠（`params` / `param_pool` / `category` / `description` 各存一份，template 同一对象），且已发生两容器口径相反的实际缺陷。
+>
+> **现状（D1/D2 落地后）**：存储表**已删除**。
+> - `CALLABLES` = **唯一真相表**（原语 88 + 宏 2 同表，键 = DSL 名）；
+> - `MACROS` = 由 `CALLABLES` 实时派生的**只读视图**（元素即 `FuncSpec` 本身）；
+> - `FUNC_CATEGORIES` = 同样改为派生视图 ⇒ **注销后不再残留空分类键**（原缺陷）。
+>
+> **合法消费点**（新增宏逻辑时不得再加第四处）：① `registry` 宏套宏检测 ② `spec.grammar_spec_compact` LLM 语法出口 ③ `utils/search/seeds.py::MacroSeedFactory`（注入式，读 `.params` / `.param_pool`）。**其余一切读 `CALLABLES` + `is_macro`。**
+>
+> **残留债**（字段重叠已消除；余下两项挂账 §6 U1.7）：`ARITY_MISMATCH` **31 条**声明↔签名不一致（少传槽位会落到实现默认值 = 静默算错，本轮只暴露未改行为）、宏分类语义归属（默认已从非法的 `'macro'` 改为 `'math'`，待阶段 2）。
+>
+> ~~（以下为 `7a1a35a` 期间的旧描述，已由上方取代：`MACROS` 曾是存储表、字段与 `FUNC_REGISTRY` 重叠、`register_function` 撞宏名会静默覆盖。）~~
+
+### 3.3 T3 层级灵活：为什么展开必须在编译期
+
+**三个候选时机的取舍**：
+
+| 方案 | 宏在树中 | 深度语义 | 外部算法能否宏级变异 | 评价 |
+|---|---|---|---|---|
+| v2：注册期编译成可调用 | 无宏节点（本体就是函数） | 与展开后一致 | 无"宏"概念（宏已消失） | 运行期二等公民，要防假签名 |
+| v3 早期：parse 期脱糖 | 消失 | **展开后层数**（`beta` 5 层） | ✗ 变异算子全作用在树上，宏不可见 | ✗ 减层倒挂 + 宏级变异不可能 |
+| **v3 定稿：编译期展开** | **保留 `Call(宏名)`，占 1 层** | **树内层数**（`beta` 2 层） | ✓ 宏是一个可寻址节点 | ✓ 采用 |
+
+**层级灵活如何变成 GP/MCTS 的实际能力**（这是 T3 的目的，不是副作用）：
+
+1. **深度预算可回收**：`max_depth=2` 时 `beta(CLOSE,VOLUME,60)` 通过，而其手写展开式（4 层）被拒 ⇒ 宏是"**省层数**"的表达式，在同样深度预算下能表达更复杂的关系。
+2. **参数耦合由结构保证**：`beta` 的 `Cov`/`Var` 窗口同名参数在模板层已锁死；外部只能动宏自己的 `d` 槽（`param_sites` 只报 1 位）。
+3. **宏级变异可寻址**：`sites` 能整块替换/删除一个宏节点（等价于"把这段关系整体换掉"），这是原语做不到的粗粒度动作。
+4. **种子与深度解耦**：`MacroSeedFactory`（U1.6）产出的种子天生占 1 层，GP 初始化种子的深度分布与手工种子一致，不会"种子一进去就撞深度闸"。
+
+⚠️ **T3 的代价（须写进风险登记）**：`max_depth` 的语义从"展开后层数"变成"树内层数"，**与 v2 不同**（v2 是展开后）。若某个历史配置按 v2 语义调过深度上限，迁到 v3 后同一表达式会更早通过 —— 这是**放宽**（更多表达式可通过），不会把原本合法的表达式拒掉，但深度闸的"紧度"标定需重做一次。
+
+### 3.4 T2 对外不透明：做什么 / 不做什么
+
+**不透明（刻意）**：
+
+- `walk` 系：外部遍历用 `walk_opaque_macros`，遇宏节点**整块跳过**其子树（`node_ops.sites` / `param_sites` 已切到此路径）。
+- 参数位：宏**只暴露自身标量槽**（按 `FuncSpec.data_args` 判，不按"位置>0 且值为 int"的旧启发式）⇒ float 标量位同样受护（修 P2-10）。
+- 内部结构优化（对宏体做 CSE、拆分 `Cov/Var`、改写宏体表达式）**对外部不可见** ⇒ 引擎将来可以自由优化宏体，不影响任何搜索算法。
+
+**透明（刻意，唯一一处）**：`canonical_key` —— 遇宏节点先展开再算键（`signature._expand_macro`，纯函数、不改入参，与 `compiler._build_call` 共用同一份 `parse._substitute` 形参替换口径）。
+
+- **为什么这一处必须透明**：结构去重/频繁子树监控需要"**宏 ≡ 其手写展开式**"的等价性。若按宏名单独计键，`beta(...)` 与手写展开式得到两个不同键 ⇒ 去重把它们当两个表达式（这正是 v2 的行为；v3 早期靠"parse 期展开"天然规避，改为树内保留后**必须显式补上**）。
+- **为什么这不违反 T2**：T2 管的是"**外部算法不得依赖宏体内部结构**"。`canonical_key` 依赖的是"**宏的语义等价类**"，不是"宏体怎么写的" —— 它对宏的取值是**纯函数**（同一宏名+参数 ⇒ 固定展开式 ⇒ 固定键），外部拿到的仍是稳定的去重口径，不需要知道宏体长什么样。
+- 实测：`canonical_key('beta(CLOSE, VOLUME, 60)') == canonical_key('ts_cov(CLOSE, VOLUME, 60) / (ts_std(VOLUME, 60) ** 2)')` → `True`。
+
+**不透明 ≠ 不校验**：宏体在 `register_macro` 时就经 `parse_expression` 解析并**只允许原语调用**（宏套宏注册期拒绝）⇒ 展开产物必然过原语闸，smuggling 结构上不可能。运行期还按 `FuncSpec.params` 做 arity 归位 + `validate_scalar` 校验动态标量。
+
+### 3.5 等价性证据（parity 红线 + 结构等价）
 
 | 验证 | 结果 |
 |------|------|
-| `test_parity_macro_beta`（3 表达式 × ranked/plain） | v2↔v3 **位级一致** |
-| `test_parity_macro_beta` 增补（ts_var 转宏对照 ×2） | v2 lambda 原语 vs v3 宏脱糖 **位级一致** |
+| `test_parity_macro_beta`（beta/ts_var/嵌套 × ranked/plain） | v2↔v3 **tobytes 逐位一致** |
+| `test_parity_ts_math_2d` / `_ranked` / `test_parity_1d_*` | 原语侧同样逐位一致（宏的存在不改变原语语义） |
 | `test_native_macro_seed_expansion_and_parity` | 自注册宏 `mom_ratio` vs 手写展开式**逐位一致** |
-| `test_macro_desugared_no_macro_node` | 展开后树中零宏节点残留 |
-| **元数据融合后（10-05）**：12 组宏+原语混合 × ranked/plain | 全部**位级一致**（实现分流未破） |
-| **元数据融合后（10-05）**：`beta(...)` vs 手写展开式 | **同 `canonical_key`**（去重语境仍天然合并） |
-| 回归套件整体 | **36/36 passed**（`python -m utils.ast.v3.regression_test`；U1.5-0 新增 H 组 10 项，元数据融合新增 `test_macro_metadata_fused_impl_split`） |
+| `test_macro_desugared_at_compile_only` | 编译期展开后的闭包 ≡ 手写展开式求值（`assert_array_equal`） |
+| `test_macro_desugared_no_macro_node` | 树中**有**宏节点（正向断言；旧版锁的是被推翻的 parse 期展开行为） |
+| `test_macro_is_primitive_like_for_mutation` | T2/T3 四不变量：对外同形 / 宏级可寻址 / 宏体不透明 / 宏减层 |
+| `test_macro_metadata_fused_impl_split` | T1 三不变量：元数据同表 / 编译期展开 / 注销双表 |
+| `beta(...)` vs 手写展开式 | **同 `canonical_key`**（去重等价，见 §3.4） |
+| 回归套件 | v2 **44/44** · `utils.search` **8/8** · v3 **37/38**（唯一红项=测试装配，§5.0 B5；引擎行为经独立探针验证正确） |
+
+### 3.6 与 v2 的宏机制对照（留档）
+
+| | v2 | v3（定稿） |
+|---|---|---|
+| 宏身份 | 注册期编译出的**可调用**（`_compile_macro`，P1-13 装 Python 签名） | **AST 模板**（`FuncSpec.template`），编译期按需展开 |
+| 注册表 | 与原语共表（`macro_body` 字段标记） | **同表**（`func=None` + `template`，`is_macro` 判定） |
+| 树上形态 | 无宏节点（展开进树） | **保留 `Call(宏名)`**，占 1 层 |
+| 求值 | 宏与原语同一 `_eval_node`，运行期不可区分 | **运行期无宏**（编译期展开 → 纯原语链） |
+| 外部遍历 | 无"不透明"概念（宏已消失） | 宏体不透明（`walk_opaque_macros`），参数绑一起动 |
+| 结构签名 | 宏名参与（与手写展开式**不同键**） | 按展开式算键（与手写展开式**同键**，特性） |
+| 防线 | 假签名 + 形参改名 `_mp_` + 死参数拦截 | 宏套宏注册期拒绝 + arity 按形参归位（kw 合法）+ 展开产物过原语闸 |
+| 关键字实参 | 接受（Python 签名绑定） | 接受（`7a1a35a` 起按形参名归位，**D1 已消解**） |
+| 注销 | `unregister_function` 单路 | 双表同清；`unregister_function` 遇宏报错（不留双路） |
+| 定位 | 二等运行期公民（能跑但要防） | **零成本语法糖 + 可寻址节点 + 搜索种子** |
+
+### 3.7 边界与挂账（宏模型的已知未决项）
+
+| # | 项 | 现状（实测） | 处置建议 |
+|---|---|---|---|
+| U1 | `register_function` 不检查宏名 | 用宏名注册原语会**静默覆盖** `FUNC_REGISTRY`、而 `MACROS` 仍持模板 ⇒ 双容器口径相反（求值按注册表走） | 加对称守卫：`name in MACROS` → 报错并指向 `register_macro`（与现有 `unregister_function` 拒宏对称） |
+| U2 | 宏默认 `category='macro'` 不在 `VALID_FUNC_CATEGORIES`（9 个搜索分类）内 | 用户 `register_macro` 不显式给 category 时落进非法键；消费端 `weights[spec.category]` 会 miss | 默认改 `'math'`（对齐 v2 口径）；或把 `macro` 纳入合法分类并定义其权重语义 |
+| U3 | 分类索引空键残留 | `unregister_macro` 后 `FUNC_CATEGORIES['macro']` 留 `[]`，键集与合法分类漂移 | `_remove_spec` 回收空分类键 |
+| U4 | `MACROS` 与 `FuncSpec` 字段重叠、无不变式 | `params`/`param_pool`/`category`/`description` 两处各存一份 | 补不变式测试（两者必须逐项相等）；或让 `MACROS` 退化为纯 `{name: template}` 索引 |
+| U5 | 宏 `domain` 硬编码 `'panel'` | 原语按 `cs_` 前缀推导、宏直接写死（实测 `beta.domain='panel'`） | 宏展开后必为列域语义，改 `'col'` 或抽成按形态推导 |
+| U6 | 宏无 `data_vars` 声明 | `build_call` 不指定数据位时从变量池采 ⇒ 可能 `beta(CLOSE, CLOSE)` 恒退化 | **不给宏发明原语没有的规则**（用户定调），退化是采样层通病（`ts_corr(CLOSE,CLOSE,10)` 同理），随 GP 迁移统一处理 |
+| U7 | 深度语义与 v2 不同（树内层数 vs 展开后层数） | 见 §3.3 代价说明 | 迁移表写明；深度闸标定重做一次 |
+
 
 ---
 
@@ -243,7 +371,7 @@ U1.5 接口原子化的增量（+781）几乎全是**新增出口**而非引擎�
 
 契约面 = "同一表达式 → 位级同结果"。守住它靠三条纪律：
 
-1. **一致的是语义，不是实现。** 宏 body/参数声明在 core 共享（已做到）；宏的调用语法契约（收不收 kw）属引擎自由度——但行使自由必须**同步改自己的语法出口**。反例即现存问题：v3 `spec.py::grammar_spec_compact` 统一宣传 `func(arg1, arg2, kw=val)`，但宏 parse 期拒绝 kw（§5.2）。
+1. **一致的是语义，不是实现。** 宏 body/参数声明在 core 共享（已做到）；宏的调用语法契约（收不收 kw）属引擎自由度——但行使自由必须**同步改自己的语法出口**。**现状已自洽**（`7a1a35a` 起宏 arity 按 `FuncSpec.params` 归位，kw 合法，与原语同源），历史上的"语法出口宣传 kw、宏却拒绝"矛盾已消解（D1，§5.2）。
 2. **校验镜像 = 手工同步负债，挂账看管。** v3 `scalar_slots_of`/`validate_scalar`（`v3/registry.py`）镜像 v2 `_build_call_rules`/`_validate_scalar_param`，同步机制 = parity 测试。**规矩：v2 侧校验规则再变（如 P1-17 类），必须同批带 v3 跑双回归。** 若镜像逻辑长到难维护，再把"声明→标量槽规则"推导上收 core（现在 50 行，不值得提前抽象）。
 3. **新原语/宏一律先进 core。** 禁止在 v3/registry 里直接注册新原语——那会让 core 不再是完整声明源，"两版一致"范围缩水且 parity 测不到。哪天出现 v3 需要、v2 给不了的原语，那是 v2 该退役的信号，不是分叉的理由。
 
@@ -270,7 +398,7 @@ U1.5 接口原子化的增量（+781）几乎全是**新增出口**而非引擎�
 
 **根因**：与 astv2 §0.5「同一份 `FunctionSpec` 被 9 个解读点各自翻译」**同病**——声明有了却没出口。此处具体化为「宏的声明元信息在 `MacroTemplate`，而工具层只认 `FuncSpec`」。
 
-**修复**：元数据融合进统一注册表（见 §1.2 转变④ + §3.5）。融合后实测全转绿：`arity('beta')=(3,3)`、`sample_function` 300 次采到宏、`build_call` 通。**实现仍分流**——parse 期展开逻辑一行未动，12 组宏+原语混合 parity 仍位级一致。
+**修复**：元数据融合进统一注册表（见 §1.2 转变④ + §3.2）。融合后实测全转绿：`arity('beta')=(3,3)`、`sample_function` 300 次采到宏、`build_call` 通。**实现仍分流**——当时（`5289fda`）展开逻辑一行未动，12 组宏+原语混合 parity 仍位级一致；**后续 `7a1a35a` 把展开时机从 parse 挪到编译期（T3），本条的"实现未动"仅对 `5289fda` 成立**。
 
 **教训**：「降维/解耦」类重构容易**连带切断下游可见性**。落地任何「把 X 移出主表」的改动后，必须回头验证「读主表的工具」对 X 是否仍可用——否则就是制造了一个**静默不可用**的洞（比报错更难发现）。
 
@@ -284,42 +412,83 @@ U1.5 接口原子化的增量（+781）几乎全是**新增出口**而非引擎�
 
 #### B3 · `unregister_macro` 只清一张表 → 幽灵条目（中 · 已修 2026-10-05 `5289fda`）
 
-**症状**：元数据融合**引入的新缺陷**。`unregister_macro` 原本只 `MACROS.pop`，融合后 `FUNC_REGISTRY` 里同名 spec 残留 → **幽灵条目**（仍被 `SearchSpace`/语法出口看到，但 parse 期查不到模板 ⇒「看起来可用、实际报错」）。
+**症状**：元数据融合**引入的新缺陷**。`unregister_macro` 原本只 `MACROS.pop`，融合后 `FUNC_REGISTRY` 里同名 spec 残留 → **幽灵条目**（仍被 `SearchSpace`/语法出口看到，但展开期查不到模板 ⇒「看起来可用、实际报错」）。
 
 **与 astv2 P2-N4「索引与注册表脱节」同源**。修法：`unregister_macro` 双表+分类索引同清；`unregister_function` 遇宏形态直接报错（一个语义一个入口，不留双路）。新增 `test_macro_metadata_fused_impl_split` 锁「注销双表」这条不变量。**教训**：多表设计里，**增删必须成对**——融合类改动每次都要问「还有哪张表没同步」。
+
+#### B4 · 元数据融合的入口守卫不对称（中 · **未修**，挂账 §3.7 U1/U2/U3）
+
+**症状**（2026-10-05 独立探针实测，非推演）：`register_macro` 会拒绝与原语同名（`'宏名 X 与原语冲突'`），但 `register_function` **不检查宏名**：
+
+```
+register_function('beta', lambda x,y,d: x, 'relation', data_args=2, param_pool=[20])
+→ FUNC_REGISTRY['beta'].is_macro == False   （已覆盖为原语）
+→ MACROS 仍有 beta 的模板                    （模板未被清）
+```
+
+即：**注册表说"原语"、宏表说"宏"，两容器口径相反**，且无任何报错。这与 astv2 P2-N4「索引与注册表脱节」同源，是 B3（注销幽灵条目）的**镜像**（B3 是删一侧留一侧，本次是加一侧覆盖另一侧）。
+
+同批实测到的两条同族问题：
+- `register_macro` 默认 `category='macro'`，不在 `VALID_FUNC_CATEGORIES`（9 个搜索分类）内 ⇒ 用户自注册宏落进非法分类键，消费端 `weights[spec.category]` 会 miss（v2 默认是合法的 `'math'`）。
+- `unregister_macro` 之后 `FUNC_CATEGORIES['macro']` 留 `[]` 空键 ⇒ 键集与合法分类集漂移。
+
+**为何现在不修**：三处都只影响"用户自注册宏"这条冷路径（内置宏 `beta`/`ts_var` 的分类是合法的 `relation`/`volatility`），且修 U1 需要新增一条报错路径（属契约面变更）。**处置：挂账 §3.7 U1/U2/U3 + §6 U1.7**，与消费端迁移同批做，避免单独为冷路径开一次契约面变更。
+
+**教训**：**双向表/双容器的增删改必须对称设防**。B3 修的是"删"，本次发现"改"也会漂移 —— 守卫应加在**所有写入口**上，而不是只补事故现场那一处。
+
+#### B5 · 回归装配双实例：v3 套件 1 红（中 · **未修**，挂账 §6 U1.7）
+
+**症状**：`7a1a35a` 提交信息写「验收：v3 38/38」，但从仓库根用 `python -m pytest utils/ast/v3/regression_test.py` 实测为 **37/38**，红项 `test_macro_metadata_fused_impl_split`。直接 `python utils/ast/v3/regression_test.py` 另有 3 个 `ImportError`。
+
+**根因**（pdb 实测确认）：工作区根存在 `ft2/__init__.py`（5-30 入库）⇒ pytest 的 prepend 导入模式沿 `__init__.py` 一路上溯，把该文件加载为 **`ft2.utils.ast.v3.regression_test`**；而文件内的绝对导入是 `from utils.ast.v3 import ...` ⇒ **同一引擎被实例化两份、两张注册表**。用例中 `register_macro`（来自 `utils.ast.v3`）写入 A 实例的表，而 `_CATS`（`from .registry import` → 解析到 `ft2.utils.ast.v3.registry`）读的是 B 实例的表 ⇒ 断言失败。
+
+**关键判定：引擎行为本身正确。** 同一断言在单进程独立复刻（`register_macro` + 顶层 `utils.ast.v3.registry`）全绿；三张表都正确更新、宏在 `SearchSpace` 六出口全可见。**这是测试装配缺陷，不是引擎缺陷** —— 但它使"38/38"这句话不可复现，属验收红线污染。
+
+**处置**：把文件内 `from .registry / .compiler import` 统一改为**顶层绝对导入**（`compile_expr` / `FUNC_CATEGORIES` 均已在 `v3.__all__`）⇒ 单实例，38/38 可复现。改动仅限测试文件，不触引擎。挂账 §6 U1.7（须与 B4 同批做，避免连续两次动测试装配）。
+
+**教训**：**验收数字必须写"可复现的运行方式"**。`python -m utils.ast.v3.regression_test`（直跑）与 `python -m pytest <file>`（包上下文）在本仓库会得到不同结果 —— 前者 3 个相对导入 ImportError，后者 1 个双实例失败。以后写"验收 N/N"须附命令。
+
+#### B6 · 文档与代码脱节：parse 期展开的描述残留（低 · **已修** 2026-10-05 本次文档重构）
+
+**症状**：`7a1a35a` 已把"展开时机"从 parse 挪到编译期，但本文档 §1.2 转变①、§2.2 依赖链图、§2.2b 文件表、§2.2b 流程图、§3 全章仍写"parse 期脱糖 / 树中无宏节点 / 展开产物复检"，且把 `MACROS` 误称为"派生视图"（实为模板存储 + 三处合法消费，见 §3.2 注）。
+
+**处置**：§3 整章改写为设计规范（铁律 T1/T2/T3 + 反例 + 实测），§1.2 / §2.1 / §2.2 / §2.2b / §2.3 / §4 纪律 1 同步；新增 §1.4 铁律层、§3.7 挂账清单、§5.1 D11/D12。**教训**：改语义不动文档，文档会在下一次重构时把已推翻的设计"复活"成规范 —— 语义变更与文档同步应视为同一批交付。
 
 #### 设计改动留档
 
 | 日期 | 改动 | 位置 | 说明 |
 |---|---|---|---|
 | 2026-10-04 | **消费接口原子化（L0 出口层）** | `SearchSpace` 六出口 + `node_ops.py` 手术面 + `AstExpression` 手术 | 编译器/parse 本体一行未动；纯出口层重排。见 §1.2 转变④前置 |
-| 2026-10-05 | **元数据融合 + 实现分流** | `FuncSpec` 增 `template`/`params`/`is_macro`；`register_macro` 内部转 `FuncSpec` | 由 B1 驱动；`MACROS` 降为派生视图。见 §1.2 转变④、§3.5 |
+| 2026-10-05 | **元数据融合 + 实现分流** | `FuncSpec` 增 `template`/`params`/`is_macro`；`register_macro` 内部转 `FuncSpec` | 由 B1 驱动；宏同表同推导。见 §1.2 转变④、§3.2 |
+| 2026-10-05 | **宏模型定稿（层级灵活 + 对外不透明）** `7a1a35a` | `parse` 树内保留宏节点（`_expand_macros=False`）· `compiler::_build_call` 编译期展开 · `node_ops::walk_opaque_macros` · `signature::_expand_macro` | 用户定调「宏≈可派生原语」；实测深度 5→3、参数位 3→2、同签名保住。见 §1.2 转变⑤、§3.3 / §3.4 |
+| 2026-10-05 | **文档重构（本批，只改文档）** | §1.4 铁律层新增 · §3 全章改写为规范 · §5.0 加 B4/B5/B6 · §5.1 加 D11/D12 · §6 加 U1.7 | 由 B6 驱动；未改任何引擎代码 |
 
-### 5.1 v2→v3 行为差异总表（实测 2026-10-04）
+### 5.1 v2→v3 行为差异总表（实测 2026-10-04，`7a1a35a` 后 2026-10-05 补 D11/D12）
 
 | # | 差异 | v2 | v3 | 定性 |
 |---|------|----|----|------|
-| D1 | **宏关键字实参** `beta(CLOSE, VOLUME, d=60)` | **ACCEPT**（P1-13 Python 签名绑定） | **REJECT**（parse 期，"模板按位置展开"） | 待拍板（§5.2） |
-| D2 | 非法窗口报错指向 `beta(CLOSE, VOLUME, 0)` | 报宏名 `'beta'` | 报展开后原语名 `'ts_cov'` | 语义等价，定位粒度不同 |
-| D3 | 宏内省 API `is_macro` / `list_macros` / `macro_to_str` | 有 | 无（直接查 `MACROS` dict，`MacroTemplate` 自带元数据） | 接口形态变化，消费方自查 |
+| **D1** | **宏关键字实参** `beta(CLOSE, VOLUME, d=60)` | **ACCEPT**（P1-13 Python 签名绑定） | **ACCEPT**（`7a1a35a` 起按 `FuncSpec.params` 归位） | ✅ **已消解**（§5.2）：v2 历史写法零迁移，`grammar_spec_compact` 无需改动 |
+| D2 | 非法窗口报错指向 `beta(CLOSE, VOLUME, 0)` | 报宏名 `'beta'` | 报宏名 `'beta'`（未展开即报错，展开式在编译期） | 语义等价，定位粒度不同 |
+| D3 | 宏内省 API `is_macro` / `list_macros` / `macro_to_str` | 有 | `FUNC_REGISTRY` + `is_macro`（判定）／`MACROS` + `MacroTemplate`（清单与模板）；无 `macro_to_str` 等 v2 便捷函数 | 接口形态变化，消费方自查 |
 | D4 | 错误族 | `DSLSecurityError` / `DSLSyntaxError` | 增 `DSLError` 基类 + `DSLParamError` / `ScopeError` | 消费端建议 `except DSLError` |
 | D5 | `evaluate` 1D 的 inf 政策 | **保留 inf**（P2-28 现状） | **同样保留 inf**（`v3/compiler.py::evaluate` 明确同语义） | v3 忠实镜像，**P2-28 未被 v3 解决**，仍挂账 |
-| D6 | 宏结构签名 | 宏调用以宏名参与结构 | 展开后以原语组合参与（与手写展开式同签名） | 特性：去重更干净 |
-| D7 | 宏参数错误时机 | parse 期（P1-17 后） | parse 期（展开器 + 展开后契约闸） | 一致 |
-| **D8** | **AST 手术面** | 无公共面；消费端直取 `utils/ast/surgery.py` 的 **8 个私有名**（14 模块当契约用） | `v3/node_ops.py` 公共契约面（8 个公共名）；**两处更强**：`param_sites` 按声明 `data_args` 判参数位（修 P2-10）、`replace` 内置 deepcopy + `fix_missing_locations`（修 P2-15） | 新旧并存：`surgery.py` 保留为旧消费端过渡件（随 U2 退役）；约 40 行 `simplify` 规则**有意不同步维护** |
+| D6 | 宏结构签名 | 宏调用以宏名参与结构（与手写展开式**不同键**） | `canonical_key` 按**展开式**算键（与手写展开式**同键**） | 特性：去重更干净（`7a1a35a` 显式补齐，否则树内保留宏会让该等价性回归） |
+| D7 | 宏参数错误时机 | parse 期（P1-17 后） | parse 期（arity 按形参归位 + 字面量值域闸） | 一致 |
+| **D8** | **AST 手术面** | 无公共面；消费端直取 `utils/ast/surgery.py` 的 **8 个私有名**（14 模块当契约用） | `v3/node_ops.py` 公共契约面（含 `walk_opaque_macros`）；**两处更强**：`param_sites` 按声明 `data_args` 判参数位（修 P2-10）、`replace` 内置 deepcopy + `fix_missing_locations`（修 P2-15） | 新旧并存：`surgery.py` 保留为旧消费端过渡件（随 U2 退役）；约 40 行 `simplify` 规则**有意不同同步维护** |
 | **D9** | **造树原语位置** | `v2/spec.py` 定义 `make_var/make_const/make_call` | 迁至 `v3/registry.py`（声明层持有"怎么造"），**顶层导出路径不变** | 位置调整，非破坏性；`make_call` 内部改走 `SearchSpace.check_call` 过 arity 闸 |
 | **D10** | **`AstExpression` 入口宽度** | 基类**不含**求值方法（由子类实现） | 直接带 `evaluate/evaluate_panel/evaluate_ranked` + 手术方法，且**接受裸子树节点**（造树产出可直接包成身份对象） | 消费端 `factor/v6`·`signals/v5` 的 `FactorExpression(AstExpression)` 可简化；回溯兼容（`from_tree` 仍在） |
+| **D11** | **树形：宏在树中的存在性**（`7a1a35a` 起） | parse 后树中**无宏节点**（已展开） | parse 后树中**保留 `Call(宏名)`**；`get_functions` 会同时返回宏名与原语名；`ast.walk` 会看到宏节点 | **需消费端自查**：深度闸口径改为树内层数（T3）；做结构遍历必须用 `walk_opaque_macros`（T2）；`get_functions` 的结果不再恒为"原语集" |
+| **D12** | **宏默认分类** | `register_macro` 默认 `category='math'`（合法搜索分类） | 默认 `category='macro'`，而 `VALID_FUNC_CATEGORIES` 无此键 | ⚠️ 未收口（§3.7 U2）：用户自注册宏落进非法分类键，消费端按 `weights[spec.category]` 取权重会 miss |
 
-### 5.2 待拍板：宏关键字实参（阻塞 U1）
+### 5.2 ~~待拍板：宏关键字实参~~（**已消解 2026-10-05 `7a1a35a`**）
 
-> **判据更新（2026-10-04）**：「宏 ≡ 原语」原则确立（宏的特性应等同原语函数）——原语收 kw 而宏拒绝 kw 即接口自相矛盾，**本档倾向方案 A**。最终确认后本条移出待拍板。
-
-| 方案 | 内容 | 代价 | 后果 |
-|------|------|------|------|
-| **A（对齐 v2）** | `_MacroExpander` 把 kw 按形参名映射回位置（`d=60` → `args[2]`），约 10 行；翻掉 `test_macro_arity_and_kw_rejected_at_parse` 的 kw 断言 | 小 | v2 历史写法零迁移；`grammar_spec_compact` 不用动，自洽 |
-| **B（维持拒绝）** | 代码不动；`spec.py` 语法出口对宏标注"仅位置实参"；迁移表记录此差异 | 更小 | LLM/手写历史表达式中的 `beta(..., d=60)` 在 v3 明确报错（非静默） |
-
-两案都消除"语法出口宣传 kw、宏却拒绝"的内部矛盾；差别只在**兼容旧写法**还是**收窄语法面**。
+> **结论：走方案 A，且是"顺带消除"**。宏 arity 闸从"按位置展开绑定"改为"按 `FuncSpec.params` 归位"（`compiler::_build_call`），kw 写法 `beta(CLOSE, VOLUME, d=60)` 因此**合法且与位置实参逐位等价** —— 与 v2（P1-13 Python 签名绑定）一致，`grammar_spec_compact` 的 `kw=val` 宣传不再是空头。
+>
+> 本条从待拍板移入 §5.1 D1，回归以 `test_macro_arity_and_kw_rejected_at_parse` 的**正向断言**锁定（"kw 与位置实参应等价"），防将来被当成回归改回去。
+>
+> 历史两案留档：
+> - **A（对齐 v2）· 已采纳**：kw 按形参名映射回位置；v2 历史写法零迁移。
+> - **B（维持拒绝）· 未采纳**：需在语法出口标注"宏仅位置实参"，等于收窄语法面，与"宏 ≡ 原语"原则冲突。
 
 ### 5.3 文档过期点
 
@@ -338,17 +507,18 @@ U1.5 接口原子化的增量（+781）几乎全是**新增出口**而非引擎�
 - [x] core 资产层抽取：v2/functions.py 删除，内核唯一源 = core（字节级同源验证）
 - [x] adapters.py 并入 functions.py（同日追加，模块十二「组合型原语」；解析退化为 `.functions` 单源，core 收敛为两文件；v2 44/44 + v3 25/25 双回归绿）
 - [x] [实验] ts_var 原语→宏（同日追加，v3 先行）：core 声明 89→88 + `TS_VAR_MACRO`；v2 冻结层保留 lambda 原语形态作 parity 对照（`_MACRO_EXPRS` 增 2 表达式锁定位级一致）；签名合并 `ts_var(...) ≡ ts_std(...)**2`，volatility 池腾出冗余名额。判定判据：body 纯组合即宏位，原语位只留给独立算法/外部绑定（logret/reg_* 因独立语义或 regression 未注册而保留原语位）
-- [x] v3 引擎全量：parse 脱糖 / 契约闸 / 闭包编译 / cs 提升 / SearchSpace / 签名
+- [x] v3 引擎全量：parse 契约闸 / 闭包编译 / cs 提升 / SearchSpace / 签名（U0 落地时为"parse 脱糖"，展开时机后于 `7a1a35a` 改为编译期，见 §3.3）
 - [x] parity 红线：25/25（`python -m utils.ast.v3.regression_test`）—— *此处为 U0 落地时的历史值，U1.5-0 后扩至 **35/35**，元数据融合后 **36/36**，parity 组本身未变*
 - [x] 顶层契约面：消费端一律 `from utils.ast.v3 import ...`，子模块属内部实现
-- [x] **宏元数据融合进统一注册表（2026-10-05，`5289fda`）**：由 §5.0 B1 驱动。`FuncSpec` 增 `template`/`params`/`is_macro`，宏同表同推导；`MACROS` 降为派生视图；实现仍 parse 期展开。**附带修 B2（回归锁错行为）/ B3（注销幽灵条目）**。验收 v3 36/36 · v2 44/44 · search 8/8
+- [x] **宏元数据融合进统一注册表（2026-10-05，`5289fda`）**：由 §5.0 B1 驱动。`FuncSpec` 增 `template`/`params`/`is_macro`，宏同表同推导（T1）；`MACROS` 定位见 §3.2 注。**附带修 B2（回归锁错行为）/ B3（注销幽灵条目）**。验收 v3 36/36 · v2 44/44 · search 8/8
+- [x] **宏模型定稿：层级灵活 + 对外不透明（2026-10-05，`7a1a35a`）**：由用户定调「宏 ≈ 可派生原语」驱动。树内保留宏节点（T3）+ 编译期展开 + `walk_opaque_macros`（T2）+ `canonical_key` 按展开式算键。实测：深度 5→3、`param_sites` 3→2 位、8 组 v2↔v3 parity 逐位一致。**附带消解 D1（宏 kw）**。⚠️ 其"验收 38/38"因 §5.0 B5（测试装配双实例）不可复现，实测 37/38
 
-### U1 契约面收口（前置：§5.2 拍板）
+### U1 契约面收口
 
-- [ ] 宏 kw：按拍板结果实施方案 A 或 B
-- [ ] 语法出口与实现自洽（`spec.py::grammar_spec_compact` 与宏 kw 行为一致）
+- [x] 宏 kw：走**方案 A**（`7a1a35a` 顺带完成，按 `FuncSpec.params` 归位，kw 与位置实参逐位等价）—— §5.2 已消解
+- [x] 语法出口与实现自洽：`grammar_spec_compact` 宣传的 `kw=val` 对宏已如实成立
 - [x] `AGENTS.md` 过期引用修正（§5.3）—— **2026-10-04 已修**（另附 `utils/ast/AI.md` v3 章节）
-- [ ] 验收：回归维持绿（现 **36/36**）；kw 若走方案 A，补"kw 与位置实参等价"位级断言
+- [ ] 验收：回归维持绿；**v3 需回到 38/38**（依赖 U1.7 修 §5.0 B5 的测试装配）
 
 ### U1.5 消费接口原子化（三层原子模型 · 提案 · U1.5a 先行，U1.5b 并入 U2 批次）
 
@@ -385,7 +555,7 @@ L2 角色门面   回测门面、搜索注入、LLM 语法出口 —— 只用 L
 
 **L1 库存组合**（按需加，防投机）：
 
-- **`CompiledExpr` = `v3.compile(expr)`**（AstExpression 原地升格，非新类）：构造即 parse→脱糖→契约闸→闭包编译一次；`.eval_panel` / `.evaluate` / `.signature` / `.variables` 等惰性派生 + 缓存；`__eq__/__hash__` 走 canonical_key
+- **`CompiledExpr` = `v3.compile(expr)`**（AstExpression 原地升格，非新类）：构造即 parse→契约闸→**编译期展开**→闭包编译一次；`.eval_panel` / `.evaluate` / `.signature` / `.variables` 等惰性派生 + 缓存；`__eq__/__hash__` 走 canonical_key
 - **`SearchKit` = `v3.SearchKit(scope_spec)`**：`.sample` / `.validate` / `.signature` / `.subtrees` / 造树器 / **`.catalog()`**（统一目录：name / kind=primitive|macro / params / slots / pool / category / description——宏与原语一本账，消费方零双路径，顺带消灭 constraints 穿透 registry 缺口）；注入式交付，与 utils/search 契约层（EvaluatorSpec / SearchEngine Protocol）同构
 
 **「宏 ≡ 原语」在接口层的落实**：求值与约束层已结构等同（展开即同树，25/25 parity）。接口层三处不对称的处置——①注册面：Registry 统一原子（载荷区分内核/组合/宏，校验共享）；②目录面：`kit.catalog()` 一本账；③溯源面：CompiledExpr 编译后宏身份消失是签名去重的**特性**，溯源以 `.expr_str` 源串为准，明示为性质而非缺陷。搜索侧角色差（池成员 vs 展开期种子）是引擎用法不是函数特性，`catalog.kind` 标注供知情。
@@ -419,7 +589,7 @@ L2 角色门面   回测门面、搜索注入、LLM 语法出口 —— 只用 L
 - [ ] Registry 对象化是否立项（U2 后独立批次；不立项则维持全局表 + try/finally 纪律）
 - [x] **手术面（`node_ops`）升为 L0 原子** —— 2026-10-04 已实施并追认（见 U1.5-0）；理由：P2-20 实锤（8 个私有名 × 14 模块被当契约用），不建公共面则每轮消费端迁移都要重踩一遍
 
-**验收**：回归维持绿（**现状 36/36**）；四类消费角色各自 import 面收敛为 ≤1 个原子入口；gp/mcts 单测可用替身 kit 注入；（若 Registry 立项）测试无 try/finally 注册清理、实验池隔离可演示。
+**验收**：回归维持绿（**现状 v3 37/38 · v2 44/44 · search 8/8**；v3 红项为测试装配缺陷 §5.0 B5，非引擎问题，U1.7 修）；四类消费角色各自 import 面收敛为 ≤1 个原子入口；gp/mcts 单测可用替身 kit 注入；（若 Registry 立项）测试无 try/finally 注册清理、实验池隔离可演示。
 
 #### U1.5-0 已实施（2026-10-04）：出口层原子化，**未触及 L1**
 
@@ -470,7 +640,7 @@ L2 角色门面   回测门面、搜索注入、LLM 语法出口 —— 只用 L
 | **C：消费侧 `SeedFactory`**（采样 + expand + 体检 + 拼串入池） | utils/search 或 gp/mcts 升级时 | 否 | ✓ —— 种子策略本属 L2 角色门面 | 中 | **✓ 消费侧推荐**（随 U2 同批，正好赶两引擎大改） |
 
 **路线定夺（2026-10-05 用户拍板）：C 一步到位，A′ 缓议**。关键事实：**C 不依赖 A′** ——
-SeedFactory 走字符串拼装 + parse 路径（`f"beta(CLOSE, VOLUME, {d})"`），parse 期脱糖天然兜底；
+SeedFactory 走字符串拼装 + parse 路径（`f"beta(CLOSE, VOLUME, {d})"`），树内保留宏节点、编译期展开天然兜底；
 嵌套也能拼（`beta(cs_rank(CLOSE), VOLUME, 60)` 是合法 DSL）。A′ 的唯一独有价值是「数据位绑
 **已有 AST 子树**」（省 unparse→拼串→parse 往返），当前无实证需求（GP/MCTS 种子入口本来就是
 字符串），且 `expand` 独立可加、不影响 C 的任何 API —— 砍掉不锁死。附带收益：v3 契约面保持
@@ -497,9 +667,29 @@ C 设计（utils/search/seeds.py，~50 行，零引擎依赖）:
 - 体检必要性实证：T=50、窗口 60 → 有效值 **0%**；T=250 同数据形态 → **100%**（教训：体检第一关是「max 窗口 vs 样本长度」，不是数据分布）。
 
 **拍板项（2026-10-05 更新）**：
-- [x] **路线定夺：C 一步到位，A′ 缓议** —— 用户拍板；理由：C 不依赖 A′（字符串拼装 + parse 期脱糖兜底），A′ 唯一独有价值（数据位绑已有 AST 子树）暂无实证需求且独立可加
+- [x] **路线定夺：C 一步到位，A′ 缓议** —— 用户拍板；理由：C 不依赖 A′（字符串拼装 + 树内保留宏节点、编译期展开兜底），A′ 唯一独有价值（数据位绑已有 AST 子树）暂无实证需求且独立可加
 - [x] **C 已实施（2026-10-05，用户批准落点）** —— `utils/search/seeds.py`（146 行，零引擎依赖）：`MacroBinding`（宏名 + 数据位绑定，大写规范化）+ `MacroSeedFactory`（构造期物化 + 保序去重 + pool 两形态校验 + `sample/origins`）；契约层入口 `utils.search` 重导出两名；测试 4 项（生成契约 / 构造期校验 ×6 / **子进程红线检查** / v3 MACROS 端到端 parse+求值）全绿，v3 35/35 不动
 - [ ] **体检闸触发条件**：单批种子 > 100 或宏池出现恒 NaN 成员时，在消费端评估管线补前置过滤（~5 行）—— 现阶段不做（防投机纪律）
+
+### U1.7 宏模型收口（**提案 · 未实施** · 2026-10-05 文档重构产出）
+
+> **性质**：把 §3.7 的挂账项与 §5.0 B4/B5 一次性收口。全部改动**不触求值链**（`compiler` 的展开逻辑与 `core` 一行不动）⇒ **parity 契约面零风险**，可独立成批。
+> **为何现在做**：这批缺陷都出自"统一表"这一次融合（入口守卫、分类口径、容器一致性、验收装配），**与 U2 消费端迁移同批做最省**——迁移时消费端第一次真实使用 `register_macro`/`MACROS`，守卫与口径若还没定，错误用法会立刻扩散。
+
+| # | 项 | 动作 | 触碰面 | 风险 |
+|---|---|---|---|---|
+| 1 | **B5 测试装配双实例** | `v3/regression_test.py` 内 `from .registry` / `from .compiler` 改为顶层绝对导入（`FUNC_CATEGORIES` / `compile_expr` 均在 `__all__`）⇒ 单实例 | 仅测试文件 | 零；目标 **38/38 可复现** |
+| 2 | **U1 入口守卫对称** | `register_function` 加 `name in MACROS` → 报错并指向 `register_macro` | `registry.register_function`（契约面新增一条报错路径） | 低：仅影响"用宏名注册原语"这条错误用法 |
+| 3 | **U2 宏默认分类** | `register_macro` 默认 `category` `'macro'` → `'math'`（对齐 v2 与 `VALID_FUNC_CATEGORIES`） | `registry.register_macro` 签名默认值 | 低：仅影响未显式给 category 的自注册宏 |
+| 4 | **U3 空分类键** | `_remove_spec` 回收空分类列表 | `registry._remove_spec` | 零（`SearchSpace` 从不读空键） |
+| 5 | **U4 双容器不变式** | 新增测试：`MACROS[n]` 与 `FUNC_REGISTRY[n]` 的 `params`/`param_pool`/`category`/`description` 逐项相等；template 对象同一 | 仅测试 | 零 |
+| 6 | **U5 宏 domain** | 宏 `domain` 由硬编码 `'panel'` 改 `'col'`（宏展开后必为列域语义） | `registry.register_macro` 构造 | 零：`domain` 目前无人消费，纯口径纠正 |
+
+**验收**：v3 **38/38**（含新增不变式用例）· v2 44/44 · search 8/8 · parity 组 8 组逐位一致不变。
+**拍板项**：
+- [ ] 是否批准本批（用户定："先阶段提交"⇒ 本批可独立成批）
+- [ ] 第 2 项属契约面新增报错路径（AGENTS.md 兼容性闸：失败形态是**明确报错**而非静默算错 ⇒ 合规）
+- [ ] 第 3 项是否改默认值（破坏性：若有代码已依赖 `'macro'` 键做权重分组，需同步迁移 —— 实测当前仅测试用例用过该键）
 
 ### U2 消费端切换（v3 转主线）
 
@@ -562,7 +752,11 @@ C 设计（utils/search/seeds.py，~50 行，零引擎依赖）:
 | **双手术面并存漂移**（`v3/node_ops.py` 与 `utils/ast/surgery.py` 各一份 `simplify`/`replace`/`collect_replaceable`） | 中 | **有意为之**（v3 不背过渡层依赖）；缓解=纪律「只改 v3 侧、surgery 冻结不修」，surgery 随 U2 消费端迁移整体退役；若 U2 延期过久，**两边的简化规则会分叉**，届时的判定是「以 v3 为准，surgery 保持最后已知状态」 |
 | **`sample_call` rng 顺序被后人"优化"** | 中 | 已写进 `AGENTS.md` §7 红线 + 本档 U1.5-0；改它等同破坏同 seed 复现，须视为破坏性变更并在本文档记痕 |
 | kw 历史写法迁移炸点 | 低 | 明确报错非静默；U1 拍板后迁移表给改写样例 |
-| **宏元数据双表残留**（融合后 `MACROS` 为派生视图，但读 `FUNC_REGISTRY` 的工具与读 `MACROS` 的代码并存） | 中 | 已修 `unregister_macro` 双表同清 + `unregister_function` 拒宏（§5.0 B3）；缓解=新增不变量测试 `test_macro_metadata_fused_impl_split`（锁「注销不留幽灵条目」）；**新增宏相关逻辑时，判定依据一律用 `FUNC_REGISTRY` + `is_macro`，不直接摸 `MACROS`** |
+| **宏元数据双表残留**（`MACROS` 与 `FUNC_REGISTRY` 字段重叠、无联动；`register_function` 不拦宏名可致口径相反） | 中 | 已修 `unregister_macro` 双表同清 + `unregister_function` 拒宏（§5.0 B3）；**残留**双容器字段重叠与入口守卫不对称（§5.0 B4 / §3.7 U1、U4）⇒ 挂账 U1.7；判定依据一律用 `FUNC_REGISTRY` + `is_macro`；`MACROS` 合法消费点仅三处（§3.2 注） |
+| **T2 不透明屏蔽内部结构**（外部无法对宏体做 CSE / 拆分 / 改写；宏体自身复杂度对搜索不可见） | 中 | **有意接受**：宏体语义靠"参数绑一起动"保护，外部整块操作正是设计意图；若将来需"展开后优化"，走 §3.4 的唯一透明口 `canonical_key` 口径扩展，而不是给 `walk` 开洞 |
+| **T3 深度语义与 v2 不同**（树内层数 vs 展开后层数） ⇒ 历史深度上限标定失效 | 低 | 只会**放宽**（更多表达式通过），不会拒掉原本合法的表达式；迁移表写明（D11/U7），迁 GP 时重标一次深度闸 |
+| **宏默认分类 `'macro'` 不在合法分类集** ⇒ 消费端 `weights[spec.category]` 取权重 miss | 低 | 内置宏分类合法（`relation`/`volatility`）；仅自注册宏受影响 ⇒ U1.7 第 3 项改默认值为 `'math'` |
+| **验收数字被测试装配污染**（B5：根目录 `ft2/__init__.py` ⇒ pytest 双实例，"38/38" 不可复现） | 中 | U1.7 第 1 项修复；此后写"验收 N/N"必须附**可复现命令**（`python -m pytest <file>` 与直跑结果不同） |
 | **`build_call` 对宏的数据位语义未定**（不指定 `data_vars` 时从变量池采 ⇒ 可能 `beta(CLOSE,CLOSE)` 恒退化） | 中 | 用户定调：**不给宏发明原语没有的规则**，继承原语「从变量池采」；退化是采样层通病（`ts_corr(CLOSE,CLOSE,10)` 同理），**挂账**，待 GP 迁移时统一处理 |
 | numba 首次 JIT（core 缓存路径与旧 v2 不同，首次调用重编译一次） | 低 | 已实测确认仅首调受影响，热态一致 |
 | P2-28 镜像保留（`evaluate` 1D 保留 inf） | 低 | 非新增问题；挂账在《astv2升级.md》，v3 不扩大 |
@@ -575,3 +769,11 @@ C 设计（utils/search/seeds.py，~50 行，零引擎依赖）:
 - `utils/ast/AI.md`：API 速查（**已补 v3 手术面章节 + surgery 定性 · 2026-10-04**；整体仍以 v2 为主，U3 时重写为 core + v3 双层说明）
 - `AGENTS.md`：主线路由（**已补 AST 双轨状态表 + §7 声明解读权归引擎 · 2026-10-04**；措辞「v3 即将转入主线」，转正时机待消费端切换完成后改）
 - `utils/ast/v2/审核报告.md`：v2 冻结前审核记录（历史存档）
+
+### 本文档的维护纪律（2026-10-05 重构时确立）
+
+1. **§1.4 是规范层，§3 是展开层，其余是事实层。** 改设计先改 §1.4/§3；只更新事实（行数、回归数、实测）时不动规范层。
+2. **语义变更与文档同步视为同一批交付**（B6 教训）：改了展开时机/树形/分类口径，必须同批更新 §1.2 转变表 + §2.2 流程 + §3 + §5.1 差异表，否则文档会在下一轮重构里把已推翻的设计"复活"成规范。
+3. **数字必须标实测日期与运行命令**（B5 教训）：`python -m pytest <file>` 与 `python <file>.py` 在本仓库结果不同（根目录 `ft2/__init__.py` ⇒ 双实例）。写"N/N"须附命令。
+4. **只写符号引用，不写行号**（既有纪律，行号是头号腐化源）。
+5. **不写死随代码变动的计数**（原语数、契约面名字数等）⇒ 注明"以代码为准，现查不手写"。
