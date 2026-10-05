@@ -117,7 +117,7 @@ _BUILTIN_PRIMITIVES = tuple(sorted(FUNC_REGISTRY))
 from utils.ast.v2.resolver import CsResolver
 from utils.ast.v2.dsl import eval_colwise, cross_sectional_rank, get_variables
 from utils.ast.v2.dsl import DSLSecurityError
-from utils.ast.core.functions import (
+from utils.ast.v2.functions import (   # [恢复] 2026-10-06 内核来源改回本包
     cs_normalize, cs_quantile, cs_scale, cs_winsorize, ts_quantile,
 )
 
@@ -875,7 +875,8 @@ def test_p1_n3_same_name_variables_listed():
 # ============================================================
 
 def test_p2_n8_persist_nan_aligned_ts_step():
-    from utils.ast.core.functions import _persist, _ts_step_core
+    # [恢复] 2026-10-06: 内核来源改回本包（v2 自我封闭）
+    from utils.ast.v2.functions import _persist, _ts_step_core
     x = np.array([1.0, np.nan, 1.0, 1.0, -1.0])
     p = _persist(x, 3)
     s = _ts_step_core(x, 3)
@@ -1210,7 +1211,8 @@ def test_p1_17_paramrange_hard_vs_soft():
 
 def test_p1_17_legal_calls_numerically_identical():
     """合法调用数值零影响：注册包装函数 vs 原语内核逐位一致。"""
-    from utils.ast.core import functions as fns
+    # [恢复] 2026-10-06: 内核来源改回本包（v2 自我封闭）
+    from utils.ast.v2 import functions as fns
     rng = np.random.default_rng(7)
     x = rng.normal(100, 3, 120)
     y = x + rng.normal(0, 1, 120)

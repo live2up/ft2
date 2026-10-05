@@ -6,18 +6,20 @@ utils/ast/core/functions.py — 原语内核（numba 纯计算，版本中立原
 functions.py（纯计算层，依赖仅 numpy/numba/talib/scipy，零内部依赖）。
 [合并] 2026-10-04: adapters.py 撤销并入 —— 模块十二「组合型原语」9 个
 def 逐字同 v2 注册行 lambda（原 adapters.py 全部内容，见文件尾）。
-[删除] 2026-10-04: v2/functions.py 已删除，本文件升格为 **v2 + v3 共享的
-唯一内核源**（v2/registry、v2/dsl 直接 import 本模块；对象同一、numba
-缓存同一），内核优化单点生效，改任何内核须跑 v2(44) + v3(25) 两套回归
-确认 parity 影响面。v2↔v3 求值逐位一致由 v3/regression_test.py 锁定。
+[恢复] 2026-10-06: v2/functions.py 已恢复（v2 自我封闭，不再 import 本
+模块）—— 本文件现为 **v3 及未来引擎的内核源**；此后本层的内核优化
+**不再自动进入 v2**，两代求值逐位一致改由 parity 回归守护
+（v3/regression_test.py 的 v2↔v3 tobytes 比对组）。
+历史: [删除] 2026-10-04 曾删除 v2/functions.py、由本文件承接两代内核
+（v2/registry、v2/dsl 曾直接 import 本模块、与 v3 共享对象与 numba 缓存）。
 
 =============================================================================
 【一】架构位置 —— core 资产层：原语内核（引擎无关）
   结构位置    utils/ast 三层架构的最底层: core 资产层 ← v2/v3 引擎层 ← 消费层
   上游依赖    无（numpy / numba / ta-lib / scipy 之外零依赖, 不 import v2/v3）
-  下游被依赖  v2/registry、v2/dsl 直接 import 本模块; v3 经
-              __init__.resolve_primitive（declarations.py 的 func 名 →
-              本层实现; 本文件是原语实现的唯一来源）
+  下游被依赖  v3 经 __init__.resolve_primitive（declarations.py 的 func 名 →
+              本层实现）; v2 自 2026-10-06 起改用 v2/functions.py
+              （同名同源副本，分家时代码区逐字节一致）
   本层职责    只做数值计算: numpy 数组进 → numpy 数组出;
               语义解释 / 参数校验 / 声明推导是引擎层的事, 不在本层
 =============================================================================
