@@ -60,18 +60,24 @@ from .parse import (
     tree_node_count,
 )
 from .node_ops import (
-    walk, depth, expr_str, same, sites, param_sites, replace, simplify,
+    walk, walk_opaque_macros, depth, expr_str, same, sites, param_sites,
+    replace, simplify,
 )
 # parse 已就绪 → 内置宏数据转展开期模板（beta 等）
 _registry_mod._load_core_macros()
+# [重构] 2026-10-05 阶段 2（S1-2）：arity 闸统一为**纯声明推导**（`n_args`），
+#   与实现签名不再是两套口径 ⇒ 阶段 1 的 `ARITY_MISMATCH` 审计 + 启动 warn
+#   **一并删除**（registry 内留有删除留痕）。实现签名现在只做注册期对账：
+#   "能否吃下声明的全部实参"，不再参与 arity 闸。
 from .compiler import (
     eval_panel, evaluate, compile_expr, cross_sectional_rank,
     normalize_data_keys,
 )
 from .registry import (
-    FUNC_REGISTRY, FUNC_CATEGORIES, MACROS,
-    ParamRule, FuncSpec, VarSpec, MacroTemplate,
-    SearchSpace, is_valid_variable, get_var_category, valid_var_prefixes,
+    CALLABLES, FUNC_REGISTRY, FUNC_CATEGORIES, MACROS, FuncSpec, SearchSpace,
+    Slot, is_valid_variable, get_var_category, valid_var_prefixes,
+    by_category, list_macros, is_cross_sectional, slots_from_declaration,
+    validate_slot,
     register_function, register_macro, register_variable,
     unregister_function, unregister_variable, unregister_macro,
     make_var, make_const, make_call,
@@ -90,15 +96,18 @@ __all__ = [
     'tree_depth', 'tree_node_count', 'canonical_key', 'subtree_keys',
     'compile_expr', 'cross_sectional_rank',
     # ── AST 手术（[新增] node_ops：取代 surgery.py 私有件） ──
-    'walk', 'depth', 'expr_str', 'same', 'sites', 'param_sites',
-    'replace', 'simplify',
+    'walk', 'walk_opaque_macros', 'depth', 'expr_str', 'same', 'sites',
+    'param_sites', 'replace', 'simplify',
     # ── 注册与搜索空间 ──
     'register_function', 'register_macro', 'register_variable',
     'unregister_function', 'unregister_variable', 'unregister_macro',
     'FUNC_REGISTRY', 'FUNC_CATEGORIES', 'MACROS',
-    'FuncSpec', 'ParamRule', 'VarSpec', 'MacroTemplate',
+    'FuncSpec', 'Slot',
     'SearchSpace', 'is_valid_variable', 'get_var_category',
     'valid_var_prefixes',
+    # ── [新增] 2026-10-05 阶段 1/2：唯一真相表 + 事实查询出口（D1/D4/S1）──
+    'CALLABLES', 'by_category', 'list_macros', 'is_cross_sectional',
+    'slots_from_declaration', 'validate_slot',
     # ── 造树（GP）──
     'make_var', 'make_const', 'make_call',
     # ── LLM 语法出口 ──

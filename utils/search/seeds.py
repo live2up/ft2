@@ -11,17 +11,18 @@ utils/search/seeds.py — 宏 → 搜索种子生成器（方案 U1.6 · 路线 
   **零引擎依赖** —— 本模块不 import `utils.ast`（v2/v3 皆不），也不 import
   numba / utils.gp / utils.mcts。`import utils.search` 不触发引擎的既有红线
   因此保持成立。宏表由调用方注入，本模块只认鸭子类型
-  （`.params: tuple[str, ...]` + `.param_pool`，见 `MacroTemplate` 同名字段）。
+  （`.params: tuple[str, ...]` + `.slots`，见 v3 `FuncSpec` 同名字段）。
 
 职责边界（防投机纪律，方案 U1.6）:
-  只做「宏 × param_pool × 数据位绑定 → 种子表达式字符串」的确定性展开 + 去重。
+  只做「宏 × 逐槽候选集 × 数据位绑定 → 种子表达式字符串」的确定性展开 + 去重。
   不做: 有效性体检（需要 data，属评估策略；触发条件 = 单批种子 > 100 或
   宏池出现恒 NaN 成员，届时在消费端评估管线补前置过滤）、parse/求值/签名
   （引擎职责）。
 
-pool 两形态（对齐 `FuncSpec.param_pool` 语义）:
-  标量池  (20, 60)              —— 要求标量位数 == 1，每成员填入唯一标量位
-  元组池  ((5, 20), (10, 60))   —— 每成员等长 == 标量位数，按位展开
+候选来源（[S1-1] 2026-10-05 改造）：
+  旧实现读宏的**扁平** `param_pool`（标量池 or 元组池）；现读**逐槽** `Slot.pool`
+  并取笛卡尔积 —— 多槽各自的候选集不必在声明里手工打包成元组池。
+  无 `pool` 的槽（只有连续域）无法穷举 ⇒ 构造期明确报错。
 
 用法:
     f = MacroSeedFactory(
@@ -33,6 +34,7 @@ pool 两形态（对齐 `FuncSpec.param_pool` 语义）:
 """
 from __future__ import annotations
 
+import itertools
 from dataclasses import dataclass
 from typing import Any, Mapping, Sequence
 
@@ -79,43 +81,45 @@ class MacroSeedFactory:
                 raise ValueError(
                     f"宏 '{b.macro}' 数据位 {n_data} 个 > 形参 "
                     f"{len(params)} 个（{list(params)}）")
+            # [S1-1] 2026-10-05 宏的标量候选来自**显式槽声明** `slots`
+            #   （旧的 `param_pool` 字段已随反推函数一起删除）。
             collected.extend(
                 self._expand(b.macro, b.data_vars, params[n_data:],
-                             tpl.param_pool))
+                             tuple(tpl.slots)))
         # 保序去重（pool 重复值 / 跨绑定同串只留一次）
         self._seeds: list[str] = list(dict.fromkeys(s for s, _ in collected))
         self._origins: dict[str, str] = dict(collected)
 
-    # ── 展开：一条绑定 → [(种子串, 来源说明)]；pool 形态校验（构造期报错） ──
+    # ── 展开：一条绑定 → [(种子串, 来源说明)]；按**逐槽候选集**取笛卡尔积 ──
     @staticmethod
     def _expand(macro: str, data_vars: tuple[str, ...],
-                scalar_names: tuple[str, ...], param_pool
+                scalar_names: tuple[str, ...], slots
                 ) -> list[tuple[str, str]]:
-        n_scalar = len(scalar_names)
-        if not param_pool:
-            if n_scalar:
-                raise ValueError(
-                    f"宏 '{macro}' 有 {n_scalar} 个标量位"
-                    f"（{list(scalar_names)}）但未声明 param_pool —— "
-                    f"标量位无法取值")
+        """按每个标量槽自己的候选集物化全部组合（构造期）。
+
+        [S1-1] 2026-10-05 改造：旧实现读宏的**扁平** `param_pool`（标量池 or
+        元组池），现改为**逐槽**读 `Slot.pool` 并取笛卡尔积 —— 好处是
+        「多槽各自的候选集」不再需要在声明里手工打包成元组池。
+        无池的槽（只有连续域）无法穷举 ⇒ 构造期明确报错（种子工厂要的是
+        可枚举的离散集合）。
+        """
+        slots = tuple(slots)
+        if len(slots) != len(scalar_names):
+            raise ValueError(
+                f"宏 '{macro}' 槽数 {len(slots)} != 标量位数 "
+                f"{len(scalar_names)}（{list(scalar_names)}）")
+        if not slots:
             head = ', '.join(data_vars)
             return [(f'{macro}({head})', f'{macro}（无标量位）')]
-        first = param_pool[0]
-        if isinstance(first, tuple):
-            combos = [tuple(p) for p in param_pool]
-            bad = next((c for c in combos if len(c) != n_scalar), None)
-            if bad is not None:
+        pools = []
+        for sl, nm in zip(slots, scalar_names):
+            if not sl.pool:
                 raise ValueError(
-                    f"宏 '{macro}' 元组池成员长度 {len(bad)} != 标量位数 "
-                    f"{n_scalar}（{list(scalar_names)}）")
-        else:
-            if n_scalar != 1:
-                raise ValueError(
-                    f"宏 '{macro}' 标量池要求标量位数 == 1，实际 "
-                    f"{n_scalar}（{list(scalar_names)}）—— 请改用元组池")
-            combos = [(v,) for v in param_pool]
+                    f"宏 '{macro}' 的标量位 '{nm}'（{sl.kind}）无离散候选池 "
+                    f"—— 种子工厂需可枚举集合，请在该槽声明 pool")
+            pools.append(tuple(sl.pool))
         out = []
-        for combo in combos:
+        for combo in itertools.product(*pools):
             args = list(data_vars) + [str(v) for v in combo]
             seed = f'{macro}({", ".join(args)})'
             slot = ', '.join(f'{n}={v}' for n, v in zip(scalar_names, combo))

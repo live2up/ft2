@@ -55,7 +55,7 @@ import numpy as np
 
 from .errors import DSLError, DSLSecurityError
 from .parse import _static_numeric, get_variables, tree_depth, tree_node_count
-from .registry import FUNC_REGISTRY, SAFE_CONSTANTS, validate_scalar
+from .registry import FUNC_REGISTRY, SAFE_CONSTANTS, validate_slot
 
 __all__ = ['evaluate', 'eval_panel', 'compile_expr', 'cross_sectional_rank',
            'normalize_data_keys']
@@ -241,34 +241,34 @@ def _build_call(node: ast.Call) -> Closure:
     fname = spec.name
 
     # 非字面量标量槽（实参是子树）→ 运行期逐次校验（字面量已在 parse 闸过）
-    # 上界 = 声明槽数（同 parse：cs_quantile.q 未声明则不校验，P2-19 投影保真）
-    dyn_pos: List[Tuple[int, tuple, str]] = []
-    n_declared = spec.data_args + len(spec.scalar_slots)
+    # 上界 = 声明槽数（cs_quantile.q 未声明则不校验，与 v2 P2-19 口径一致）
+    dyn_pos: List[Tuple[int, Any, str]] = []
+    n_declared = spec.data_args + len(spec.slots)
     for i in range(spec.data_args, n_declared):
         if i < len(node.args):
             if _static_numeric(node.args[i]) is None:
-                dyn_pos.append((i - spec.data_args,
-                                spec.scalar_slots[i - spec.data_args],
-                                spec.slot_names[i - spec.data_args]))
-    dyn_kw: List[Tuple[str, tuple]] = []
+                slot = spec.slots[i - spec.data_args]
+                dyn_pos.append((i - spec.data_args, slot, slot.name))
+    dyn_kw: List[Tuple[str, Any]] = []
     for kw in node.keywords:
-        if kw.arg in spec.slot_names:
+        names = spec.slot_names
+        if kw.arg in names:
             if _static_numeric(kw.value) is None:
-                idx = spec.slot_names.index(kw.arg)
-                dyn_kw.append((kw.arg, spec.scalar_slots[idx]))
+                idx = names.index(kw.arg)
+                dyn_kw.append((kw.arg, spec.slots[idx]))
 
     def _call(d):
         args = [_unwrap(f(d)) for f in arg_fns]
         kwargs = {k: _unwrap(f(d)) for k, f in kw_fns.items()}
-        for slot_idx, rule, pname in dyn_pos:
+        for slot_idx, slot, pname in dyn_pos:
             arg_i = spec.data_args + slot_idx
             if arg_i < len(args):
-                args[arg_i] = validate_scalar(rule, fname, pname,
-                                              args[arg_i])
-        for kname, rule in dyn_kw:
+                args[arg_i] = validate_slot(value=args[arg_i], slot=slot,
+                                            func_name=fname, param_name=pname)
+        for kname, slot in dyn_kw:
             if kname in kwargs:
-                kwargs[kname] = validate_scalar(rule, fname, kname,
-                                                kwargs[kname])
+                kwargs[kname] = validate_slot(value=kwargs[kname], slot=slot,
+                                              func_name=fname, param_name=kname)
         return fn(*args, **kwargs)
 
     return _call

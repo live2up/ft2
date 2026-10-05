@@ -163,8 +163,16 @@ def grammar_spec_compact() -> str:
         lines.append('')
         lines.append('## Macro seeds (展开为普通表达式; GP/MCTS 种子用)')
         for m in MACROS.values():
+            # [S1-1] 2026-10-05 槽声明是唯一真相：宏清单从 `spec.slots` 投影
+            #   （旧实现读 `param_pool`，该字段已随显式 slots 删除）。
+            slot_txt = ', '.join(
+                f'{s.name}:{s.kind}'
+                + (f'∈{list(s.pool)}' if s.pool else
+                   (f'∈[{s.min}, {s.max}]' if s.min is not None or s.max is not None
+                    else ''))
+                for s in m.slots) or '-'
             lines.append(f'  {m.name}({", ".join(m.params)}): {m.description}'
-                         f'  [pool={list(m.param_pool) if m.param_pool else "-"}]')
+                         f'  [slots {slot_txt}]')
     lines.append('')
     lines.append('## Variables (%d prefixes)' % len(valid_var_prefixes()))
     cats: Dict[str, List[str]] = {}

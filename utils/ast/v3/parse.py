@@ -3,23 +3,24 @@
 utils/ast/v3/parse.py — 编译管线前段：parse → desugar(宏展开) → 契约闸
 =============================================================================
 架构位置:
-  v3 编译管线前段。上游: registry（FUNC_REGISTRY/MACROS/SAFE_CONSTANTS/
+  v3 编译管线前段。上游: registry（CALLABLES/SAFE_CONSTANTS/
   validate_scalar/is_valid_variable）+ errors；下游: compiler（复用
   _static_numeric 与结构自省四件）、spec（AstExpression 构造入口）、
   signature（tree_depth）。包 __init__ 在导入本模块后才触发
   registry._load_core_macros()。
 
 内部函数关系:
-  主链 = parse_expression 五步:
+  主链 = parse_expression 四步:
     ① ast.parse（失败 → DSLSyntaxError）
-    ② _MacroExpander.visit 不动点循环: visit_Call 命中 MACROS →
-       _substitute 深拷贝模板并替换形参（防模板污染）—— 展开产物已无宏节点
-    ③ _check_safety（_ALLOWED_NODES/_FORBIDDEN 节点闸 + 常量类型 +
+    ② _check_safety（_ALLOWED_NODES/_FORBIDDEN 节点闸 + 常量类型 +
        变量注册校验）；其中 Call 节点转 _check_call_contract 做
        arity/关键字名/字面量值域（经 _static_numeric 识别字面量 →
        registry.validate_scalar）
-    ④ _check_complexity（tree_depth / tree_node_count 上限）
-  结构自省: get_variables / get_functions / tree_depth / tree_node_count
+    ③ _check_complexity（tree_depth / tree_node_count 上限）
+    ★ [重构] 2026-10-05 阶段 1：**树内保留宏节点**（默认不脱糖）——
+       宏的判定与模板统一读 CALLABLES + is_macro（铁律 T1）；
+       _MacroExpander 仅服务注册期解析宏体与编译期展开的同源实现。
+    结构自省: get_variables / get_functions / tree_depth / tree_node_count
     供 compiler、spec、signature 复用（v3 无第二套深度口径）。
 
 [新增] 2026-10-04 ast v3（架构提案转变①②的解析半边）。
@@ -42,7 +43,7 @@ from typing import Dict, Iterable, List, Optional, Tuple
 
 from .errors import DSLSecurityError, DSLSyntaxError
 from .registry import (
-    FUNC_REGISTRY, MACROS, SAFE_CONSTANTS, is_valid_variable, validate_scalar,
+    CALLABLES, SAFE_CONSTANTS, is_valid_variable, validate_slot,
 )
 
 __all__ = ['parse_expression', 'get_variables', 'get_functions',
@@ -82,28 +83,37 @@ if hasattr(ast, 'Exec'):
 class _MacroExpander(ast.NodeTransformer):
     """bottom-up 把宏调用替换为模板展开的普通子树。
 
+    [重构] 2026-10-05 阶段 1（D1/D2 铁律 T1）：宏的判定与模板**统一从
+    `CALLABLES` + `is_macro` 取**（原读独立 `MACROS` 表）。该类现在只服务
+    ① 注册期解析宏体（`parse_expression(..., _expand_macros=True)`）与
+    ② 编译期展开的同源实现（`compiler._build_call` 复用 `parse._substitute`）；
+    表达式 parse 路径默认**不再脱糖**（树内保留宏节点，见 `parse_expression`）。
+
     展开即 deepcopy 模板体 + 形参 Name → 实参子树替换。宏体注册期已确保
     只含原语，因此展开产物与手写表达式同质，后续闸无需感知宏存在。
     """
 
     def visit_Call(self, node: ast.Call):
         node = self.generic_visit(node)
-        if not (isinstance(node.func, ast.Name) and node.func.id in MACROS):
+        if not (isinstance(node.func, ast.Name)):
             return node
-        tpl = MACROS[node.func.id]
+        spec = CALLABLES.get(node.func.id)
+        if spec is None or not spec.is_macro:
+            return node
+        tpl, params = spec.template, spec.params
         n_given = len(node.args) + len(node.keywords)
-        if n_given != len(tpl.params):
+        if n_given != len(params):
             raise DSLSecurityError(
-                f"宏 '{node.func.id}' 实参数 {n_given} != 形参数 {len(tpl.params)}"
-                f"（形参: {list(tpl.params)}）")
+                f"宏 '{node.func.id}' 实参数 {n_given} != 形参数 {len(params)}"
+                f"（形参: {list(params)}）")
         if node.keywords:
             raise DSLSecurityError(
                 f"宏 '{node.func.id}' 不接受关键字实参（模板按位置展开）")
-        binding = dict(zip(tpl.params, node.args))
-        # [关键] 深拷贝模板再替换 —— 原地改写会污染 MACROS 里的模板，
+        binding = dict(zip(params, node.args))
+        # [关键] 深拷贝模板再替换 —— 原地改写会污染 CALLABLES 里的模板，
         # 第二次展开残留第一次的实参（实测 beta 双调用 295NaN 事故根因）
         import copy
-        expanded = _substitute(copy.deepcopy(tpl.template.body), binding)
+        expanded = _substitute(copy.deepcopy(tpl.body), binding)
         return expanded
 
 
@@ -146,7 +156,7 @@ def _check_call_contract(node: ast.Call, spec) -> None:
     if n_args < spec.n_min:
         raise DSLSecurityError(
             f"'{spec.name}' 实参不足: {n_args} < {spec.n_min}"
-            f"（数据 {spec.data_args} + 标量 {len(spec.scalar_slots)}）")
+            f"（数据 {spec.data_args} + 标量 {len(spec.slots)}）")
     if n_args > spec.n_max:
         raise DSLSecurityError(
             f"'{spec.name}' 实参过多: {n_args} > {spec.n_max}")
@@ -157,30 +167,32 @@ def _check_call_contract(node: ast.Call, spec) -> None:
                 f"'{spec.name}' 不接受关键字实参 '{kw.arg}'"
                 f"（可用: {list(spec.slot_names)}）")
     # 字面量值域闸：位置实参落在【已声明的】标量槽且为静态数字 → 立即校验。
-    # 上界 = 声明槽数（非签名 arity）：cs_quantile.q 未声明（v2 P2-19 现状）
-    # 时 0 槽 → 不校验（与 v2 同；声明后自动生效）
-    n_declared = spec.data_args + len(spec.scalar_slots)
+    # [S1-1] 槽为显式声明；`cs_quantile.q` 已于 S1-1 补声明（此前 0 槽 ⇒
+    # 该槽完全不校验，是 v2 P2-19 挂账项，现已闭环）。
+    n_declared = spec.data_args + len(spec.slots)
     for i, arg in enumerate(node.args):
         if spec.data_args <= i < min(spec.n_max, n_declared):
             lit = _static_numeric(arg)
             if lit is not None:
-                rule = spec.scalar_slots[i - spec.data_args]
-                pname = spec.slot_names[i - spec.data_args]
+                slot = spec.slots[i - spec.data_args]
                 try:
-                    validate_scalar(rule, spec.name, pname, lit)
+                    validate_slot(value=lit, slot=slot, func_name=spec.name,
+                                  param_name=slot.name)
                 except Exception as e:  # DSLParamError → 解析期 DSLSecurityError
                     raise DSLSecurityError(str(e)) from e
     # 关键字实参的字面量值域
     for kw in node.keywords:
-        if kw.arg in spec.slot_names:
-            idx = spec.slot_names.index(kw.arg)
+        names = spec.slot_names
+        if kw.arg in names:
+            idx = names.index(kw.arg)
             lit = _static_numeric(kw.value)
             if lit is not None:
                 try:
-                    validate_scalar(spec.scalar_slots[idx], spec.name,
-                                    kw.arg, lit)
+                    validate_slot(value=lit, slot=spec.slots[idx],
+                                  func_name=spec.name, param_name=kw.arg)
                 except Exception as e:
                     raise DSLSecurityError(str(e)) from e
+
 
 
 # ============================================================
@@ -210,10 +222,10 @@ def _check_safety(node: ast.AST, macro_params: Optional[Tuple[str, ...]]) -> Non
             if not (isinstance(n.func, ast.Name)):
                 raise DSLSecurityError('函数调用必须形如 name(...)（无属性链）')
             fn = n.func.id
-            if fn not in FUNC_REGISTRY:
+            if fn not in CALLABLES:
                 raise DSLSecurityError(
-                    f"未注册的函数: '{fn}'（共 {len(FUNC_REGISTRY)} 个原语可用）")
-            _check_call_contract(n, FUNC_REGISTRY[fn])
+                    f"未注册的函数: '{fn}'（共 {len(CALLABLES)} 个原语可用）")
+            _check_call_contract(n, CALLABLES[fn])
         elif isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load):
             if n.id in SAFE_CONSTANTS or n.id in func_names:
                 continue
@@ -269,7 +281,7 @@ def parse_expression(expr_str: str, *, max_depth: int = DEFAULT_MAX_DEPTH,
         tree = ast.parse(expr_str.strip(), mode='eval')
     except SyntaxError as e:
         raise DSLSyntaxError(f"语法错误: {e.msg}（位置 {e.offset}）") from e
-    if _expand_macros and MACROS:
+    if _expand_macros and any(s.is_macro for s in CALLABLES.values()):
         # [兼容路径] 仅注册宏体时使用：展开已注册宏（宏体禁套宏，正常一轮完成）
         for _ in range(8):
             before = ast.dump(tree)

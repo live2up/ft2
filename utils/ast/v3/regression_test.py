@@ -37,16 +37,27 @@ import numpy as np
 sys.path.insert(0, r'd:\01-Doc\Quant\ft2')
 
 from utils.ast.v3 import (
-    DSLError, DSLParamError, DSLSecurityError, DSLSyntaxError, FuncSpec,
-    FUNC_REGISTRY, MACROS, SearchSpace, ScopeError, canonical_key,
-    eval_panel, evaluate, expr_str, get_functions, grammar_spec_compact,
-    is_valid_variable, make_call, make_const, make_var, normalize_data_keys,
-    param_sites, parse_expression, replace, same, simplify, sites,
-    register_function, register_macro, subtree_keys, tree_depth,
-    unregister_function, unregister_macro, AstExpression,
+    CALLABLES, DSLError, DSLParamError, DSLSecurityError,
+    DSLSyntaxError, FuncSpec, MACROS, ScopeError, SearchSpace, by_category,
+    FUNC_CATEGORIES, canonical_key, compile_expr, cross_sectional_rank,
+    eval_panel, evaluate,    expr_str, get_functions, get_variables, grammar_spec_compact,
+    is_cross_sectional, is_valid_variable, list_macros, make_call, make_const,
+    make_var, normalize_data_keys, param_sites, parse_expression, replace,
+    same, simplify, sites, subtree_keys, tree_depth, walk_opaque_macros,
+    register_function, register_macro, register_variable,
+    unregister_function, unregister_macro, unregister_variable,
+    AstExpression, FUNC_REGISTRY,
 )
 from utils.ast.v2 import eval_panel as v2_eval_panel, evaluate as v2_evaluate
 from utils.ast.v2 import parse_expression as v2_parse
+
+# [修复] 2026-10-05 阶段 1（原 §5.0 B5）：本文件原先混用「顶层绝对导入
+#   utils.ast.v3」与「函数内相对导入 from .registry / .compiler / .node_ops」，
+#   而工作区根存在 ft2/__init__.py ⇒ pytest 沿 __init__.py 上溯把本模块加载为
+#   `ft2.utils.ast.v3.regression_test`，相对导入解析到**另一份** v3 实例
+#   ⇒ 同一引擎被实例化两次、两张注册表，`test_macro_metadata_fused_impl_split`
+#   跨实例比较必然失败（37/38）。现统一走顶层契约面（AGENTS.md「消费端一律经
+#   utils.ast.v3 顶层 import」），单实例，38/38 可复现。
 
 
 # ============================================================
@@ -194,7 +205,7 @@ def test_macro_desugared_at_compile_only():
     为了让外部算法统一写；编译时展开则保证**运行期仍无宏路径**（既有性能
     结论不变），且数值与「parse 期展开」逐位一致。
     """
-    from .compiler import compile_expr
+    from utils.ast.v3 import compile_expr as _ce   # 单实例（见文件头 B5 说明）
     tree = parse_expression('beta(CLOSE, VOLUME, 60)')
     assert 'beta' in get_functions(tree), 'parse 后应保留宏节点'
     # 编译闭包链：宏已在编译期展开 ⇒ 链上无宏调用
@@ -234,7 +245,7 @@ def test_macro_arity_and_kw_rejected_at_parse():
 def test_macro_in_macro_rejected_at_register():
     try:
         register_macro('m_wrap_beta', ['x', 'd'], 'beta(x, x, d)')
-    except ValueError as e:
+    except DSLError as e:      # [重构] 2026-10-05 阶段 1：宏闸失败形态统一为 DSLError
         assert '宏套宏' in str(e) or '其他宏' in str(e)
         return
     finally:
@@ -399,7 +410,6 @@ def test_macro_metadata_fused_impl_split():
     # ② 实现分流：编译期展开（运行期链上无宏）+ 签名按展开式去重
     t = parse_expression('ts_mean(beta(CLOSE, VOLUME, 60), 10)')
     assert 'beta' in get_functions(t), 'parse 后应保留宏节点'
-    from .compiler import compile_expr
     assert callable(compile_expr(parse_expression('beta(CLOSE, VOLUME, 60)'),
                                 {'CLOSE', 'VOLUME'}))
     assert (canonical_key(parse_expression('beta(CLOSE, VOLUME, 60)'))
@@ -407,22 +417,34 @@ def test_macro_metadata_fused_impl_split():
                 'ts_cov(CLOSE, VOLUME, 60) / (ts_std(VOLUME, 60) ** 2)'))), \
         '宏与其手写展开式应同结构签名（去重语境天然算同一表达式）'
 
-    # ③ 注销双表：不得留幽灵条目
-    from .registry import FUNC_CATEGORIES as _CATS      # 用例局部引用，避免污染模块级 import 面
+    # ③ 注销：单表 + 派生视图，不得留幽灵条目
+    #    [重构] 2026-10-05 阶段 1（D1/D2）：分类索引与宏表已改派生 ⇒ 断言口径
+    #    从"清了三张表"改为"主表已清 + 两个派生视图自动跟随"。
     register_macro('tmp_fuse_probe', ['x'], 'ts_mean(x, 5)')
-    assert ('tmp_fuse_probe' in FUNC_REGISTRY
+    probe_cat = CALLABLES['tmp_fuse_probe'].category
+    assert ('tmp_fuse_probe' in CALLABLES
             and 'tmp_fuse_probe' in MACROS
-            and 'tmp_fuse_probe' in _CATS.get('macro', []))
+            and 'tmp_fuse_probe' in CALLABLES
+            and 'tmp_fuse_probe' in by_category(probe_cat))
     assert unregister_macro('tmp_fuse_probe')
-    assert 'tmp_fuse_probe' not in FUNC_REGISTRY, '幽灵条目：FUNC_REGISTRY 未清'
-    assert 'tmp_fuse_probe' not in MACROS, 'MACROS 未清'
-    assert 'tmp_fuse_probe' not in _CATS.get('macro', []), '分类索引未清'
+    assert 'tmp_fuse_probe' not in CALLABLES, '主表未清'
+    assert 'tmp_fuse_probe' not in MACROS, '宏派生视图未跟随'
+    assert 'tmp_fuse_probe' not in by_category(probe_cat), '分类派生视图未跟随'
     # 一个语义一个入口：宏不许走 unregister_function
     try:
         unregister_function('beta')
         raise AssertionError('宏应拒绝走 unregister_function（不留双路）')
-    except ValueError as e:
+    except DSLError as e:
         assert 'unregister_macro' in str(e), e
+    # [新增] 2026-10-05 阶段 1（D3 守卫对称）：原语名也不许撞宏名
+    try:
+        register_function('beta', lambda x, y, d: x, 'relation',
+                          data_args=2,
+                          slots=(('d', 'int', None, None, (20,), False),))
+        raise AssertionError('宏名应拒绝走 register_function（不留双路）')
+    except DSLError as e:
+        assert 'register_macro' in str(e), e
+    assert CALLABLES['beta'].is_macro, 'beta 形态不得被原语注册覆盖'
 
 
 def test_macro_is_primitive_like_for_mutation():
@@ -438,7 +460,9 @@ def test_macro_is_primitive_like_for_mutation():
                      绑在一起动，不会撕裂「协方差窗口 = 波动率窗口」语义
       ④ 宏减层        beta 占 1 层而非展开后的多层（`max_depth` 闸口径）
     """
-    from .node_ops import param_sites, sites, walk_opaque_macros
+    from utils.ast.v3 import param_sites as _ps, sites as _st, \
+        walk_opaque_macros as _wo
+    param_sites, sites, walk_opaque_macros = _ps, _st, _wo
 
     space = SearchSpace()
     # ① 对外同形：与原语同一套判定，无特判
@@ -460,7 +484,6 @@ def test_macro_is_primitive_like_for_mutation():
     assert opaque_fns == {'ts_mean', 'beta'}, opaque_fns
 
     # ④ 宏减层：beta 占 1 层，不按展开后多层算
-    from .parse import tree_depth
     assert tree_depth(parse_expression('beta(CLOSE, VOLUME, 60)')) <= 3, \
         '宏应显著减层（此前展开后实测 5 层，比裸 ts_cov 还深）'
     rng1, rng2 = random.Random(7), random.Random(7)
@@ -511,7 +534,7 @@ def test_funcspec_pickle():
     spec = FUNC_REGISTRY['ts_mean']
     clone = pickle.loads(pickle.dumps(spec))
     assert clone.name == spec.name and clone.n_min == spec.n_min
-    assert clone.scalar_slots == spec.scalar_slots
+    assert clone.slots == spec.slots
 
 
 def test_v3_native_register_unregister():
@@ -575,7 +598,7 @@ def test_searchspace_sample_call_contract():
         spec = FUNC_REGISTRY[name]
         args = space.sample_call(name, random.Random(7),
                                  subtree=lambda: make_var('CLOSE'))
-        assert len(args) == spec.data_args + len(spec.scalar_slots), name
+        assert len(args) == spec.data_args + len(spec.slots), name
         if spec.data_vars:
             assert ([getattr(a, 'id', None) for a in args[:spec.data_args]]
                     == list(spec.data_vars)), name
@@ -605,15 +628,15 @@ def test_searchspace_resample_slot():
     """resample_slot 只动一个槽（其余不耗随机数）；越界槽位报错。"""
     space = SearchSpace()
     spec = FUNC_REGISTRY['ts_mean']
-    n = len(spec.scalar_slots)
+    n = len(spec.slots)
     assert n >= 1
     rng, mirror = random.Random(3), random.Random(3)
     v = space.resample_slot('ts_mean', 0, rng)
     # 镜像同一次采样（choice 走 getrandbits，不能用 random() 比对状态）
-    mirror.choice(list(spec.param_pool))
+    mirror.choice(list(spec.slots[0].pool or ()))
     assert rng.random() == mirror.random()      # 恰好一次消耗
-    if spec.param_pool:
-        assert v in list(spec.param_pool)
+    if spec.slots[0].pool:
+        assert v in list(spec.slots[0].pool)
     try:
         space.resample_slot('ts_mean', n, rng)
         raise AssertionError('越界槽位应抛 ScopeError')
@@ -737,6 +760,296 @@ def test_consumer_face_end_to_end():
         keys.add(f.canonical_key())              # 去重键
         assert f.evaluate_panel(DATA).shape == DATA['CLOSE'].shape
     assert len(keys) > 1, '20 次采样应产出多种结构'
+
+
+# ============================================================
+# I. 核心构造不变式（[新增] 2026-10-05 阶段 1：D1/D2/D3/D4/D7）
+# ============================================================
+
+def test_single_truth_table_and_derived_views():
+    """D1：**一张真相表** + 两个**派生**视图（分类 / 宏）。
+
+    原实现有 4 张表，其中分类索引与宏表是"可从主表派生的第二份存储" ——
+    两次已发生缺陷（B3 注销留幽灵、B4 注册覆盖致口径相反）都源于此。
+    本用例锁死：主表是唯一存储，两个视图的读操作与主表恒等。
+    """
+    assert set(CALLABLES.values()) >= set()          # 主表存在
+    assert MACROS is not CALLABLES                   # 视图 ≠ 主表本体
+    # 视图内容 = 主表按谓词筛选
+    assert set(MACROS) == {n for n, s in CALLABLES.items() if s.is_macro}
+    assert set(list_macros()) == set(MACROS)
+    for cat in ('trend', 'math', 'relation', 'volatility', 'cross_section'):
+        assert set(by_category(cat)) == {
+            n for n, s in CALLABLES.items() if s.category == cat}
+    # 分类索引是派生的 ⇒ 每个条目恰好出现在一个分类里（不可能漏登记）
+    all_cats = {s.category for s in CALLABLES.values()}
+    assert sum(len(by_category(c)) for c in all_cats) == len(CALLABLES)
+
+
+def test_no_stale_category_key_after_unregister():
+    """D1 专属：反复注册/注销**不得**在分类视图里留下空键或幽灵名字。
+
+    原缺陷：`_remove_spec` 只删名字、不回收空分类列表 ⇒ `FUNC_CATEGORIES`
+    键集与 `VALID_FUNC_CATEGORIES` 漂移（实测注销后残留 `macro: []`）。
+    """
+    before_cats = set(FUNC_CATEGORIES)
+    for i in range(10):                              # 10 轮增删
+        name = f'tmp_view_{i}'
+        register_macro(name, ['x'], 'ts_mean(x, 5)')
+        assert name in CALLABLES and name in MACROS
+        assert unregister_macro(name)
+        assert name not in CALLABLES
+        assert name not in MACROS
+        assert name not in by_category('math')
+    assert set(FUNC_CATEGORIES) == before_cats, '分类视图键集发生漂移'
+    # 非宏分类键也不该被宏污染（宏默认 math 属合法分类，但名字应只出现在自己分类）
+    assert 'tmp_view_0' not in by_category('math')
+
+
+def test_macro_and_primitive_are_same_spec_kind():
+    """D2：宏与原语是**同一种** `FuncSpec` 的两种形态（不再有第二个类/表）。
+
+    锁死四条形态不变式（任一被破坏都是"又退回双份存储"的信号）：
+      宏  ：impl is None ∧ template is not None ∧ params 非空
+      原语：impl is not None ∧ template is None
+    """
+    macro = CALLABLES['beta']
+    prim = CALLABLES['ts_mean']
+    assert isinstance(macro, FuncSpec) and isinstance(prim, FuncSpec)
+    assert (macro.kind, prim.kind) == ('macro', 'primitive')
+    assert macro.func is None and macro.template is not None and macro.params
+    assert prim.func is not None and prim.template is None and prim.params == ()
+    for spec in CALLABLES.values():                  # 全表扫描
+        if spec.is_macro:
+            assert spec.func is None and spec.template is not None
+            assert spec.params and spec.n_args == len(spec.params)
+        else:
+            assert spec.func is not None and spec.template is None
+    # 视图元素就是主表对象本身（不是包装副本）
+    assert MACROS['beta'] is CALLABLES['beta']
+
+
+def test_macro_admission_gates():
+    """D7：宏注册期四道闸（死参数 / 形参 / 原语白名单 / 分类合法）。"""
+    # ① 死参数：形参未在宏体出现 → 拒（否则 GP 采出它而输出逐位不变）
+    try:
+        register_macro('tmp_dead', ['x', 'unused'], 'ts_mean(x, 5)')
+        raise AssertionError('死参数应被注册期拒绝')
+    except DSLError as e:
+        assert 'unused' in str(e), e
+    # ② 形参非小写标识符 → 拒
+    try:
+        register_macro('tmp_pcase', ['X'], 'ts_mean(X, 5)')
+        raise AssertionError('大写形参应被拒')
+    except DSLError:
+        pass
+    # ③ 宏体引用未注册原语 → 拒（parse 安全闸）
+    try:
+        register_macro('tmp_unk', ['x'], 'no_such_prim(x, 5)')
+        raise AssertionError('未注册原语应被拒')
+    except DSLError:
+        pass
+    # ④ 分类非法 → 拒（不再静默落进非法分类键）
+    try:
+        register_macro('tmp_cat', ['x'], 'ts_mean(x, 5)', category='macro')
+        raise AssertionError('非法分类应被拒')
+    except DSLError as e:
+        assert '分类' in str(e), e
+    # 宏套宏 → 拒
+    try:
+        register_macro('tmp_wrap', ['x', 'd'], 'beta(x, x, d)')
+        raise AssertionError('宏套宏应被拒')
+    except DSLError as e:
+        assert '宏' in str(e), e
+    # 默认分类必须落在合法集合内（原默认 'macro' 非法）
+    spec = register_macro('tmp_ok', ['x'], 'ts_mean(x, 5)')
+    try:
+        assert spec.category in {s.category for s in CALLABLES.values()}
+        assert spec.category != 'macro', '默认分类不得是宏专用键'
+    finally:
+        unregister_macro('tmp_ok')
+        unregister_macro('tmp_dead') if 'tmp_dead' in CALLABLES else None
+    assert not any(n.startswith('tmp_') for n in CALLABLES), '临时宏未清理干净'
+
+
+def test_arity_gate_is_declaration_only():
+    """[重构] 2026-10-05 阶段 2（S1-2）：arity 闸**纯声明推导**（无签名口径）。
+
+    旧实现 `n_min/n_max` 取 `inspect.signature`（32 条声明≠签名 ⇒ 少传槽位会
+    落到实现默认值 = 静默算错），阶段 1 只用 `ARITY_MISMATCH` 清单暴露。
+    S1-2 起闸统一走 `n_args`，双口径与清单**一并删除**。
+    """
+    for name, spec in CALLABLES.items():
+        assert spec.n_min == spec.n_max == spec.n_args, name
+        assert spec.n_args == spec.data_args + len(spec.slots), name
+    # 少传槽位现在**明确报错**（不再静默用默认值）
+    for expr in ('bb_width(CLOSE)', 'adx(HIGH, LOW, CLOSE)', 'ts_mean(CLOSE)'):
+        try:
+            parse_expression(expr)
+            raise AssertionError(f'少传槽位应被拒: {expr}')
+        except DSLSyntaxError:
+            raise
+        except DSLError:
+            pass
+    # 全传则合法（soft 域不拦）
+    parse_expression('bb_width(CLOSE, 20)')
+    parse_expression('adx(HIGH, LOW, CLOSE, 14)')
+    # 宏的 arity 仍等于形参数
+    assert CALLABLES['beta'].n_args == len(CALLABLES['beta'].params) == 3
+
+
+def test_slot_types_explicit_and_strict():
+    """[新增] 2026-10-05 阶段 2（S1-1）**显式槽类型** = 第 0 层过滤。
+
+    ① 槽类型是**数据**（`Slot.kind`），不再从 pool 反推
+    ② `int` 槽**只收 int**（拒 float / 拒 <1）—— 比 v2 严
+    ③ `float` 槽接受 int（数值塔 `p=1` 合法）+ 硬域强制
+    """
+    kinds = {}
+    for name, spec in CALLABLES.items():
+        for sl in spec.slots:
+            kinds[sl.kind] = kinds.get(sl.kind, 0) + 1
+            assert sl.kind in ('int', 'float'), (name, sl)
+    assert kinds['int'] >= 60 and kinds['float'] >= 1, kinds
+    # ② int 槽拒 float（旧口径 `fv == int(fv)` 会放过 20.0）
+    for bad in ('ts_mean(CLOSE, 20.0)', 'ts_mean(CLOSE, 2e1)',
+                'ts_mean(CLOSE, 0)', 'ts_mean(CLOSE, -3)'):
+        try:
+            parse_expression(bad)
+            raise AssertionError(f'int 槽应拒: {bad}')
+        except DSLSyntaxError:
+            raise
+        except DSLError:
+            pass
+    # ③ float 槽收 int（数值塔）+ 硬域强制
+    parse_expression('ts_quantile(CLOSE, 20, 1)')
+    parse_expression('ts_quantile(CLOSE, 20, 0.5)')
+    for bad in ('ts_quantile(CLOSE, 20, 2)', 'ts_quantile(CLOSE, 20, -0.1)'):
+        try:
+            parse_expression(bad)
+            raise AssertionError(f'硬域越界应拒: {bad}')
+        except DSLError:
+            pass
+    parse_expression('cs_winsorize(CLOSE, 9.9)')      # soft 域不拦（镜像 v2）
+
+
+def test_layer0_sampling_never_produces_invalid():
+    """[新增] 2026-10-05 阶段 2（S1-1）第 0 层过滤的可验收判据。
+
+    GP/MCTS 的收益点：采样器**不产生**非法参数（而非产生后丢弃）⇒ 零浪费。
+    对全表 200 次/槽抽样，断言类型与值域 100% 合法。
+    """
+    space = SearchSpace()
+    bad = 0
+    for name in sorted(space.functions):
+        for i, sl in enumerate(space.slots(name)):
+            for seed in range(200):
+                v = space.resample_slot(name, i, random.Random(seed))
+                if sl.kind == 'int':
+                    if not isinstance(v, int) or isinstance(v, bool) or v < 1:
+                        bad += 1
+                else:
+                    if not isinstance(v, float):
+                        bad += 1
+                    if sl.hard and sl.min is not None and v < sl.min:
+                        bad += 1
+                    if sl.hard and sl.max is not None and v > sl.max:
+                        bad += 1
+    assert bad == 0, f'第 0 层过滤泄漏 {bad} 个非法参数'
+    # 造树侧跟手：int 槽产 int 字面量（旧实现统一 float ⇒ 树会被自家闸拒）
+    import ast as _ast
+    node = space.build_call('ts_mean', random.Random(3),
+                            subtree=lambda: make_var('CLOSE'))
+    assert isinstance(node.args[1].value, int), _ast.unparse(node)
+    # 顺带修掉的历史缺陷：expanding_percentile.p 曾被采成非法值 20
+    # （旧 `('finite',)` 槽规则丢弃了 tuple pool 里的 0.1/0.5/0.9）
+    vals = {space.sample_params('expanding_percentile', random.Random(s))[0]
+            for s in range(50)}
+    assert vals <= {0.1, 0.5, 0.9} and vals, vals
+
+
+def test_domain_field_removed_and_fact_predicate():
+    """D4：`domain` 字段已删，改 `is_cross_sectional(spec)` 单一事实判定。"""
+    for spec in CALLABLES.values():
+        assert not hasattr(spec, 'domain'), 'domain 字段应已删除（D4）'
+    assert is_cross_sectional(CALLABLES['cs_rank'])
+    assert not is_cross_sectional(CALLABLES['ts_mean'])
+    assert not is_cross_sectional(CALLABLES['beta']), \
+        '宏展开后是列域语义，不应被判为截面函数（原实现硬编码 panel）'
+
+
+def test_contract_surface_has_no_dead_entries():
+    """契约面精确性（增删皆红）。新增 D1/D4 事实出口必须在此登记。"""
+    import utils.ast.v3 as v3
+    for name in v3.__all__:
+        assert getattr(v3, name, None) is not None, f'契约面死条目: {name}'
+    assert 'MacroTemplate' not in v3.__all__, '宏的第二运行时类应已删除（D2）'
+    for name in ('CALLABLES', 'by_category', 'list_macros',
+                 'is_cross_sectional', 'Slot', 'validate_slot',
+                 'slots_from_declaration'):
+        assert name in v3.__all__, f'新出口未登记: {name}'
+    # [S1-2] 已删除的出口不得复活（arity 双口径 / 槽类型反推）
+    for dead in ('ARITY_MISMATCH', 'ParamRule', 'scalar_slots_of',
+                 'validate_scalar'):
+        assert dead not in v3.__all__, f'已删除的出口复活了: {dead}'
+
+
+def test_macro_expansion_layers_are_consistent():
+    """[新增] 2026-10-05 宏实现**三层展开同源**（求值 / 签名 / 手术绑在一起锁）。
+
+    为什么需要这条：宏有**三处**"看得见展开结果"的地方，任何一处漂移都会
+    静默破坏一致性，而现有用例是分别锁的（求值一条、签名一条、不透明一条），
+    挡不住"只改一层"：
+
+      ① 求值层 `compiler._build_call`   —— 展开后编译（运行期零宏节点）
+      ② 签名层 `signature._expand_macro` —— 算键前展开（保「宏 ≡ 手写展开式」）
+      ③ 手术层 `node_ops.walk_opaque_macros` —— 不透明（外部不见宏体内部）
+
+    本用例对同一组宏调用同时断言三者口径一致，并锁住"禁宏套宏"这条决策
+    （用户 2026-10-05 确认：宏是原语的二次开发，**不该多层嵌套**——
+      宏是糖不是语言；可组合性由"树上并列两个宏节点"提供；
+      禁套宏保证展开口径唯一、`_substitute` 只有一个调用形态）。
+    """
+    cases = [
+        ('beta(CLOSE, VOLUME, 60)',
+         'ts_cov(CLOSE, VOLUME, 60) / (ts_std(VOLUME, 60) ** 2)', 'beta'),
+        ('ts_mean(beta(CLOSE, VOLUME, 60), 10)',
+         'ts_mean(ts_cov(CLOSE, VOLUME, 60) / (ts_std(VOLUME, 60) ** 2), 10)',
+         'beta'),
+        ('ts_var(CLOSE, 20)', 'ts_std(CLOSE, 20) ** 2', 'ts_var'),
+        # 宏的数据位上再挂 cs_*（面板语义 × 宏展开的交叉）
+        ('beta(cs_rank(CLOSE), VOLUME, 20)',
+         'ts_cov(cs_rank(CLOSE), VOLUME, 20) / (ts_std(VOLUME, 20) ** 2)',
+         'beta'),
+    ]
+    for macro_expr, manual_expr, macro_name in cases:
+        mt, xt = parse_expression(macro_expr), parse_expression(manual_expr)
+        # ① 求值层：展开后与手写展开式**逐位一致**
+        for ranked in (False, True):
+            a = np.asarray(eval_panel(mt, DATA, ranked=ranked))
+            b = np.asarray(eval_panel(xt, DATA, ranked=ranked))
+            assert a.shape == b.shape and a.tobytes() == b.tobytes(), (
+                f'展开后求值与手写不一致: {macro_expr} (ranked={ranked})')
+        # ② 签名层：同结构键（去重语境下算同一表达式）
+        assert canonical_key(mt) == canonical_key(xt), f'签名口径漂移: {macro_expr}'
+        # ③ 手术层：宏体内部不暴露（外部只见到宏节点 + 外层原语节点）
+        seen = {n.func.id for n in walk_opaque_macros(mt)
+                if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)}
+        assert macro_name in seen, f'宏节点应可见: {macro_expr}'
+        assert not ({'ts_cov', 'ts_std'} & seen), (
+            f'宏体内部不应暴露（否则变异会撕裂同窗语义）: {macro_expr} -> {seen}')
+        # 层级灵活：树内层数严格少于展开后（宏减层）
+        assert tree_depth(mt.body) < tree_depth(xt.body), (
+            f'宏应减层: {macro_expr} vs {manual_expr}')
+    # 禁宏套宏：注册期拒绝（决策固化）
+    try:
+        register_macro('tmp_should_reject', ['x', 'd'], 'beta(x, x, d)')
+        raise AssertionError('宏套宏应被注册期拒绝')
+    except DSLError as e:
+        assert '宏' in str(e)
+    finally:
+        unregister_macro('tmp_should_reject')
+    assert not any(n.startswith('tmp_') for n in CALLABLES)
 
 
 # ============================================================

@@ -126,17 +126,28 @@ def test_failure_counter_engine_report():
 # ============================================================
 
 class _FakeTpl:
-    """鸭子类型宏模板（MacroSeedFactory 只认 .params / .param_pool）。"""
+    """鸭子类型宏模板（MacroSeedFactory 只认 .params / .slots）。
 
-    def __init__(self, params, param_pool):
-        self.params, self.param_pool = tuple(params), param_pool
+    [S1-1] 2026-10-05：`.param_pool` 已随"槽类型显式化"删除 —— 候选集改为
+    **逐槽** `Slot.pool`（本 fake 用最小鸭子类型：只有 name/pool 两个属性被读）。
+    """
+
+    def __init__(self, params, slots):
+        self.params = tuple(params)
+        self.slots = tuple(_FakeSlot(n, p) for n, p in slots)
+
+
+class _FakeSlot:
+    def __init__(self, name, pool, kind='int'):
+        self.name, self.pool = name, (tuple(pool) if pool else None)
+        self.kind = kind
 
 
 def _seed_factory():
     from utils.search.seeds import MacroBinding, MacroSeedFactory
     macros = {
-        'beta': _FakeTpl(('x', 'y', 'd'), (20, 60)),
-        'm2': _FakeTpl(('x', 'd1', 'd2'), ((5, 20), (10, 60))),
+        'beta': _FakeTpl(('x', 'y', 'd'), (('d', (20, 60)),)),
+        'm2': _FakeTpl(('x', 'd1', 'd2'), (('d1', (5, 10)), ('d2', (20, 60)))),
     }
     return MacroSeedFactory(
         [MacroBinding('beta', ('CLOSE', 'VOLUME')),
@@ -145,52 +156,53 @@ def _seed_factory():
 
 
 def test_macro_seed_factory_generation():
-    """生成契约：标量池/元组池两形态、变量名大写规范化、保序去重。"""
+    """生成契约：逐槽候选集取笛卡尔积、变量名大写规范化、保序去重。"""
     import random
     from utils.search.seeds import MacroBinding, MacroSeedFactory
 
     f = _seed_factory()
     seeds = f.sample(random.Random(0))
+    # [S1-1] 逐槽候选集取**笛卡尔积**：m2 的 d1∈{5,10} × d2∈{20,60} = 4 个
+    #   （旧"元组池"语义只给 2 个；新语义更通用：多槽不必手工打包成元组池）
     assert seeds == [
         'beta(CLOSE, VOLUME, 20)', 'beta(CLOSE, VOLUME, 60)',
-        'm2(CLOSE, 5, 20)', 'm2(CLOSE, 10, 60)',
+        'm2(CLOSE, 5, 20)', 'm2(CLOSE, 5, 60)',
+        'm2(CLOSE, 10, 20)', 'm2(CLOSE, 10, 60)',
     ], seeds
-    assert len(f) == 4 and list(iter(f)) == seeds
+    assert len(f) == 6 and list(iter(f)) == seeds
+    assert f.origins()['m2(CLOSE, 10, 60)'] == 'm2[d1=10, d2=60]'
 
     sub = f.sample(random.Random(0), n=2)          # 确定性不重复采样
     assert len(sub) == 2 and len(set(sub)) == 2
     assert all(s in seeds for s in sub)
     assert f.sample(random.Random(0), n=2) == sub
 
-    assert f.origins()['beta(CLOSE, VOLUME, 20)'] == 'beta[d=20]'
-    assert f.origins()['m2(CLOSE, 10, 60)'] == 'm2[d1=10, d2=60]'
-
     f2 = MacroSeedFactory([MacroBinding('beta', ('CLOSE', 'VOLUME'))],
-                          {'beta': _FakeTpl(('x', 'y', 'd'), (20, 20))})
-    assert len(f2) == 1                            # pool 重复值 -> 去重
+                          {'beta': _FakeTpl(('x', 'y', 'd'), (('d', (20, 20)),))})
+    assert len(f2) == 1                            # 候选重复 -> 去重
     f3 = MacroSeedFactory([MacroBinding('n1', ('CLOSE',))],
-                          {'n1': _FakeTpl(('x',), None)})   # 无标量位宏
+                          {'n1': _FakeTpl(('x',), ())})      # 无标量位宏
     assert f3.sample(random.Random(0)) == ['n1(CLOSE)']
 
 
 def test_macro_seed_factory_contract_errors():
-    """构造期校验：未注册宏 / 数据位超形参 / pool 形态与标量位数不符。"""
+    """构造期校验：未注册宏 / 数据位超形参 / 槽数与标量位数不符 / 槽无候选池。"""
     from utils.search.seeds import MacroBinding, MacroSeedFactory
 
-    macros = {'beta': _FakeTpl(('x', 'y', 'd'), (20, 60)),
-              'm2': _FakeTpl(('x', 'd1', 'd2'), ((5, 20), (10, 60))),
-              'n0': _FakeTpl(('x', 'd'), None)}          # pool=None 的宏
+    macros = {'beta': _FakeTpl(('x', 'y', 'd'), (('d', (20, 60)),)),
+              'm2': _FakeTpl(('x', 'd1', 'd2'), (('d1', (5, 10)), ('d2', (20, 60)))),
+              'n0': _FakeTpl(('x', 'd'), (('d', None),))}   # 槽无候选池
     cases = [
         (KeyError, [MacroBinding('nope', ('CLOSE', 'VOLUME'))],
          '未注册宏'),
         (ValueError, [MacroBinding('beta', ('CLOSE', 'VOLUME', 'OPEN'))],
-         '标量位 0 个但给标量池'),
+         '标量位 0 个但给了标量槽'),
         (ValueError, [MacroBinding('beta', ('CLOSE',))],
-         '标量位 2 个但给标量池'),
+         '标量位 2 个但只给 1 个数据位 ⇒ 槽数不匹配'),
         (ValueError, [MacroBinding('m2', ('CLOSE', 'VOLUME'))],
-         '标量位 1 个但给长度 2 元组池'),
+         '数据位 2 个 ⇒ 槽数不匹配'),
         (ValueError, [MacroBinding('n0', ('CLOSE',))],
-         '有标量位但 pool 为空'),
+         '有标量位但该槽无候选池'),
         (ValueError, [], 'bindings 为空'),
     ]
     for exc, bindings, why in cases:

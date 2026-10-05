@@ -53,12 +53,13 @@ from __future__ import annotations
 import ast
 import inspect
 import re
-from dataclasses import dataclass, field
+from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import numpy as np
 
-from .errors import DSLParamError, ScopeError
+from .errors import DSLError, DSLParamError, ScopeError
 
 # ── 版本中立原语层（内核 + 声明数据；v3 是它的消费引擎之一）──
 from utils.ast.core import (
@@ -67,13 +68,15 @@ from utils.ast.core import (
 )
 
 __all__ = [
-    'ParamRule', 'FuncSpec', 'VarSpec', 'MacroTemplate',
-    'FUNC_REGISTRY', 'FUNC_CATEGORIES', 'MACROS',
+    'Slot', 'FuncSpec', 'VarSpec',
+    'CALLABLES', 'FUNC_REGISTRY', 'FUNC_CATEGORIES', 'MACROS',
+    # [新增] 2026-10-05 阶段 1（D1/D4）：事实查询出口
+    'by_category', 'list_macros', 'is_cross_sectional',
     'VALID_FUNC_CATEGORIES', 'SAFE_CONSTANTS', 'valid_var_prefixes',
     'is_valid_variable', 'get_var_category',
     'register_function', 'register_macro', 'register_variable',
     'unregister_function', 'unregister_variable', 'unregister_macro',
-    'scalar_slots_of', 'validate_scalar', 'SearchSpace',
+    'validate_slot', 'slots_from_declaration', 'SearchSpace',
     # [新增] 2026-10-04 造树原语（消费端不再自行拼 ast.Name/Constant）
     'make_var', 'make_const', 'make_call',
 ]
@@ -92,20 +95,90 @@ _NAME_RE = re.compile(r'^[a-z][a-z0-9_]*$')
 # 冻结声明类型
 # ============================================================
 
+# [删除] 2026-10-05 阶段 2（S1-1）`ParamRule`（投影自 v2 `ParamRange` 的连续
+#   参数声明）。它的唯一用途是喂 `scalar_slots_of` 生成 `('range', ...)` 槽规则；
+#   槽类型显式化后 `Slot` 直接承载 `min`/`max`/`pool`/`hard` ⇒ 该类无引用。
+#   硬删除（不留双路）：留着会让人以为"还能用 param_ranges 声明值域"。
+#   迁移：`param_ranges=(dict(name='p', min_val=0.0, max_val=1.0, hard=True),)`
+#   → `slots=(('p', 'float', 0.0, 1.0, None, True),)`
+
+
+# [新增] 2026-10-05 阶段 2（S1-1）**显式标量槽类型** —— 第 0 层过滤的唯一真相。
+#
+# 为什么不再从 `param_pool` 反推（删除 `scalar_slots_of`）：
+#   反推规则是「tuple pool 的成员是否全 int」⇒ `('window',)` / `('finite',)`。
+#   该规则有两处实测缺陷：
+#     ① **信息丢失**：`expanding_percentile` 的 `p` 槽被判成 `('finite',)`，
+#        而候选值 (0.1/0.5/0.9) 明明在 pool 里 —— 采样时退回"中性默认 20"，
+#        GP 因此产出**非法分位参数 p=20**（实测 sample_params → (20, 20)）。
+#     ② **类型靠猜**：`20` 与 `20.0` 都是"有限实数"，int 槽与 float 槽无法区分
+#        ⇒ 无法在**生成期**（第 0 层）阻止 GP 造出 `ts_mean(CLOSE, 20.0)`。
+#   显式声明后，类型是数据而非推断结果：采样器按 `kind` 直接产出合法值
+#   （**不产生**非法参数，零丢弃），parse 期按 `kind` 明确报错（用户手写）。
 @dataclass(frozen=True)
-class ParamRule:
-    """连续参数声明（投影自 v2 ParamRange，语义一致）。"""
+class Slot:
+    """一个标量参数位的声明（槽序 = 标量槽在数据位之后的顺序）。
+
+    kind:  'int'   —— 窗口/周期/期数。**只接受 Python int**（拒 float 与 bool），
+                     语义是"必须是整数个样本/周期"。
+           'float' —— 比例/分位/系数。接受 int 与 float（数值塔：p=1 合法）。
+    min/max: float 槽的**硬域**（`hard=True` 时越界报错）；int 槽的 min 兜底下界。
+    pool:   离散候选集（**存在即从池采样**；int 池给窗口步长，float 池给分位档位）。
+    hard:    值域是否强制（`hard=False` 的域只是**采样偏好**，不拦用户手写 —— 镜像 v2）。
+    """
     name: str
-    dtype: str = 'float'
-    min_val: Optional[float] = None
-    max_val: Optional[float] = None
+    kind: str                       # 'int' | 'float'
+    min: Optional[float] = None
+    max: Optional[float] = None
     pool: Optional[Tuple[Any, ...]] = None
     hard: bool = False
 
 
+def slots_from_declaration(raw) -> Tuple[Slot, ...]:
+    """声明里的 `slots=(...)` 6 元组序列 → `Slot` 序列（唯一入口）。
+
+    6 元组口径：`(name, kind, min, max, pool, hard)`，缺项填 None。
+    **只接受显式 `slots`** —— 缺失即报错（不 fallback 到反推，见上）。
+    """
+    out: List[Slot] = []
+    for item in (raw or ()):
+        if isinstance(item, Slot):
+            out.append(item)
+            continue
+        if len(item) != 6:
+            raise DSLError(
+                f"slot 声明必须 6 元组 (name, kind, min, max, pool, hard)，"
+                f"实得 {item!r}")
+        name, kind = item[0], item[1]
+        if kind not in ('int', 'float'):
+            raise DSLError(f"slot '{name}' 的 kind 必须是 'int' / 'float'，"
+                           f"实得 {kind!r}")
+        pool = tuple(item[4]) if item[4] else None
+        if kind == 'int' and pool is not None:
+            # int 槽的池必须是整数：否则 GP 会产出 float 窗口（回到旧的歧义）
+            bad = [v for v in pool if not isinstance(v, int)
+                   or isinstance(v, bool)]
+            if bad:
+                raise DSLError(
+                    f"int 槽 '{name}' 的候选池含非整数: {bad} —— "
+                    f"整数槽只能取整数窗口")
+        out.append(Slot(name=name, kind=kind, min=item[2], max=item[3],
+                        pool=pool, hard=bool(item[5])))
+    return tuple(out)
+
+
 @dataclass(frozen=True)
 class FuncSpec:
-    """原语声明 + 实现（纯数据，可 pickle）。
+    """原语/宏**统一声明**（纯数据，可 pickle）——唯一真相表 `CALLABLES` 的元素。
+
+    ★ [重构] 2026-10-05 阶段 1（D1/D2/D4）：原语与宏是**同一种对象的两种形态**，
+      不再"宏另有一张表 + 另有一个类"：
+        · 原语形态：`impl` = core 内核（Python 可调用），`template` = None
+        · 宏形态  ：`impl` = None，`template` = 参数化 AST，`params` = 形参名
+      判据统一为 `is_macro`；**宏的元数据不再双份存储**（原 `MACROS` 表删除，
+      改为由本表派生的只读视图 —— 见模块级 `MACROS`）。
+      为什么：双份存储是"索引与主表脱节"类 bug 的温床（本项目已发生 2 次：
+      注销留幽灵条目、注册覆盖致两容器口径相反）。派生视图让这类缺陷结构上消失。
 
     scalar_slots: 标量槽规则元组，与数据实参之后的位置一一对应：
         ('window',)                    窗口/周期：有限 + 整数值 + ≥1
@@ -113,49 +186,53 @@ class FuncSpec:
         ('range', lo, hi, pool, hard)  声明域；hard 时边界/枚举强制
     slot_names:   标量槽形参名（仅用于报错文案）。
 
-    [新增] 2026-10-05 元数据融合：宏不再是平行的 `MacroTemplate`，而是**同一种
-      FuncSpec 的第二种实现形态**。
-        · 原语形态：`func` = Python 可调用（core/functions.py 的 numba 内核）
-        · 宏形态  ：`func` = None，`template` = 参数化 AST，`params` = 形参名
-      「**元数据融合、实现分流**」——arity / scalar_slots / param_pool / 搜索空间
-      等声明类信息**只有一份**，SearchSpace 等工具不再需要认识「宏」这个类别；
-      而**实现**仍分两路：原语运行期直接调用，宏在 parse 期展开（不 exec、
-      无假签名，见 `parse._MacroExpander`）。
-      动机：融合前宏在 `FUNC_REGISTRY` 之外 ⇒ `SearchSpace.sample_function` /
-      `arity` / `siblings` / `build_call` 全部对它不可见（实测 400 次采样零命中、
-      `build_call('beta')` 抛 ScopeError）—— 声明有了却没出口，与 astv2 §0.5
-      「同一份声明被 9 个解读点各自翻译」是同一类病。
-      ⚠️ **实现分流不受本改动影响**：宏仍只在 parse 期展开，运行期无宏路径，
-      结构签名仍等于其手写展开式（parity 由 `_MACRO_EXPRS` 锁定）。
+    [重构] 2026-10-05（D4）**删除 `domain` 字段**：原语按 `name.startswith('cs_')`
+    推导、宏在 `register_macro` 里硬编码 `'panel'`，两处推导互相矛盾（实测
+    `beta.domain == 'panel'` 而 beta 展开后是列域语义），且该字段无任何消费方。
+    需要区分时用模块函数 `is_cross_sectional(spec)`（单一事实判定）。
     """
     name: str
     func: Optional[Callable]
     category: str
     data_args: int
-    param_pool: Optional[Tuple[Any, ...]]
-    param_rules: Tuple[ParamRule, ...]
     data_vars: Optional[Tuple[str, ...]]
     description: str
-    domain: str                      # 'col'（1D 逐列）| 'panel'（cs_* 2D 面板）
-    scalar_slots: Tuple[tuple, ...]
-    slot_names: Tuple[str, ...]
-    sig_arity: Optional[Tuple[int, int]]   # 签名口径 (n_required, n_total)；None=变参不校验
-    # ── 宏形态专用（元数据融合新增；原语恒为 None / ()）──
+    slots: Tuple[Slot, ...] = ()          # [S1-1] 显式槽声明（类型是数据）
+    sig_arity: Optional[Tuple[int, int]] = None   # 签名口径 (n_required, n_total)
+    # ── 宏形态专用（原语恒为 None / ()）──
     template: Optional[ast.Expression] = None   # 参数化 AST（形参名为 Name 占位符）
     params: Tuple[str, ...] = ()                # 宏形参名（数据位在前的顺序）
 
+    # ── 派生性质（单一真相的推论，不重复存储）──
     @property
     def is_macro(self) -> bool:
-        """是否宏形态（元数据融合新增：两种实现形态的统一判定）。"""
+        """是否宏形态（两种实现形态的统一判定）。"""
         return self.template is not None
 
     @property
+    def kind(self) -> str:
+        """形态名（`primitive` / `macro`）—— 供 catalog 展示，判定仍以 is_macro 为准。"""
+        return 'macro' if self.is_macro else 'primitive'
+
+    @property
+    def slot_names(self) -> Tuple[str, ...]:
+        """标量槽形参名（报文字案用；由 slots 派生，不重复存储）。"""
+        return tuple(s.name for s in self.slots)
+
+    @property
     def n_min(self) -> int:
-        return self.sig_arity[0] if self.sig_arity else self.data_args
+        """实参下限（**纯声明推导**，S1-2）。"""
+        return self.n_args
 
     @property
     def n_max(self) -> int:
-        return self.sig_arity[1] if self.sig_arity else self.n_min
+        """实参上限（**纯声明推导**，S1-2）。"""
+        return self.n_args
+
+    @property
+    def n_args(self) -> int:
+        """**声明口径**的实参总数 = 数据位 + 槽数（`slots` 是唯一真相）。"""
+        return self.data_args + len(self.slots)
 
     # ── pickle: func 按名引用（跨进程恢复时经注册表取回）──
     # v2 包装函数按 qualname 反序列化会身份失配（P2-3 同族）；
@@ -170,143 +247,252 @@ class FuncSpec:
     def __setstate__(self, state):
         ref = state.pop('func', None)
         if isinstance(ref, tuple) and ref[0] == 'by-name':
-            state['func'] = FUNC_REGISTRY[ref[1]].func
+            state['func'] = CALLABLES[ref[1]].func
         for k, v in state.items():
             object.__setattr__(self, k, v)
 
 
 @dataclass(frozen=True)
 class VarSpec:
+    """变量白名单条目（独立于 `CALLABLES`：语义不同 —— 只做名称/前缀匹配）。"""
     name: str
     category: str = '自定义'
     is_prefix: bool = False
     description: str = ''
 
 
-@dataclass(frozen=True)
-class MacroTemplate:
-    """宏 = 参数化 AST 模板（展开期种子，无运行期路径）。
-
-    template: 以形参名为 Name 占位符的已验证 AST（只含原语调用）。
-    param_pool: 搜索侧候选窗口（如 beta 的 (20, 60)），供 SearchSpace 采样；
-                仅是采样偏好，不影响展开语义。
-    """
-    name: str
-    params: Tuple[str, ...]
-    template: ast.Expression
-    category: str = 'macro'
-    description: str = ''
-    param_pool: Optional[Tuple[Any, ...]] = None
+# [重构] 2026-10-05 阶段 1（D2）：`MacroTemplate` **删除**。
+#   原：宏有自己的运行时类 + 自己的表（`MACROS`），`params` / `param_pool` /
+#   `category` / `description` 与 `FuncSpec` **各存一份**（实测 template 同一
+#   对象、其余字段重复）—— 双份存储就是"两边口径相反"的来源。
+#   现：宏就是 `FuncSpec`（`impl=None` + `template=AST` + `params`），
+#   `MACROS` 改为**由 CALLABLES 派生的只读视图**（见 `_DerivedNameMap`），
+#   视图元素即 `FuncSpec` 本身 ⇒ `seeds.py`（读 `.params`/`.param_pool`）与
+#   `spec.grammar_spec_compact`（读 `.name`/`.params`/`.description`）零改动。
 
 
 # ============================================================
-# 标量槽规则（镜像 v2 _build_call_rules / _validate_scalar_param 语义）
+# 标量槽声明（S1-1：类型显式，见上方 `Slot` 的设计说明）
 # ============================================================
 
-def scalar_slots_of(*, data_args: int, param_pool, param_ranges) -> Tuple[tuple, ...]:
-    """从声明生成标量槽规则（与 v2 逐槽语义一致）。
+# [删除] 2026-10-05 阶段 2（S1-1）`scalar_slots_of`（槽类型反推）与
+#   `_slot_names`（按签名取槽名）。
+#   反推规则「tuple pool 成员是否全 int」的两处实测缺陷见 `Slot` docstring；
+#   槽名现由 `Slot.name` 显式声明（不再从实现签名反推 —— 签名是实现细节）。
+#   硬删除而非保留：留着会让人以为"还有第二条槽来源"（一个语义一个名字）。
+#   迁移：新原语在 `core/declarations.py` 写
+#   `slots=(('d', 'int', None, None, (5, 10, 20, 60), False),)`；
+#   宏在 `BETA_MACRO` / `TS_VAR_MACRO` 同字段。
 
-    标量 pool → 1 个 ('window',) 槽；tuple pool 按槽位判「跨池成员全 int」
-    （非 int 槽 → ('finite',)）；ParamRule → ('range', lo, hi, pool, hard)。
+
+def validate_slot(value, slot: Slot, func_name: str, param_name: str) -> float:
+    """单个标量槽的**类型 + 值域**校验（第 1 层；parse 期与运行期共用一份）。
+
+    [新增] 2026-10-05 阶段 2（S1-1）：按 `Slot.kind` 判类型，取代旧的
+    「值推断」（`fv == int(fv)`）—— 旧口径下 `20` 与 `20.0` 都算合法窗口。
+
+    口径（与 v2 保持一致的部分：不把采样偏好当校验闸）：
+      · `int` 槽  —— 必须是 Python `int`（**拒 float、拒 bool**），且 ≥ `min`（默认 1）。
+        `pool` 只作**采样偏好**（`ts_mean(CLOSE, 7)` 仍合法）⇒ parity 不受影响。
+      · `float` 槽 —— 接受 `int` 与 `float`（数值塔：`p=1` 合法）；
+        仅当 `hard=True` 时强制 `[min, max]`；`pool` 同样只作采样偏好。
+      · 所有槽 —— NaN / inf 一律拒（跨版本一致）。
     """
-    slots: List[tuple] = []
-    if param_pool:
-        first = param_pool[0]
-        if isinstance(first, tuple):
-            for i in range(len(first)):
-                members = [t[i] for t in param_pool]
-                all_int = all(isinstance(m, int) and not isinstance(m, bool)
-                              for m in members)
-                slots.append(('window',) if all_int else ('finite',))
-        else:
-            slots.append(('window',))
-    for r in (param_ranges or ()):
-        pool_t = tuple(r.pool) if getattr(r, 'pool', None) else None
-        slots.append(('range', r.min_val, r.max_val, pool_t, bool(r.hard)))
-    return tuple(slots)
-
-
-def _slot_names(func: Callable, data_args: int, n_slots: int) -> Tuple[str, ...]:
-    """按签名位置取标量槽形参名（仅用于报错文案；不足补 arg{i}）。"""
-    try:
-        params = [p.name for p in inspect.signature(func).parameters.values()
-                  if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)]
-    except (TypeError, ValueError):
-        params = []
-    names = params[data_args:data_args + n_slots]
-    while len(names) < n_slots:
-        names.append(f'arg{len(names)}')
-    return tuple(names)
-
-
-def validate_scalar(rule: tuple, func_name: str, pname: str, value) -> float:
-    """单标量校验（与 v2 _validate_scalar_param 同语义）→ 返回 float 值。"""
     if isinstance(value, bool) or not isinstance(
             value, (int, float, np.integer, np.floating)):
         raise DSLParamError(
-            f"参数 '{pname}'={value!r} 必须是数值标量（函数: '{func_name}'）")
-    fv = float(value)
-    if not np.isfinite(fv):
+            f"参数 '{param_name}'={value!r} 必须是数值标量（函数: '{func_name}'）")
+    if isinstance(value, (float, np.floating)) and not np.isfinite(float(value)):
         raise DSLParamError(
-            f"参数 '{pname}'={fv} 非有限实数（NaN/±inf 不允许；函数: '{func_name}'）")
-    kind = rule[0]
-    if kind == 'window':
-        if not (fv == int(fv)) or fv < 1:
+            f"参数 '{param_name}'={value!r} 非有限实数"
+            f"（NaN/±inf 不允许；函数: '{func_name}'）")
+    if slot.kind == 'int':
+        if isinstance(value, (float, np.floating)):
+            # [S1-1] 关键收紧点：int 槽只收 int。旧口径 `fv == int(fv)` 会让
+            # `20.0` 混进窗口位，GP 造树（make_const 统一 float）因此天然违规。
             raise DSLParamError(
-                f"窗口/周期参数 '{pname}'={fv} 无效（函数: '{func_name}'）："
-                f"必须是 ≥1 的整数")
-    elif kind == 'range':
-        _, lo, hi, pool_t, hard = rule
-        if hard:
-            if pool_t is not None:
-                if not any(fv == float(m) for m in pool_t):
-                    raise DSLParamError(
-                        f"参数 '{pname}'={fv} 不在硬域枚举 {list(pool_t)} 内"
-                        f"（函数: '{func_name}'）")
-            else:
-                if (lo is not None and fv < lo) or (hi is not None and fv > hi):
-                    raise DSLParamError(
-                        f"参数 '{pname}'={fv} 超出硬域 [{lo}, {hi}]"
-                        f"（函数: '{func_name}'）")
+                f"参数 '{param_name}'={value!r} 必须是**整数**"
+                f"（int 型槽不接受 float；函数: '{func_name}'，槽: {slot.name}）")
+        iv = int(value)
+        lo = 1 if slot.min is None else int(slot.min)
+        if iv < lo:
+            raise DSLParamError(
+                f"参数 '{param_name}'={iv} 无效（函数: '{func_name}'，"
+                f"槽 {slot.name}）：必须是 ≥ {lo} 的整数")
+        return iv
+    # float 槽：接受 int（数值塔）
+    fv = float(value)
+    if slot.hard and slot.pool is None:
+        lo = 0.0 if slot.min is None else slot.min
+        hi = 1.0 if slot.max is None else slot.max
+        if (slot.min is not None and fv < slot.min) or \
+           (slot.max is not None and fv > slot.max):
+            raise DSLParamError(
+                f"参数 '{param_name}'={fv} 超出硬域 [{slot.min}, {slot.max}]"
+                f"（函数: '{func_name}'，槽: {slot.name}）")
+    if slot.hard and slot.pool is not None and fv not in slot.pool:
+        raise DSLParamError(
+            f"参数 '{param_name}'={fv} 不在硬域枚举 {list(slot.pool)} 内"
+            f"（函数: '{func_name}'，槽: {slot.name}）")
     return fv
 
 
 # ============================================================
-# 注册表（v3 自有可变状态；内置内容 = v2 投影）
+# 注册表 —— 唯一真相 + 派生视图
 # ============================================================
 
-FUNC_REGISTRY: Dict[str, FuncSpec] = {}
-FUNC_CATEGORIES: Dict[str, List[str]] = {}
-MACROS: Dict[str, MacroTemplate] = {}
+# [重构] 2026-10-05 阶段 1（D1）：**一张真相表**。
+#   原：4 张表（FUNC_REGISTRY / FUNC_CATEGORIES / MACROS / _VAR_REGISTRY），
+#       其中分类索引与宏表都是"可从主表派生的第二份存储"。
+#   现：主表 `CALLABLES`（原语 + 宏同表，键=DSL 名）；分类视图与宏视图均为
+#       **实时派生**（`_DerivedCategoryMap` / `_DerivedNameMap`），不落第二份事实。
+#   为什么：存储型索引必然与主表脱节 —— 本项目已发生 2 次（B3 注销留幽灵条目、
+#   B4 注册覆盖致两容器口径相反），根因都是"派生事实被物化"。n≈90，派生成本
+#   O(n) 可忽略，换来整类缺陷结构上消失。
+CALLABLES: Dict[str, FuncSpec] = {}
 _VAR_REGISTRY: Dict[str, VarSpec] = {}
 
+# 兼容名（旧契约面消费者：gp/v51·mcts/v2·constraints·回归测试）。
+# [重构] 2026-10-05：与 CALLABLES **同一对象**（别名，不是副本）。
+# TODO(阶段 3)：消费端切到 `catalog`/`by_category` 后硬删除本别名（不留双路）。
+FUNC_REGISTRY = CALLABLES
 
-def _reindex_category(name: str, category: str) -> None:
-    FUNC_CATEGORIES.setdefault(category, []).append(name)
+
+class _DerivedNameMap(Mapping):
+    """由 `CALLABLES` 实时派生的只读 `名字 → FuncSpec` 视图（按谓词筛选）。
+
+    [新增] 2026-10-05 阶段 1（D1/D2）：替代原 `MACROS` 存储表。元素**就是**
+    `FuncSpec` 本身（不复制包装），故消费端读 `.params` / `.param_pool` /
+    `.name` / `.description` 的代码零改动。
+    """
+
+    __slots__ = ('_pred', '_label')
+
+    def __init__(self, pred, label: str):
+        self._pred = pred
+        self._label = label
+
+    def __getitem__(self, name: str) -> FuncSpec:
+        spec = CALLABLES.get(name)
+        if spec is None or not self._pred(spec):
+            raise KeyError(name)
+        return spec
+
+    def __contains__(self, name) -> bool:
+        """显式实现（原因同 `_DerivedCategoryMap.__contains__`：避免与
+        `Mapping.__contains__` 默认实现互调造成 RecursionError）。"""
+        spec = CALLABLES.get(name)
+        return spec is not None and bool(self._pred(spec))
+
+    def __iter__(self):
+        return iter(sorted(n for n, s in CALLABLES.items() if self._pred(s)))
+
+    def __len__(self) -> int:
+        return sum(1 for _ in self)
+
+    def __repr__(self) -> str:
+        return f'<derived {self._label} view: {len(self)} entries>'
+
+
+class _DerivedCategoryMap(Mapping):
+    """由 `CALLABLES` 实时派生的只读 `分类 → tuple(名字)` 视图。
+
+    [新增] 2026-10-05 阶段 1（D1）：替代原 `FUNC_CATEGORIES` 存储表。
+    派生而非存储 ⇒ **注销后不再残留空分类键**（原缺陷：`_remove_spec` 只删名字
+    不回收空列表，键集与 `VALID_FUNC_CATEGORIES` 漂移）。
+    """
+
+    __slots__ = ()
+
+    def __contains__(self, category) -> bool:
+        """显式实现（**不可省**）。
+
+        [修复] 2026-10-05：`collections.abc.Mapping.__contains__` 的默认实现是
+        `try: self[key] except KeyError: return False`，若 `__getitem__` 内部
+        又用 `category not in self` 判存在 ⇒ 两者互调 → **RecursionError**
+        （实测三个用例直接崩在 `__getitem__` 首行）。派生视图必须自己回答
+        "这个键在不在"，不走默认实现。
+        """
+        return any(s.category == category for s in CALLABLES.values())
+
+    def __getitem__(self, category: str) -> Tuple[str, ...]:
+        if category not in self:
+            raise KeyError(category)
+        return tuple(sorted(n for n, s in CALLABLES.items()
+                            if s.category == category))
+
+    def __iter__(self):
+        return iter(sorted({s.category for s in CALLABLES.values()}))
+
+    def __len__(self) -> int:
+        return len({s.category for s in CALLABLES.values()})
+
+    def __repr__(self) -> str:
+        return f'<derived category view: {sorted(self)}>'
+
+
+FUNC_CATEGORIES = _DerivedCategoryMap()
+MACROS = _DerivedNameMap(lambda s: s.is_macro, 'macro')
+
+
+def by_category(category: str) -> Tuple[str, ...]:
+    """分类 → 名字元组（**事实查询**，D6 的核心出口之一）。"""
+    return FUNC_CATEGORIES[category]
+
+def list_macros() -> Tuple[str, ...]:
+    """全部已注册宏名（**事实查询**）。判定依据 = `is_macro`，不认第二张表。"""
+    return tuple(MACROS)
+
+
+def is_cross_sectional(spec: FuncSpec) -> bool:
+    """是否截面函数（需 2D 面板）—— **单一事实判定**（D4）。
+
+    [新增] 2026-10-05 阶段 1：替代被删除的 `FuncSpec.domain` 字段。原字段两处
+    推导互相矛盾（原语按 `cs_` 前缀、宏硬编码 `'panel'`），且无消费方。
+    口径：分类为 `cross_section`（声明语义）**或**名字前缀 `cs_`（历史约定）——
+    两者一致时无争议；不一致时以**分类**为准（声明是真相，前缀是历史写法）。
+    """
+    return spec.category == 'cross_section' or spec.name.startswith('cs_')
 
 
 def _add_spec(spec: FuncSpec) -> None:
-    old = FUNC_REGISTRY.get(spec.name)
-    if old is not None:  # 覆盖注册：先清旧分类（对齐 v2 纪律）
-        for cat, names in FUNC_CATEGORIES.items():
-            if spec.name in names:
-                names.remove(spec.name)
-    FUNC_REGISTRY[spec.name] = spec
-    _reindex_category(spec.name, spec.category)
+    """写入唯一真相表（覆盖注册直接替换 —— 派生视图自动跟随，无索引要清）。"""
+    CALLABLES[spec.name] = spec
+
+
+# [删除] 2026-10-05 阶段 2（S1-2）`ARITY_MISMATCH` + `_audit_arity()`。
+#   为什么删：它们存在的唯一理由是"声明口径 n_args 与签名口径 n_min 并存"
+#   （阶段 1 只暴露不改行为）。S1-2 之后 **arity 闸统一走纯声明推导**
+#   （`n_min = n_max = n_args`）⇒ 双口径消失 ⇒ 清单与 warn 一并失去意义。
+#   保留它等于留一个"永远非空的历史清单"，后人会误以为仍有未修的静默算错。
+#   口径变更的落点与影响见《astv3设计方案.md》§6 阶段 2 与 D 类差异表。
+
 
 
 def _make_func_spec(name: str, func: Callable, category: str, *,
-                    data_args: Optional[int], param_pool=None,
-                    param_rules: Tuple[ParamRule, ...] = (),
+                    data_args: Optional[int], slots: Tuple[Slot, ...] = (),
                     data_vars=None, description: str = '') -> FuncSpec:
-    """FuncSpec 工厂：推导 domain/标量槽/arity，做声明↔签名对账。"""
+    """FuncSpec 工厂：吃**显式槽声明**，做声明↔实现对账。
+
+    [重构] 2026-10-05 阶段 2（S1-1）：槽不再从 pool 反推；本函数只做
+    ① 名字/分类校验 ② 槽声明 → `Slot` ③ 声明与实现签名的位置数对账。
+    """
     if not _NAME_RE.match(name):
-        raise ValueError(f"函数名 '{name}' 不合法（需 snake_case 小写开头）")
+        # [修复] 2026-10-05 阶段 1：DSL 名不合法也是**契约违约**（原语/宏名必须
+        # snake_case），统一抛 DSLError，让 `except DSLError` 能一网打尽
+        # （原为 ValueError，与另两处契约失败形态不一致）。
+        raise DSLError(f"函数名 '{name}' 不合法（需 snake_case 小写开头）")
+    # [新增] 2026-10-05 阶段 1（D3-A3）：category 是**声明契约**，非法分类在
+    #   注册期就拒。原缺陷：宏默认 category='macro' 而它不在
+    #   VALID_FUNC_CATEGORIES 内 ⇒ 静默落进非法分类键，消费端按
+    #   `weights[spec.category]` 取权重会 miss（无报错）。
+    if category not in VALID_FUNC_CATEGORIES:
+        raise DSLError(
+            f"分类 '{category}' 不合法（函数 '{name}'），"
+            f"可选: {sorted(VALID_FUNC_CATEGORIES)}")
     dv = tuple(data_vars) if data_vars else None
     da = len(dv) if dv is not None else (data_args if data_args is not None else 1)
-    pool_t = tuple(param_pool) if param_pool else None
-    slots = scalar_slots_of(data_args=da, param_pool=pool_t, param_ranges=param_rules)
-    # 签名口径 arity（镜像 v2 _callee_arity：arity 读签名，声明管值域）
+    # 签名口径 arity（**仅作对账**，不再作 arity 闸 —— 闸走纯声明推导 `n_args`）
     sig_arity: Optional[Tuple[int, int]]
     try:
         sig = inspect.signature(func)
@@ -320,38 +506,43 @@ def _make_func_spec(name: str, func: Callable, category: str, *,
             sig_arity = (n_required, len(plist))
     except (TypeError, ValueError):
         sig_arity = None
-    # 声明↔签名对账（镜像 v2 _check_param_arity：少声明在注册期报错）
+    # 声明↔实现对账：**要求签名能吃下声明的全部位置参数**。
+    # [S1-2] 刻意**不**要求"必填数 == 声明数" —— 实现带默认值是合法便利
+    #（core 内核 31 个原语如此），只要总数容得下即可；否则会对 core 内核做
+    # 不必要侵入，并连带影响同样 import `core.functions` 的 **v2 冻结层**
+    #（v2 的 arity 闸读签名，改签名=v2 行为变化）。
+    # 真正禁止的是"声明比签名还多"（DSL 侧传不进去 = 声明与实现脱节）。
     if sig_arity is not None and sig_arity[1] < da + len(slots):
-        raise ValueError(
+        raise DSLError(
             f"注册 '{name}' 失败: 声明参数数 {da + len(slots)} > "
-            f"签名位置参数数 {sig_arity[1]}")
-    domain = 'panel' if name.startswith('cs_') else 'col'
+            f"实现签名位置参数数 {sig_arity[1]}（声明与实现脱节）")
     return FuncSpec(name=name, func=func, category=category, data_args=da,
-                    param_pool=pool_t, param_rules=tuple(param_rules),
-                    data_vars=dv, description=description, domain=domain,
-                    scalar_slots=slots,
-                    slot_names=_slot_names(func, da, len(slots)),
-                    sig_arity=sig_arity)
+                    data_vars=dv, description=description,
+                    slots=tuple(slots), sig_arity=sig_arity)
 
 
 # ============================================================
-# core 原语层装载（89 原语声明 + 63 变量前缀 + 内置宏 → 引擎对象）
+# core 原语层装载（88 原语声明 + 63 变量前缀 + 内置宏 → 引擎对象）
 # ============================================================
 
 def _load_core_primitives() -> None:
-    """读 core 声明数据 → v3 FuncSpec（声明解释是引擎层职责）。"""
+    """读 core 声明数据 → FuncSpec（声明解释是引擎层职责）。"""
     for name, d in DECLARATIONS.items():
-        rules = tuple(
-            ParamRule(name=r['name'], dtype=r['dtype'], min_val=r['min_val'],
-                      max_val=r['max_val'],
-                      pool=tuple(r['pool']) if r['pool'] else None,
-                      hard=bool(r['hard']))
-            for r in d.get('param_ranges', ()))
+        # [S1-1] 吃声明里的显式 `slots`（不再是 param_pool/param_ranges 反推）
+        slots = slots_from_declaration(d.get('slots', ()))
+        # [修复] 2026-10-05 阶段 1（D3-A1）：实现缺失原先抛 `KeyError`
+        #   （不在契约异常族内 ⇒ 消费端 `except DSLError` 抓不到）。统一包成
+        #   DSLError，让"声明与实现脱节"走同一条失败路径。
+        try:
+            impl = resolve_primitive(d['func'])
+        except KeyError as e:
+            raise DSLError(
+                f"原语 '{name}' 的实现不可解析: {e} —— 声明的 func='{d['func']}'"
+                f"在 core 内核中不存在（声明↔实现脱节）") from e
         _add_spec(_make_func_spec(
-            name, resolve_primitive(d['func']), d['category'],
+            name, impl, d['category'],
             data_args=d.get('data_args'),
-            param_pool=d.get('param_pool'),
-            param_rules=rules,
+            slots=slots,
             data_vars=d.get('data_vars'),
             description=d.get('description', '')))
     for vn, cat, is_prefix, desc in VARIABLES:
@@ -359,7 +550,7 @@ def _load_core_primitives() -> None:
 
 
 def _load_core_macros() -> None:
-    """内置宏数据 → 展开期模板。
+    """内置宏数据 → CALLABLES 中的宏形态条目。
 
     调用时机: 包 __init__ 在导入 parse 之后（register_macro 需要解析宏体）。
     """
@@ -370,120 +561,166 @@ def _load_core_macros() -> None:
 
 
 def register_function(name: str, func: Callable, category: str, *,
-                      data_args: Optional[int] = None, param_pool=None,
-                      param_ranges=None, data_vars=None,
-                      description: str = '') -> FuncSpec:
-    """注册新原语（v3 原生入口；声明即契约，注册期完成对账）。"""
-    if category not in VALID_FUNC_CATEGORIES:
-        raise ValueError(
-            f"分类 '{category}' 不合法，可选: {sorted(VALID_FUNC_CATEGORIES)}")
-    rules = tuple(
-        r if isinstance(r, ParamRule) else
-        ParamRule(name=r.name, dtype=r.dtype, min_val=r.min_val,
-                  max_val=r.max_val,
-                  pool=tuple(r.pool) if r.pool else None, hard=bool(r.hard))
-        for r in (param_ranges or ()))
+                      data_args: Optional[int] = None, slots=(),
+                      data_vars=None, description: str = '') -> FuncSpec:
+    """注册新原语（v3 原生入口；声明即契约，注册期完成对账）。
+
+    [重构] 2026-10-05 阶段 2（S1-1）：`param_pool` / `param_ranges` 参数
+    **已删除**（不留双路）—— 槽的唯一声明形态是 `slots=`。
+    迁移：`register_function('f', fn, 'stats', param_pool=[5,10,20])`
+    → `register_function('f', fn, 'stats',
+    slots=(('d', 'int', None, None, (5, 10, 20), False),))`
+    """
+    # [新增] 2026-10-05 阶段 1（D3-A3）：category 合法性下移进
+    #   `_make_func_spec`（单一校验点），此处不再重复校验。
+    # [新增] 2026-10-05 阶段 1（D3 守卫对称）：原语名**不得撞宏名**。
+    #   原缺陷（实测）：`register_function('beta', ...)` 会静默覆盖
+    #   CALLABLES 里的宏条目，而宏视图仍持旧模板 ⇒ 两容器口径相反
+    #   （注册表说原语、宏表说宏），求值按注册表走 → 声明与行为不一致。
+    #   与 `unregister_function` 拒宏形态对称，一个语义一个入口。
+    if name in MACROS:
+        raise DSLError(
+            f"函数名 '{name}' 已是宏（宏形态），请用 register_macro —— "
+            f"一个语义一个入口，不留双路")
     spec = _make_func_spec(name, func, category, data_args=data_args,
-                           param_pool=param_pool, param_rules=rules,
+                           slots=slots_from_declaration(slots),
                            data_vars=data_vars, description=description)
     _add_spec(spec)
     return spec
 
 
-def register_macro(name: str, params, body: str, category: str = 'macro',
-                   description: str = '', param_pool=None) -> MacroTemplate:
-    """注册宏模板（展开期种子；宏体只允许原语，禁止宏套宏）。
+def _macro_spec(name: str, params: Tuple[str, ...], body: str, *,
+                category: str, description: str, slots) -> FuncSpec:
+    """宏体 → `FuncSpec`（宏形态）+ 注册期四道闸。
 
-    延迟导入 parse：parse → registry 是正向依赖，registry 的宏体解析
-    在函数体内 import，避免循环（与 v2 同一手法）。
+    [重构] 2026-10-05 阶段 1（D2/D7）：宏不再落第二张表、不再有
+    `MacroTemplate` 运行时类 —— 直接构造与原语**同一种** `FuncSpec`：
+    `func=None` + `template=参数化 AST` + `params=形参名`。声明类字段
+    （`data_args` / `scalar_slots` / `slot_names` / `sig_arity`）由**与原语
+    同一套**推导（`scalar_slots_of`），故工具层零宏特判（铁律 T1）。
+
+    注册期四道闸（D7，其中"禁宏套宏"为原有）：
+      ① 宏名合法 + 不与原语撞名
+      ② 形参为小写标识符（拼写纪律：宏体内大写 `X` 会被 parse 判"变量未注册"）
+      ③ 宏体只含**已注册原语**（smuggling 结构上不可能）
+      ④ **每个形参都在宏体中被引用**（防死参数：GP 采出它而输出逐位不变，
+         实测历史上 20 与 60 产出完全一致）
     """
-    from .parse import parse_expression
+    from .parse import parse_expression          # 延迟导入：parse → registry 是正向依赖
     if not _NAME_RE.match(name):
-        raise ValueError(f"宏名 '{name}' 不合法（需 snake_case 小写开头）")
-    if name in FUNC_REGISTRY:
-        raise ValueError(f"宏名 '{name}' 与原语冲突")
+        raise DSLError(f"宏名 '{name}' 不合法（需 snake_case 小写开头）")
+    if name in CALLABLES:
+        raise DSLError(f"宏名 '{name}' 与原语冲突")
+    if category not in VALID_FUNC_CATEGORIES:
+        # [修复] 2026-10-05（D3-A3）：默认分类从 'macro' 改为 'math'。
+        #   原默认 'macro' **不在** VALID_FUNC_CATEGORIES 内 ⇒ 用户自注册宏
+        #   静默落进非法分类键，消费端 `weights[spec.category]` 取权重必 miss
+        #   且无任何报错。改用合法默认值后与 v2 口径一致（v2 亦为 'math'）。
+        #   TODO(阶段 2 / P2.4)：宏该不该有独立分类语义，待参数讨论一并定。
+        raise DSLError(
+            f"宏 '{name}' 的分类 '{category}' 不合法，可选: "
+            f"{sorted(VALID_FUNC_CATEGORIES)}")
     params = tuple(params)
     if not params or not all(isinstance(p, str) and p.isidentifier()
                              and p.islower() for p in params):
-        raise ValueError(f"宏 '{name}' 形参名需为小写标识符: {params}")
-    # 宏套宏前置检测（宏名不在 FUNC_REGISTRY，正式 parse 会报"未注册函数"，
-    # 这里提前给出准确语义）
+        raise DSLError(f"宏 '{name}' 形参名需为小写标识符: {params}")
+    # 闸③ 前置：宏体语法 + 禁宏套宏（先做 ast.parse 拿准确报错语义）
     try:
         raw = ast.parse(body.strip(), mode='eval')
     except SyntaxError as e:
-        raise ValueError(f"宏 '{name}' 宏体语法错误: {e.msg}") from e
+        raise DSLError(f"宏 '{name}' 宏体语法错误: {e.msg}") from e
     for nd in ast.walk(raw.body):
         if (isinstance(nd, ast.Call) and isinstance(nd.func, ast.Name)
-                and nd.func.id in MACROS):
-            raise ValueError(
+                and _is_macro_name(nd.func.id)):
+            raise DSLError(
                 f"宏 '{name}' 的宏体调用了其他宏 '{nd.func.id}'："
                 f"v3 不允许宏套宏（需要组合请直接写成更长的宏体）")
     # 宏体解析：不展开宏（_expand_macros=False）+ 形参视为占位符变量
+    # （parse 的安全闸会顺带把"引用了未注册函数/未注册变量"拦掉 ⇒ 闸③ 覆盖）
     template = parse_expression(body, _expand_macros=False,
                                 _macro_params=params)
     for node in ast.walk(template.body):
         if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
-                and node.func.id in MACROS):
-            raise ValueError(f"宏 '{name}' 的宏体调用了其他宏 '{node.func.id}'："
-                             f"v3 不允许宏套宏（需要组合请直接写成更长的宏体）")
-    tpl = MacroTemplate(name=name, params=params, template=template,
-                        category=category, description=description,
-                        param_pool=tuple(param_pool) if param_pool else None)
-    MACROS[name] = tpl
-    # ── [新增] 2026-10-05 元数据融合：宏同时进 FUNC_REGISTRY（同一份元数据）──
-    # 声明侧字段（data_args / scalar_slots / slot_names / param_pool / sig_arity）
-    # 由**与原语同一套推导**产生，故 SearchSpace 等工具无须认识「宏」这一类别。
-    # 口径：宏形参 = 数据位（在前）+ 标量槽（在后）；标量槽规则仍走
-    # `scalar_slots_of`（与原语同源），故 beta(20,60) 的 d 槽同样是 ('window',)。
-    n_slots = len(scalar_slots_of(data_args=len(params),
-                                  param_pool=tpl.param_pool, param_ranges=()))
+                and _is_macro_name(node.func.id)):
+            raise DSLError(f"宏 '{name}' 的宏体调用了其他宏 '{node.func.id}'："
+                           f"v3 不允许宏套宏（需要组合请直接写成更长的宏体）")
+    # 闸④：形参必须全部被引用（死参数 = 搜索空间的静默浪费）
+    used = {n.id for n in ast.walk(template.body)
+            if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)}
+    dead = [p for p in params if p not in used]
+    if dead:
+        raise DSLError(
+            f"宏 '{name}' 存在**未被宏体引用**的形参: {dead} —— "
+            f"死参数：搜索时会被采出而输出逐位不变，请删除形参或补上引用")
+    # [S1-1] 宏的标量槽用**显式声明**（与原语同一套 Slot）；形参 = 数据位 + 槽位
+    slot_objs = slots_from_declaration(slots)
+    n_slots = len(slot_objs)
     n_data = len(params) - n_slots
-    _add_spec(FuncSpec(
+    if n_data < 0:
+        raise DSLError(
+            f"宏 '{name}' 声明的标量槽数 {n_slots} 超过形参数 {len(params)}")
+    # 槽名必须与宏的**尾部形参**逐一对应（数据位在前、槽位在后 —— 固定口径）
+    tail = params[n_data:]
+    if tuple(s.name for s in slot_objs) != tail:
+        raise DSLError(
+            f"宏 '{name}' 的槽名 {tuple(s.name for s in slot_objs)} 与尾部形参 "
+            f"{tail} 不一致（口径：宏形参 = 数据位在前 + 标量槽在后）")
+    return FuncSpec(
         name=name, func=None, category=category,
-        data_args=n_data, param_pool=tpl.param_pool, param_rules=(),
-        data_vars=None, description=description, domain='panel',
-        scalar_slots=scalar_slots_of(data_args=n_data,
-                                     param_pool=tpl.param_pool,
-                                     param_ranges=()),
-        slot_names=params[n_data:],          # 标量槽形参名（如 beta 的 d）
+        data_args=n_data, data_vars=None, description=description,
+        slots=slot_objs,
         sig_arity=(len(params), len(params)),  # 宏形参全必选（对齐 v3 宏契约）
-        template=template, params=params))
-    return tpl
+        template=template, params=params)
+
+
+def register_macro(name: str, params, body: str, category: str = 'math',
+                   description: str = '', slots=()) -> FuncSpec:
+    """注册宏（展开期种子）→ 返回其 `FuncSpec`（宏形态）。
+
+    [重构] 2026-10-05 阶段 2（S1-1）：`param_pool` 参数**已删除**（不留双路），
+    槽的唯一声明形态是 `slots=`（6 元组，与原语同源）。
+    迁移：`register_macro('m', ('x','d'), 'ts_std(x,d)**2', param_pool=(10,20))`
+    → `register_macro('m', ('x','d'), 'ts_std(x,d)**2',
+    slots=(('d', 'int', None, None, (10, 20), False),))`
+    """
+    spec = _macro_spec(name, tuple(params), body, category=category,
+                       description=description, slots=slots)
+    _add_spec(spec)
+    return spec
+
+
+
+def _is_macro_name(name: str) -> bool:
+    """该 DSL 名当前是否指向宏（判定统一走 CALLABLES + is_macro，铁律 T1）。"""
+    spec = CALLABLES.get(name)
+    return spec is not None and spec.is_macro
 
 
 def unregister_macro(name: str) -> bool:
-    """注销宏。
+    """注销宏（只删 `CALLABLES` 一处 —— 派生视图自动跟随）。
 
-    [修复] 2026-10-05 元数据融合后**必须同时清两张表**：宏现在也进
-    FUNC_REGISTRY，只清 MACROS 会留下**幽灵条目**——它仍会被
-    `SearchSpace.functions` / `sample_function` / 语法出口看到，而 parse 期
-    展开却已经查不到模板 ⇒「看起来可用、实际报错」。与 astv2 P2-N4
-    「索引与注册表脱节」同源，本条即该缺陷在融合后的复现。
+    [重构] 2026-10-05 阶段 1（D1/D2）：原实现需"同清两张表"（MACROS +
+    FUNC_REGISTRY + 分类索引），正是因为**派生事实被物化成第二份存储**；
+    单表 + 派生视图后，注销只有一次删除 ⇒ B3「幽灵条目」整类缺陷不可能再发生。
+    非宏条目一律不动（一个语义一个入口：原语走 `unregister_function`）。
     """
-    gone = MACROS.pop(name, None) is not None
-    # 清统一注册表（宏形态才清，避免误删同名原语）
-    spec = FUNC_REGISTRY.get(name)
-    if spec is not None and spec.is_macro:
-        _remove_spec(name)
-        gone = True
-    return gone
-
-
-def _remove_spec(name: str) -> bool:
-    """从 FUNC_REGISTRY + FUNC_CATEGORIES 移除一个条目（unregister 共用）。"""
-    spec = FUNC_REGISTRY.pop(name, None)
-    if spec is None:
+    spec = CALLABLES.get(name)
+    if spec is None or not spec.is_macro:
         return False
-    for cat, names in FUNC_CATEGORIES.items():
-        if name in names:
-            names.remove(name)
+    del CALLABLES[name]
     return True
 
 
+def _remove_spec(name: str) -> bool:
+    """从 `CALLABLES` 移除一个条目（unregister 共用；派生视图自动跟随）。"""
+    return CALLABLES.pop(name, None) is not None
+
+
 def unregister_function(name: str) -> bool:
-    spec = FUNC_REGISTRY.get(name)
+    """注销原语（宏形态拒绝 —— 请用 `unregister_macro`，不留双路）。"""
+    spec = CALLABLES.get(name)
     if spec is not None and spec.is_macro:
-        raise ValueError(
+        raise DSLError(
             f"'{name}' 是宏（宏形态），请用 unregister_macro —— "
             f"一个语义一个入口，不留双路")
     return _remove_spec(name)
@@ -539,9 +776,21 @@ def make_var(name: str) -> ast.Name:
     return ast.Name(id=name.upper(), ctx=ast.Load())
 
 
-def make_const(value: float) -> ast.Constant:
-    """数值常量节点（统一 float —— 与 parse 闸的数值字面量口径一致）。"""
+def make_const(value, kind: Optional[str] = None) -> ast.Constant:
+    """数值常量节点（**按目标槽类型产出** —— 第 0 层过滤的造树侧）。
+
+    [重构] 2026-10-05 阶段 2（S1-1）：旧实现无条件 `float(value)`，导致
+    GP 造出的窗口字面量是 `20.0` —— int 槽一旦严格，这种树会被自家 parse 闸
+    拒（"int 槽不接受 float"），即"采样器造出的树自己过不了自己的闸"。
+    故：`kind='int'` → `int` 字面量；`kind='float'`/None → `float`。
+
+    正确用法：`make_const(v, kind=space.slots(name)[i].kind)`，或直接用
+    `SearchSpace.sample_params` / `resample_slot`（它们已按槽类型产出）。
+    """
+    if kind == 'int':
+        return ast.Constant(value=int(value))
     return ast.Constant(value=float(value))
+
 
 
 def make_call(name: str, args: list, keywords: dict = None) -> ast.Call:
@@ -605,39 +854,51 @@ class SearchSpace:
             raise ScopeError(f"函数 '{name}' 不在搜索空间内")
         return spec
 
-    # ── 采样：单槽（slot_idx 显式传入 —— tuple 池需按槽位取同位置成员） ──
+    # ── 采样：单槽（**第 0 层过滤 —— 按 Slot.kind 直接产出合法值**）──
     @staticmethod
-    def _sample_slot(spec: FuncSpec, slot_idx: int, rng) -> float:
-        slot = spec.scalar_slots[slot_idx]
-        kind = slot[0]
-        if kind == 'window' and spec.param_pool:
-            first = spec.param_pool[0]
-            if isinstance(first, tuple):      # 元组池：取各成员同槽位值
-                return rng.choice([t[slot_idx] for t in spec.param_pool])
-            return rng.choice(list(spec.param_pool))
-        if kind == 'range':
-            _, lo, hi, pool_t, _hard = slot
-            if pool_t:
-                return rng.choice(list(pool_t))
-            lo_v = 0.0 if lo is None else lo
-            hi_v = 1.0 if hi is None else hi
-            return rng.uniform(lo_v, hi_v)
-        return 20  # ('finite',) 无池无域：中性默认（与 v3 既有口径一致）
+    def _sample_slot(spec: FuncSpec, slot_idx: int, rng):
+        """按槽声明产出一个**类型与值域都合法**的参数值。
+
+        [新增] 2026-10-05 阶段 2（S1-1）：这是"第 0 层过滤"的落点 ——
+        **不产生**非法参数（而不是产生了再丢弃），因此 GP/MCTS 零浪费。
+
+        口径：
+          · `pool` 存在 → 从池里选（int 池出 int、float 池出 float）
+          · 否则 int 槽 → `randint(lo, hi)`（lo 默认 1；无上界时用 60）
+          · 否则 float 槽 → `uniform(lo, hi)`（缺省 0~1）
+        """
+        slot = spec.slots[slot_idx]
+        if slot.pool:
+            return rng.choice(list(slot.pool))
+        if slot.kind == 'int':
+            lo = 1 if slot.min is None else int(slot.min)
+            hi = 60 if slot.max is None else int(slot.max)
+            return rng.randint(lo, hi) if hi > lo else lo
+        lo = 0.0 if slot.min is None else slot.min
+        hi = 1.0 if slot.max is None else slot.max
+        return rng.uniform(lo, hi) if hi > lo else lo
 
     # ── 采样：全部标量槽（rng: random.Random；确定性由调用方种子保证） ──
     def sample_params(self, name: str, rng) -> list:
-        """按声明采样全部标量槽 → 数值列表（槽序 = scalar_slots 序）。"""
-        spec = self._spec(name)
-        return [self._sample_slot(spec, i, rng)
-                for i in range(len(spec.scalar_slots))]
+        """按声明采样全部标量槽 → 数值列表（槽序 = `spec.slots` 序）。
 
-    def resample_slot(self, name: str, slot: int, rng) -> float:
+        返回值的 Python 类型**严格按槽类型**（int 槽 → `int`，float 槽 → `float`），
+        可直接喂 `make_const(v, kind=...)` 造出合法树。
+        """
+        spec = self._spec(name)
+        return [self._sample_slot(spec, i, rng) for i in range(len(spec.slots))]
+
+    def slots(self, name: str) -> Tuple[Slot, ...]:
+        """标量槽声明序列（事实查询；GP 按它决定造树与变异的常量类型）。"""
+        return self._spec(name).slots
+
+    def resample_slot(self, name: str, slot: int, rng):
         """重采样**单个**标量槽（参数变异用；其他槽不动、不耗随机数）。"""
         spec = self._spec(name)
-        if not 0 <= slot < len(spec.scalar_slots):
+        if not 0 <= slot < len(spec.slots):
             raise ScopeError(
                 f"函数 '{name}' 无标量槽 {slot}（共 "
-                f"{len(spec.scalar_slots)} 个: {list(spec.slot_names)}）")
+                f"{len(spec.slots)} 个: {list(spec.slot_names)}）")
         return self._sample_slot(spec, slot, rng)
 
     # ── 采样：函数名（权重由调用方合成 —— 引擎不做两级权重策略） ──
@@ -678,7 +939,10 @@ class SearchSpace:
             for _ in range(spec.data_args):
                 args.append(subtree() if subtree is not None
                             else make_var('CLOSE'))
-        args.extend(make_const(v) for v in self.sample_params(name, rng))
+        # [S1-1] 标量常量**按槽类型**产出（int 槽 → int 字面量）——
+        #   否则造出的树会被自家 parse 闸拒（"int 槽不接受 float"）。
+        args.extend(make_const(v, kind=spec.slots[i].kind)
+                    for i, v in enumerate(self.sample_params(name, rng)))
         return args
 
     def build_call(self, name: str, rng, *, subtree=None) -> ast.Call:
