@@ -37,8 +37,8 @@ import ast
 import copy
 from typing import Callable, Iterator, List, Optional, Tuple
 
-__all__ = ['walk', 'depth', 'expr_str', 'same', 'sites', 'param_sites',
-           'replace', 'simplify']
+__all__ = ['walk', 'walk_opaque_macros', 'depth', 'expr_str', 'same',
+           'sites', 'param_sites', 'replace', 'simplify']
 
 Guard = Callable[[ast.AST, ast.AST], bool]
 
@@ -62,6 +62,43 @@ def walk(node: ast.AST) -> Iterator[ast.AST]:
     while todo:
         cur = todo.pop()
         yield cur
+        for field, value in ast.iter_fields(cur):
+            if field == 'ctx':
+                continue
+            if isinstance(value, list):
+                todo.extend(v for v in value if isinstance(v, ast.AST))
+            elif isinstance(value, ast.AST):
+                todo.append(value)
+
+
+def _is_macro_call(node: ast.AST) -> bool:
+    """是否宏调用节点（`FuncSpec.is_macro` 的结构侧判定）。"""
+    if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)):
+        return False
+    from .registry import FUNC_REGISTRY
+    spec = FUNC_REGISTRY.get(node.func.id)
+    return bool(spec is not None and spec.is_macro)
+
+
+def walk_opaque_macros(node: ast.AST) -> Iterator[ast.AST]:
+    """遍历，但**不进入宏体的内部节点**（宏体对外不透明）。
+
+    [新增] 2026-10-05。宏在 parse 后**保留为树节点**（与原语同形，便于
+    「宏 ≈ 可派生原语」+ 外部算法统一写），因此需要一个「看不见宏体内部」的
+    遍历视角，供 `sites` / `param_sites` 使用。
+
+    理由（用户定调「宏的算法不需要透明」）：变异算子对宏应当**整块操作**。
+    若进入宏体，`ts_mean(beta(CLOSE,VOLUME,60), 10)` 会暴露 3 个参数位
+    （ts_cov.d / ts_std.d / ts_mean.d），参数变异可能只改一半 ⇒ 撕裂
+    「协方差窗口 = 波动率窗口」这一 beta 语义。不透明 ⇒ 只暴露 beta 的 d
+    与 ts_mean 的 d 共 2 位，beta 参数**绑在一起动**。
+    """
+    todo = [node]
+    while todo:
+        cur = todo.pop()
+        yield cur
+        if _is_macro_call(cur):
+            continue                      # 宏体整体跳过（不透明）
         for field, value in ast.iter_fields(cur):
             if field == 'ctx':
                 continue
@@ -128,9 +165,9 @@ def sites(tree: ast.AST, mode: str = 'any') -> List[ast.AST]:
     replace 的护栏判定；「哪些位是参数位」用 param_sites 交叉查询。
     """
     kinds = _MODES.get(mode, _MODES['any'])
-    func_names = {id(n.func) for n in walk(tree)
+    func_names = {id(n.func) for n in walk_opaque_macros(tree)
                   if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)}
-    return [n for n in walk(tree)
+    return [n for n in walk_opaque_macros(tree)
             if isinstance(n, kinds) and id(n) not in func_names]
 
 
@@ -141,6 +178,12 @@ def param_sites(tree: ast.AST, space=None
     space: SearchSpace（推荐，尊重其函数范围）；None = 读全局注册表。
     判定口径 = 声明的 data_args（**不是**「位置>0 且值为 int」），故 float
     标量位同样受保护（修旧 surgery 的 P2-10）。
+
+    [新增] 2026-10-05 **宏与原语同形**：宏节点本身是一个 Call，按其
+      `FuncSpec.data_args` 判参数位 ⇒ 与原语同一套代码路径，无需特判。
+      且遍历用 `walk_opaque_macros` —— **不进入宏体内部**（用户定调「宏的
+      算法不需要透明」），故 `ts_mean(beta(CLOSE,VOLUME,60), 10)` 只暴露
+      beta 的 d 与 ts_mean 的 d **两个**位，beta 参数绑在一起动。
     """
     if space is not None:
         getter = space.functions.get
@@ -148,7 +191,7 @@ def param_sites(tree: ast.AST, space=None
         from .registry import FUNC_REGISTRY
         getter = FUNC_REGISTRY.get
     out: List[Tuple[ast.Call, int, ast.AST]] = []
-    for node in walk(tree):
+    for node in walk_opaque_macros(tree):
         if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)):
             continue
         spec = getter(node.func.id)

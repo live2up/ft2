@@ -47,6 +47,7 @@ utils/ast/v3/compiler.py — 编译管线后段：闭包编译 + cs 提升 + 面
 from __future__ import annotations
 
 import ast
+import copy
 import operator
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -211,8 +212,29 @@ def _build(node: ast.AST) -> Closure:
 
 
 def _build_call(node: ast.Call) -> Closure:
-    """原语调用的编译：实参闭包 + 标量槽契约（动态实参运行期校验）。"""
+    """调用节点的编译：宏在此展开；原语走实参闭包 + 标量槽契约。
+
+    [新增] 2026-10-05 **宏的展开时机从 parse 移到 compile**：parse 保留宏节点
+    （使宏与原语对外同形，GP 变异算子可统一处理，见 `parse.parse_expression`
+    说明）；本函数遇到宏节点即查 `FuncSpec.template` 替换形参后编译其展开式。
+    ⇒ **运行期链上仍无宏**（展开后的纯原语子链），既有性能结论不变，
+    数值与「parse 期展开」逐位一致（求值的是同一棵展开树）。
+    """
     spec = FUNC_REGISTRY[node.func.id]
+
+    # ── 宏形态：展开后编译（宏体不透明 —— 体内部节点不进外部算法视野）──
+    if spec.is_macro:
+        from .parse import _substitute          # 复用形参替换（同一份口径）
+        binding: Dict[str, ast.AST] = {}
+        for p, arg in zip(spec.params, node.args):
+            binding[p] = copy.deepcopy(arg)
+        for kw in node.keywords:
+            if kw.arg in spec.params:            # 关键字实参按形参名归位
+                binding[kw.arg] = copy.deepcopy(kw.value)
+        expanded = _substitute(copy.deepcopy(spec.template), binding)
+        ast.fix_missing_locations(expanded)
+        return _build(expanded.body)
+
     arg_fns = [_build(a) for a in node.args]
     kw_fns = {kw.arg: _build(kw.value) for kw in node.keywords}
     fn = spec.func

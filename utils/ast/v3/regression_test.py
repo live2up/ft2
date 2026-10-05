@@ -171,20 +171,64 @@ def test_parity_1d_eval_panel_inf_to_nan():
 # ============================================================
 
 def test_macro_desugared_no_macro_node():
+    """[改写] 2026-10-05：宏**保留在树里**，脱糖推迟到编译期。
+
+    原断言 `assert 'beta' not in fns` + `== {'ts_cov','ts_std'}` 锁的是
+    **parse 期展开**这一被本次重构推翻的旧行为（它的目的：让 GP 变异算子
+    能统一处理宏 ⇒ 但 parse 期展开恰恰使宏在树上消失、GP 看不到它）。
+
+    现改为正向断言：树里**有**宏节点（宏 ≈ 可派生原语，对外同形）；
+    「展开产物」这一事实改由 `test_macro_desugared_at_compile_only` 守
+    （运行期/编译结果仍是纯原语）。
+    """
     tree = parse_expression('beta(CLOSE, VOLUME, 60)')
     fns = get_functions(tree)
-    assert 'beta' not in fns, '展开后树中不得残留宏节点'
-    assert set(fns) == {'ts_cov', 'ts_std'}, f'展开产物异常: {fns}'
+    assert 'beta' in fns, '宏应保留为树节点（与原语同形）'
+    assert fns == ['beta'], f'宏体不应对外暴露: {fns}'
+
+
+def test_macro_desugared_at_compile_only():
+    """[新增] 2026-10-05：宏在**编译期**展开，运行期链上无宏。
+
+    展开时机由 parse 移到 compile（`compiler._build_call`）——树里保留宏是
+    为了让外部算法统一写；编译时展开则保证**运行期仍无宏路径**（既有性能
+    结论不变），且数值与「parse 期展开」逐位一致。
+    """
+    from .compiler import compile_expr
+    tree = parse_expression('beta(CLOSE, VOLUME, 60)')
+    assert 'beta' in get_functions(tree), 'parse 后应保留宏节点'
+    # 编译闭包链：宏已在编译期展开 ⇒ 链上无宏调用
+    #   注意：compile_expr 返回的闭包作用于**单列 1D**（内核口径），
+    #   2D 面板路径走 eval_panel（内部逐列）。
+    closure = compile_expr(tree, {'CLOSE', 'VOLUME'})
+    col = {'CLOSE': DATA['CLOSE'][:, 0], 'VOLUME': DATA['VOLUME'][:, 0]}
+    out = np.asarray(closure(col), dtype=float)
+    ref = np.asarray(eval_panel(
+        parse_expression('ts_cov(CLOSE, VOLUME, 60) / (ts_std(VOLUME, 60) ** 2)'),
+        DATA), dtype=float)[:, 0]
+    np.testing.assert_array_equal(out, ref)   # 展开求值与手写展开式逐位一致
 
 
 def test_macro_arity_and_kw_rejected_at_parse():
-    for bad in ['beta(CLOSE, VOLUME)', 'beta(CLOSE, VOLUME, 20, 60)',
-                'beta(CLOSE, VOLUME, d=60)']:
+    """宏 arity 闸：缺参/多参仍拒；**关键字实参现被接受**（对齐 v2）。
+
+    [变更] 2026-10-05：原第三条 `beta(CLOSE, VOLUME, d=60)` 也在「应拒」列表里
+    （D1：v3 parse 期展开按位置绑定 ⇒ 拒 kw）。**脱糖推迟到编译期后**，宏的
+    arity 闸改走「按 `FuncSpec.params` 归位」，kw 按形参名绑定 ⇒ **该写法
+    变为合法**，与 v2（P1-13 Python 签名绑定）一致。
+    这是本次重构**顺带消除 D1**（§5.2 待拍板项之一），非巧合 —— 故在此
+    显式固化，避免将来被当成回归改回去。
+    """
+    for bad in ['beta(CLOSE, VOLUME)', 'beta(CLOSE, VOLUME, 20, 60)']:
         try:
             parse_expression(bad)
         except DSLSecurityError:
             continue
         raise AssertionError(f'{bad} 未被解析期闸拦截')
+    # 关键字实参：按形参名归位，与手写位置实参求值一致
+    a = eval_panel(parse_expression('beta(CLOSE, VOLUME, d=60)'), DATA)
+    b = eval_panel(parse_expression('beta(CLOSE, VOLUME, 60)'), DATA)
+    assert _bits(a) == _bits(b), 'kw 与位置实参应等价'
 
 
 def test_macro_in_macro_rejected_at_register():
@@ -205,7 +249,9 @@ def test_native_macro_seed_expansion_and_parity():
                    description='动量比: 短窗ROC/长窗ROC')
     try:
         tree = parse_expression('mom_ratio(CLOSE, 5, 20)')
-        assert set(get_functions(tree)) == {'ts_roc'}
+        # [改写] 2026-10-05：宏保留在树里（脱糖移到编译期），故 parse 后
+        # 应见宏节点本身；「展开求值 == 手写展开式」由求值侧继续验证。
+        assert set(get_functions(tree)) == {'mom_ratio'}, get_functions(tree)
         r3 = eval_panel(tree, DATA)
         manual = parse_expression(
             'ts_roc(CLOSE, 5) / (ts_roc(CLOSE, 20) + 1.0)')
@@ -350,17 +396,16 @@ def test_macro_metadata_fused_impl_split():
     assert space.sample_params('beta', random.Random(0))
     assert space.sample_function(random.Random(0)) in space.functions
 
-    # ② 实现分流：展开后无宏节点 + 签名等同手写展开式
+    # ② 实现分流：编译期展开（运行期链上无宏）+ 签名按展开式去重
     t = parse_expression('ts_mean(beta(CLOSE, VOLUME, 60), 10)')
-    leaked = [n.func.id for n in ast.walk(t)
-              if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
-              and (FUNC_REGISTRY.get(n.func.id) is not None
-                   and FUNC_REGISTRY[n.func.id].is_macro)]
-    assert not leaked, f'展开后仍残留宏节点: {leaked}'
+    assert 'beta' in get_functions(t), 'parse 后应保留宏节点'
+    from .compiler import compile_expr
+    assert callable(compile_expr(parse_expression('beta(CLOSE, VOLUME, 60)'),
+                                {'CLOSE', 'VOLUME'}))
     assert (canonical_key(parse_expression('beta(CLOSE, VOLUME, 60)'))
             == canonical_key(parse_expression(
                 'ts_cov(CLOSE, VOLUME, 60) / (ts_std(VOLUME, 60) ** 2)'))), \
-        '宏与其手写展开式应同结构签名'
+        '宏与其手写展开式应同结构签名（去重语境天然算同一表达式）'
 
     # ③ 注销双表：不得留幽灵条目
     from .registry import FUNC_CATEGORIES as _CATS      # 用例局部引用，避免污染模块级 import 面
@@ -378,6 +423,46 @@ def test_macro_metadata_fused_impl_split():
         raise AssertionError('宏应拒绝走 unregister_function（不留双路）')
     except ValueError as e:
         assert 'unregister_macro' in str(e), e
+
+
+def test_macro_is_primitive_like_for_mutation():
+    """[新增] 2026-10-05 **宏 ≈ 可派生原语**：对外同形 + 宏级变异可寻址。
+
+    用户定调的目标（§1.2 转变⑤）：用宏做原语的「二次开发」，使对外运算
+    （变异算子等）保持**简单通用**，不为宏单开一套。本用例把该意图固化为
+    可执行断言，防止将来回退：
+
+      ① 对外同形      宏是 Call，有 arity / 标量槽，走同一套 param_sites 判定
+      ② 宏级变异可寻址 `param_sites` / `sites` 都能定位到 beta 节点
+      ③ 宏体不透明    beta 内部（ts_cov.d / ts_std.d）**不暴露** ⇒ 参数
+                     绑在一起动，不会撕裂「协方差窗口 = 波动率窗口」语义
+      ④ 宏减层        beta 占 1 层而非展开后的多层（`max_depth` 闸口径）
+    """
+    from .node_ops import param_sites, sites, walk_opaque_macros
+
+    space = SearchSpace()
+    # ① 对外同形：与原语同一套判定，无特判
+    assert space.arity('beta') == (3, 3), '宏应与原语同形地暴露 arity'
+    t = parse_expression('ts_mean(beta(CLOSE, VOLUME, 60), 10)')
+
+    # ② 宏级变异可寻址
+    ids = [(c.func.id, i) for c, i, _ in param_sites(t)]
+    assert ('beta', 0) in ids, f'宏节点应可被参数变异寻址: {ids}'
+    assert any(isinstance(n, ast.Call) and getattr(n.func, 'id', '') == 'beta'
+               for n in sites(t)), '宏节点应可被子树替换整体换掉'
+
+    # ③ 宏体不透明：beta 内部不暴露
+    assert ('ts_cov', 0) not in ids and ('ts_std', 0) not in ids, \
+        f'宏体应对外不透明（否则变异会撕裂 beta 语义）: {ids}'
+    assert len(ids) == 2, f'应只见 beta.d 与 ts_mean.d 两个位: {ids}'
+    opaque_fns = {n.func.id for n in walk_opaque_macros(t)
+                  if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)}
+    assert opaque_fns == {'ts_mean', 'beta'}, opaque_fns
+
+    # ④ 宏减层：beta 占 1 层，不按展开后多层算
+    from .parse import tree_depth
+    assert tree_depth(parse_expression('beta(CLOSE, VOLUME, 60)')) <= 3, \
+        '宏应显著减层（此前展开后实测 5 层，比裸 ts_cov 还深）'
     rng1, rng2 = random.Random(7), random.Random(7)
     s1 = [space.sample_params('ts_mean', rng1) for _ in range(20)]
     s2 = [space.sample_params('ts_mean', rng2) for _ in range(20)]

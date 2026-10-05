@@ -42,8 +42,43 @@ _COMMUTATIVE_CMPOPS = (ast.Eq, ast.NotEq)
 _COMMUTATIVE_BOOLOPS = (ast.And, ast.Or)
 
 
+def _expand_macro(node: ast.AST) -> ast.AST:
+    """返回宏节点的展开式副本；**非宏则原样返回入参**（纯函数，不改调用方的树）。
+
+    [新增] 2026-10-05。使 `canonical_key` 对宏「按展开式算键」，保住
+    `beta(...)` ≡ 其手写展开式的去重等价性（详见 canonical_key 说明）。
+    与 `compiler._build_call` 共用同一份形参替换口径 `_substitute`。
+    """
+    import copy
+    from .parse import _substitute
+    from .registry import FUNC_REGISTRY
+    if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)):
+        return node
+    spec = FUNC_REGISTRY.get(node.func.id)
+    if spec is None or not spec.is_macro:
+        return node
+    binding: Dict[str, ast.AST] = {}
+    for p, arg in zip(spec.params, node.args):
+        binding[p] = copy.deepcopy(arg)
+    for kw in node.keywords:
+        if kw.arg in spec.params:
+            binding[kw.arg] = copy.deepcopy(kw.value)
+    expanded = _substitute(copy.deepcopy(spec.template), binding)
+    ast.fix_missing_locations(expanded)
+    return expanded.body
+
+
 def canonical_key(node: ast.AST) -> str:
-    """表达式子树的规范键（交换律稳定；用于去重/监控/种子折叠）。"""
+    """表达式子树的规范键（交换律稳定；用于去重/监控/种子折叠）。
+
+    [新增] 2026-10-05 **宏按展开式算键**：parse 保留宏节点后（宏与原语同形，
+    便于外部算法统一写），若直接按宏名算键，则 `beta(...)` 与其手写展开式
+    会得到**两个不同的键** ⇒ 结构去重把它们当两个表达式（这正是 v2 的
+    行为，v3 此前靠「parse 期展开」天然规避）。现改为：遇宏节点先展开再算键，
+    **保住「宏 ≡ 其手写展开式」的等价性**（§3.3 对外等同效果）。
+    """
+    if isinstance(node, ast.Call):
+        node = _expand_macro(node)          # 宏 → 展开式（纯函数，见 _expand_macro）
     if isinstance(node, ast.Name):
         return node.id.upper()
     if isinstance(node, ast.Constant):

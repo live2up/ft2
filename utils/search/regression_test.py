@@ -1,4 +1,4 @@
-﻿# [临时] 2026-10-02 P2-35/E′ 入库回归用例（拟并入 regression_test.py 的等价物）
+# [临时] 2026-10-02 P2-35/E′ 入库回归用例（拟并入 regression_test.py 的等价物）
 # 这批断言已在 tmp/probe_failure_counter.py 跑通；此处逐条固化，
 # 保证「失败可观测性」本身不会退化（否则又会退回静默 -999）。
 import os, sys, warnings
@@ -231,13 +231,14 @@ def test_macro_seeds_parse_and_eval_with_v3():
     data = {'CLOSE': np.cumsum(rs.randn(250, 3) * 0.5, 0) + 50,
             'VOLUME': rs.rand(250, 3) * 1e6 + 1e5}
     for expr in f.sample(random.Random(0)):
-        tree = parse_expression(expr)              # 宏已注册 -> parse 即脱糖
-        r = eval_panel(tree, data)                 # 脱糖树可直接求值
+        tree = parse_expression(expr)              # 宏已注册 -> 树中保留宏节点
+        r = eval_panel(tree, data)                 # 编译期展开，求值链无宏路径
         assert r.shape == data['CLOSE'].shape, expr
-    # 展开树无宏节点（U1.6 的结构前提）
+    # [改写] 2026-10-05：宏脱糖由 parse 移到 compile，故 parse 后应见宏节点本身
+    #（旧断言 == ['ts_cov','ts_std'] 锁的是 parse 期展开这一被推翻的行为）。
+    # 端到端等价性由上面「逐个种子求值成功 + 形状正确」保证。
     from utils.ast.v3 import get_functions
-    assert get_functions(parse_expression('beta(CLOSE, VOLUME, 20)')) == \
-        ['ts_cov', 'ts_std']
+    assert get_functions(parse_expression('beta(CLOSE, VOLUME, 20)')) == ['beta']
 
 
 if __name__ == '__main__':

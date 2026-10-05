@@ -239,24 +239,39 @@ def _check_complexity(node: ast.AST, max_depth: int, max_nodes: int) -> None:
 
 def parse_expression(expr_str: str, *, max_depth: int = DEFAULT_MAX_DEPTH,
                      max_nodes: int = DEFAULT_MAX_NODES,
-                     _expand_macros: bool = True,
+                     _expand_macros: bool = False,
                      _macro_params: Optional[Tuple[str, ...]] = None
                      ) -> ast.Expression:
-    """解析 DSL 表达式 → 已展开、已过闸的 AST（v3 编译管线入口）。
+    """解析 DSL 表达式 → 已过闸的 AST（v3 编译管线入口）。
 
-    流程: ast.parse → [宏展开] → 安全白名单 → 契约闸（arity/字面量值域）
+    流程: ast.parse → 安全白名单 → 契约闸（arity/字面量值域）
           → 常量类型 → 复杂度上限。
-    返回的树**不含宏节点**（宏在展开期消失，求值链只有原语调用）。
 
-    _expand_macros/_macro_params 为注册宏体时的内部用法（宏体不展开宏、
-    形参视为占位符），外部勿传。
+    [重构] 2026-10-05 **宏在树中保留，脱糖推迟到编译期**（`_expand_macros`
+      默认 False）。此前 parse 期即展开，导致宏节点在下游完全不可见：
+        · GP/MCTS 的变异算子（subtree / param / logic / insert_condition）
+          **全都作用在树上**，宏消失 ⇒ 无法做宏级变异；
+        · `max_depth` 计的是展开后的深度（`beta` 实测 5 层，比裸 `ts_cov`
+          的 3 层还深）⇒ 宏本该「减层」的效果被完全抵消。
+      改为保留宏节点后，宏与原语**对外同形**：都是一个 `Call`，有 arity、
+      有标量槽 ⇒ 外部算法可统一写，无需为宏单开一套（宏 ≈ 可派生的原语）。
+
+      **展开时机移到 `compiler.compile_expr`**：编译器遇宏节点即查
+      `FuncSpec.template` 替换形参后编译 ⇒ **运行期仍无宏路径**（既有性能
+      结论不变），且数值与「parse 期展开」逐位一致（求值的是同一棵展开树）。
+
+      ⚠️ **树形与 v2 不同**（v2 展开、v3 保留宏节点）：数值 parity 不受影响，
+      但 `parse_expression` 返回的 AST 形状变了，已记为 §5.1 一条 D 差异。
+
+    _macro_params 为注册宏体时的内部用法（形参视为占位符），外部勿传。
     """
     try:
         tree = ast.parse(expr_str.strip(), mode='eval')
     except SyntaxError as e:
         raise DSLSyntaxError(f"语法错误: {e.msg}（位置 {e.offset}）") from e
     if _expand_macros and MACROS:
-        for _ in range(8):  # 展开不动点（宏体禁套宏，实际一轮完成）
+        # [兼容路径] 仅注册宏体时使用：展开已注册宏（宏体禁套宏，正常一轮完成）
+        for _ in range(8):
             before = ast.dump(tree)
             tree = _MacroExpander().visit(tree)
             ast.fix_missing_locations(tree)
