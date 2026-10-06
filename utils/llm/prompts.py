@@ -6,6 +6,10 @@ LLM 内核在 utils/llm 独立演进），核心逻辑不变：
   - SYSTEM 原语表动态同步自 utils.ast.v2.grammar_spec_compact()
   - GENERATE / MUTATE / EXPLAIN / FEEDBACK 四种场景
   - build_feedback_prompt 兼容裸元组 + 契约4 FeedbackSpec
+[调整] 2026-10-06 波一迁移：原语表来源 utils.ast.v2 → v3
+  （用户拍板「分两步真替代」）。函数同名直迁；v3 的语法出口**多一段
+  "Macro seeds"**（beta/ts_var 宏进表）——LLM prompt 文本因此与 v2 时代
+  不逐位一致，属预期（本模块是文本消费者，验收口径 = 功能等价）。
 
 原 [重构] 2026-07-10：SYSTEM 原语表改为动态同步自 grammar_spec_compact()，
 彻底消除与 ast.v2 FUNC_REGISTRY 的手工不同步，任何 v2 更新自动生效。
@@ -13,11 +17,12 @@ LLM 内核在 utils/llm 独立演进），核心逻辑不变：
 
 from typing import List, Optional
 
-from utils.ast.v2 import grammar_spec_compact
+# [调整] 2026-10-06 波一迁移：utils.ast.v2 → v3 同名直迁。
+from utils.ast.v3 import grammar_spec_compact
 from utils.search.llm_interface import FeedbackSpec
 
 # ════════════════════════════════════════════════════════════
-# 系统 Prompt — 角色/规范 (静态) + 原语表 (动态同步自 ast.v2)
+# 系统 Prompt — 角色/规范 (静态) + 原语表 (动态同步自 ast.v3)
 # ════════════════════════════════════════════════════════════
 
 _SYSTEM_HEAD = """你是一个量化因子生成器。你的任务是生成多因子截面排名表达式，用于股票/行业轮动策略。
@@ -28,7 +33,7 @@ _SYSTEM_HEAD = """你是一个量化因子生成器。你的任务是生成多�
 
 表达式使用纯 Python 中缀语法。注意区分大小写。
 
-## 可用原语（自动同步自 ast.v2 — FUNC_REGISTRY / 变量注册表）
+## 可用原语（自动同步自 ast.v3 — FUNC_REGISTRY / 变量注册表）
 
 > 以下原语表由代码自动生成, 与表达式引擎完全一致。不要使用表中未列出的函数或变量。
 
@@ -72,7 +77,7 @@ _SYSTEM_TAIL = """## 因子表达式规范
 cs_rank(ts_roc(CLOSE, 20))  # 20日动量截面排名
 """
 
-# 动态拼接: 原语表取自 ast.v2, 保证与引擎完全一致
+# 动态拼接: 原语表取自 ast.v3, 保证与引擎完全一致
 SYSTEM = _SYSTEM_HEAD + grammar_spec_compact() + _SYSTEM_TAIL
 
 # ════════════════════════════════════════════════════════════

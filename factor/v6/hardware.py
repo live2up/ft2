@@ -34,5 +34,8 @@ def make_evaluator(data):
     """
     def evaluator(tree):
         # [收口] 2026-09-30 平行包装类 _ExpressionFromAST 硬删除 → 基类 tree 入口
-        return FactorExpression.from_tree(tree).evaluate(data)
+        # [调整] 2026-10-06 波一迁移：v3 AstExpression 无 from_tree 类方法
+        #   （U2 迁移表「v2 独有需对账」项），等价写法 = 构造函数直接收
+        #   ast.Expression（v3 spec.AstExpression.__init__ 原生支持）。
+        return FactorExpression(tree).evaluate(data)
     return evaluator

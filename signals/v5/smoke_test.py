@@ -19,15 +19,17 @@ print("\n[1] 导入测试")
 from signals.v5 import Expression, SigEngine, stateful_signal
 print("    ✅ from signals.v5 import Expression, SigEngine, stateful_signal")
 
-from utils.ast.v2 import register_function, FUNC_REGISTRY
-print("    ✅ from utils.ast.v2 import register_function, FUNC_REGISTRY")
+# [调整] 2026-10-06 波一迁移：求值引擎换源 v3（同名直迁）。
+from utils.ast.v3 import register_function, FUNC_REGISTRY
+print("    ✅ from utils.ast.v3 import register_function, FUNC_REGISTRY")
 
 # 2. 表达式解析测试
 print("\n[2] 表达式解析测试")
 expr = Expression("ts_roc(CLOSE, 5) > 0 and ts_zscore(amt_ratio(AMOUNT,5,20), 60) > 0")
 print(f"    expr.variables = {expr.variables}")
 print(f"    expr.functions = {expr.functions}")
-print(f"    expr.complexity = {expr.complexity}")
+# [调整] 2026-10-06 波一迁移：v3 属性名 complexity → node_count（同语义）。
+print(f"    expr.node_count = {expr.node_count}")
 assert 'CLOSE' in expr.variables
 assert 'ts_roc' in expr.functions
 print("    ✅ 解析+自省正常")

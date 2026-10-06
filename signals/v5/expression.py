@@ -1,17 +1,21 @@
 """
-signals/v5/expression.py — 择时信号表达式 (直连 utils.ast.v2)
+signals/v5/expression.py — 择时信号表达式 (直连 utils.ast.v3)
 
 [v5] 2026-07-10 从 v4 迁移，移除兼容重导出，直接导入 ast.v2。
+[调整] 2026-10-06 波一迁移：求值引擎由 utils.ast.v2 切到 v3
+  （用户拍板「分两步真替代」，v3 主线化）。同名直迁，零行为变化 ——
+  parity 由 utils/ast/v3/regression_test.py（v2↔v3 逐位比对）锁定。
 """
 import ast
 import pandas as pd
 import numpy as np
 from typing import Dict, List
 
-from utils.ast.v2 import AstExpression
-from utils.ast.v2 import evaluate
+from utils.ast.v3 import AstExpression
+from utils.ast.v3 import evaluate
 # [收口] 2026-09-28 求值路径迁移至 eval_panel 门面；CsResolver 降级为门面内部策略
-from utils.ast.v2 import normalize_data_keys, eval_panel
+# [调整] 2026-10-06 波一迁移：v2 → v3 同名直迁。
+from utils.ast.v3 import normalize_data_keys, eval_panel
 
 
 class Expression(AstExpression):
@@ -34,16 +38,20 @@ class Expression(AstExpression):
             pd.Series, index 对齐 data，值 >0 做多
         """
         data_dict = _build_data_dict(data, self.variables, extra_features)
-        result = evaluate(self._tree, data_dict)
+        # [调整] 2026-10-06 波一迁移：v3 AstExpression 的树属性名
+        #   `_tree` → `tree`（同为 ast.Expression 容器）。
+        result = evaluate(self.tree, data_dict)
         if result.size == 1:
             result = np.full(len(data), result.item())
         result = result.flatten()
         # 对齐索引：若 result 短于 data，对齐到 data 尾部
+        # [调整] 2026-10-06 波一迁移：v3 AstExpression 无 `.name` 属性（v2
+        #   默认 = 表达式串前 60 字符），改由 `.expr` 派生同语义值。
         if len(result) < len(data):
             offset = len(data) - len(result)
-            return pd.Series(result, index=data.index[offset:], name=self.name)
+            return pd.Series(result, index=data.index[offset:], name=self.expr[:60])
         return pd.Series(result[:len(data)],
-                        index=data.index[:len(result)], name=self.name)
+                        index=data.index[:len(result)], name=self.expr[:60])
 
     def evaluate_panel(self, assets: Dict[str, pd.DataFrame],
                        ranked: bool = False) -> pd.DataFrame:
@@ -96,7 +104,7 @@ class Expression(AstExpression):
                     mat[:, j] = np.asarray(arr, dtype=float)[idx[sym]]
             panel_data[var_upper] = mat
 
-        out = eval_panel(self._tree, panel_data, ranked=ranked)
+        out = eval_panel(self.tree, panel_data, ranked=ranked)
         return pd.DataFrame(out, index=dates, columns=symbols)
 
 

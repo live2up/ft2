@@ -27,7 +27,11 @@ from dataclasses import dataclass, field, asdict
 from typing import Any, Dict, List, Optional
 
 from utils.ast.signature import SubtreeHasher
-from utils.ast.v2 import parse_expression, ast_depth, ast_node_count
+# [调整] 2026-10-06 波一迁移：utils.ast.v2 → v3。
+#   改名：ast_depth→tree_depth、ast_node_count→tree_node_count；
+#   口径修正：v2 的 ast_* 会自动剥 ast.Expression 包装（tree.body），
+#   v3 的 tree_* 不剥 ⇒ 传 tree.body 保持原深度/节点数口径（少算会 +1）。
+from utils.ast.v3 import parse_expression, tree_depth, tree_node_count
 from utils.search.archive import ExpressionArchive, ExpressionRecord, InMemoryArchive
 from utils.search.llm_interface import LLMProvider, FeedbackSpec, ALIVE, DEAD
 from utils.search.report import SearchReport
@@ -151,8 +155,8 @@ class LLMEngine:
             expression=expr_str,
             parent_sigs=(),
             edge='generate',
-            depth=int(ast_depth(tree)),
-            node_count=int(ast_node_count(tree)),
+            depth=int(tree_depth(tree.body)),
+            node_count=int(tree_node_count(tree.body)),
             fitness=score,
             metric=self.metric,
             source=self.source,
