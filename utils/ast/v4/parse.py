@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """
-utils/ast/v31/parse.py — 编译管线前段：parse(借 ast 前端) → 契约闸 → lowering 到 IR
+utils/ast/v4/parse.py — 编译管线前段：parse(借 ast 前端) → 契约闸 → lowering 到 IR
 =============================================================================
-[新增] 2026-10-06 astv31 阶段 1。
+[新增] 2026-10-06 astv4 阶段 1。
 
 三层分工（拍板 D1=① 的分层落地，见 ir.py 头注释）:
   表面语法  人/LLM 写的 Python 表达式子集（不变，存量资产零迁移）
@@ -21,7 +21,7 @@ utils/ast/v31/parse.py — 编译管线前段：parse(借 ast 前端) → 契约
 
 与 v3 的差异（记录在案，parity 验收不含这些口径）:
   · 返回值类型 ast.Expression → IR Node（消费端 stage 3 适配）
-  · 删除 `_expand_macros` 参数（v3 中无消费方的兼容路径；v31 注册宏体的
+  · 删除 `_expand_macros` 参数（v3 中无消费方的兼容路径；v4 注册宏体的
     套宏检查走 registry 的 ast 预扫 + IR walk 双闸，不需要 ast 展开器）
 """
 from __future__ import annotations
@@ -275,7 +275,7 @@ def _lower(node: ast.AST) -> Node:
 
 def _substitute(node: Node, binding: Dict[str, Node]) -> Node:
     """宏模板形参替换（**纯函数**——IR frozen，实参子树共享即安全，
-    v3 的 deepcopy 防污染在 v31 结构性不需要）。"""
+    v3 的 deepcopy 防污染在 v4 结构性不需要）。"""
     if isinstance(node, Var) and node.name in binding:
         return binding[node.name]
     if isinstance(node, Call) and node.args:
@@ -304,7 +304,7 @@ def _expand_macro(node: Call) -> Node:
 def parse_expression(expr_str: str, *, max_depth: int = DEFAULT_MAX_DEPTH,
                      max_nodes: int = DEFAULT_MAX_NODES,
                      _macro_params: Optional[Tuple[str, ...]] = None) -> Node:
-    """解析 DSL 表达式 → 已过闸的 IR（astv31 编译管线入口）。
+    """解析 DSL 表达式 → 已过闸的 IR（astv4 编译管线入口）。
 
     流程: ast.parse → 安全闸（白名单/常量/变量/Call 契约）→ 复杂度闸
           → lowering（算子归约 + 关键字归位）→ IR。
@@ -335,7 +335,7 @@ def get_variables(node: Node) -> List[str]:
     """表达式引用的变量名（大写、去重、排序；排除安全常量名）。
 
     IR 无「Call.func 位置的 Name」歧义（函数名是 Call 的 str 字段），
-    因此 v3 的 func_names 排除逻辑在 v31 结构性不需要。
+    因此 v3 的 func_names 排除逻辑在 v4 结构性不需要。
     """
     out = {v.name.upper() for v in _walk_all(node)
            if isinstance(v, Var) and v.name not in SAFE_CONSTANTS}

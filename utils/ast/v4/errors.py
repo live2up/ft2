@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """
-utils/ast/v31/errors.py — 统一契约异常族（v31）
+utils/ast/v4/errors.py — 统一契约异常族（v4）
 =============================================================================
-[新增] 2026-10-06 astv31 阶段 1。语义与 v3 errors.py 完全一致（搬用，
+[新增] 2026-10-06 astv4 阶段 1。语义与 v3 errors.py 完全一致（搬用，
 一行不改数值/分类口径）：DSLError 单一基类 + 四个语义子类，外部
 `except DSLError` 一网打尽。
 
@@ -25,7 +25,7 @@ __all__ = [
 
 
 class DSLError(Exception):
-    """v31 DSL 契约异常基类 —— 语法/安全/参数/范围四类违约的共同祖先。"""
+    """v4 DSL 契约异常基类 —— 语法/安全/参数/范围四类违约的共同祖先。"""
 
 
 class DSLSyntaxError(DSLError):

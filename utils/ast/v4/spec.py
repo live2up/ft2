@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """
-utils/ast/v31/spec.py — 表达式门面对象 + LLM 语法出口
+utils/ast/v4/spec.py — 表达式门面对象 + LLM 语法出口
 =============================================================================
-[新增] 2026-10-06 astv31 阶段 1。AstExpression 与 v3 同名同核心方法
+[新增] 2026-10-06 astv4 阶段 1。AstExpression 与 v3 同名同核心方法
 （evaluate / evaluate_ranked），差异:
 
   · tree 是 **IR Node**（v3 是 ast.Expression）——stage 3 消费端适配点
@@ -30,7 +30,7 @@ __all__ = ['AstExpression', 'grammar_spec_compact',
 
 
 class AstExpression:
-    """v31 表达式门面对象：解析一次，多路求值 + 结构自省 + 手术。
+    """v4 表达式门面对象：解析一次，多路求值 + 结构自省 + 手术。
 
     Examples:
         >>> f = AstExpression('cs_rank(ts_roc(CLOSE, 20))')
@@ -129,7 +129,7 @@ class AstExpression:
 
 def grammar_spec_compact() -> str:
     """生成 LLM 语法说明（函数分类 + 宏槽声明 + 变量分类 + 算子语法）。"""
-    lines = ['# AST DSL Compact Grammar (v31)', '', '## Syntax',
+    lines = ['# AST DSL Compact Grammar (v4)', '', '## Syntax',
              'Python infix: + - * / // % ** > < >= <= == != and or not, '
              'a if cond else b',
              'Functions: func(arg1, arg2, kw=val)（kw 在 lowering 期归位）',

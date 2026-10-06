@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """
-utils/ast/v31/registry.py — 声明层（冻结 dataclass + 事实出口 + 造树原语）
+utils/ast/v4/registry.py — 声明层（冻结 dataclass + 事实出口 + 造树原语）
 =============================================================================
-[新增] 2026-10-06 astv31 阶段 1。语义与 v3 registry 同源（Slot/validate_slot/
+[新增] 2026-10-06 astv4 阶段 1。语义与 v3 registry 同源（Slot/validate_slot/
 装载/注册闸逐行对齐），四处结构性差异:
 
   ① 宏模板载体 ast → **IR Node**（拍板 D9=①：T1/T2/T3 原样搬用，
@@ -11,8 +11,8 @@ utils/ast/v31/registry.py — 声明层（冻结 dataclass + 事实出口 + 造�
   ② 造树原语 make_var/make_const/make_call 产出 **IR 节点**（v3 产 ast）
   ③ **SearchSpace 拆分为事实/策略**（拍板 D7=①，配套 Y2）:
     v3 SearchSpace 的采样出口（sample_call/sample_params/resample_slot/
-    sample_function/build_call）**不在 v31** —— 采样器由 `utils/search`
-    直读 `utils/ast/core` 声明数据实现（阶段 3）；v31 只保留事实面
+    sample_function/build_call）**不在 v4** —— 采样器由 `utils/search`
+    直读 `utils/ast/core` 声明数据实现（阶段 3）；v4 只保留事实面
     `ScopeFacts`（arity/slots/siblings/check_call/violations/check）。
     rng 消耗顺序契约（v3 `_build_call_args` 口径）随迁 search，Y4。
   ④ **算子名保留**: 'add'…'ifelse' 等（ir.OPERATORS）在注册期即拒绝
@@ -35,7 +35,7 @@ import numpy as np
 from .errors import DSLError, DSLParamError, ScopeError
 from .ir import Node, Var, Const, Call, is_operator
 
-# ── 版本中立原语层（内核 + 声明数据；v31 是 core 的第三代消费引擎）──
+# ── 版本中立原语层（内核 + 声明数据；v4 是 core 的第三代消费引擎）──
 from utils.ast.core import (
     DECLARATIONS, VARIABLES, BETA_MACRO, TS_VAR_MACRO,
     VALID_FUNC_CATEGORIES, resolve_primitive,
@@ -118,7 +118,7 @@ class FuncSpec:
     slots: Tuple[Slot, ...] = ()
     sig_arity: Optional[Tuple[int, int]] = None
     # ── 宏形态专用（原语恒为 None / ()）──
-    template: Optional[Node] = None      # [v31] 参数化 IR（形参 = Var 占位符）
+    template: Optional[Node] = None      # [v4] 参数化 IR（形参 = Var 占位符）
     params: Tuple[str, ...] = ()
     # ── D5=① 输出类型事实标注（numeric/predicate；core 未提供时 None）──
     out_kind: Optional[str] = None
@@ -305,14 +305,14 @@ def _make_func_spec(name: str, func: Callable, category: str, *,
                     out_kind: Optional[str] = None) -> FuncSpec:
     """FuncSpec 工厂（声明↔实现对账，与 v3 同；新增算子名保留闸）。
 
-    [v31 新增] 算子名保留: 'add'/'ifelse' 等是 IR 归约算子，注册为原语会
+    [v4 新增] 算子名保留: 'add'/'ifelse' 等是 IR 归约算子，注册为原语会
     与 lowering 映射撞名（一个语义一个名字，注册期即拒）。
     """
     if not _NAME_RE.match(name):
         raise DSLError(f"函数名 '{name}' 不合法（需 snake_case 小写开头）")
     if is_operator(name):
         raise DSLError(
-            f"函数名 '{name}' 是 v31 保留算子名（+ - * / // % ** 比较 and/or/not "
+            f"函数名 '{name}' 是 v4 保留算子名（+ - * / // % ** 比较 and/or/not "
             f"三元 lowering 后的内部名），请换一个原语名")
     if category not in VALID_FUNC_CATEGORIES:
         raise DSLError(
@@ -401,7 +401,7 @@ def _macro_spec(name: str, params: Tuple[str, ...], body: str, *,
     if not _NAME_RE.match(name):
         raise DSLError(f"宏名 '{name}' 不合法（需 snake_case 小写开头）")
     if is_operator(name):
-        raise DSLError(f"宏名 '{name}' 是 v31 保留算子名，不能注册为宏")
+        raise DSLError(f"宏名 '{name}' 是 v4 保留算子名，不能注册为宏")
     if name in CALLABLES:
         raise DSLError(f"宏名 '{name}' 与原语冲突")
     if category not in VALID_FUNC_CATEGORIES:
@@ -596,7 +596,7 @@ def make_call(name: str, args: list, keywords: dict = None) -> Call:
 class ScopeFacts:
     """由声明编译的范围事实（函数白名单 + 变量闭集 + arity/槽/校验）。
 
-    [设计] v31 把 v3 SearchSpace 拆成事实（本类）与策略（采样，迁
+    [设计] v4 把 v3 SearchSpace 拆成事实（本类）与策略（采样，迁
     `utils/search` 直读 core 声明，阶段 3）。本类**无采样、无 rng**；
     引擎承诺事实可查，不承诺采样分布（C3 策略不内置）。
 

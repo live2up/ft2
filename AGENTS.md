@@ -15,28 +15,36 @@
 | GP 遗传编程（v51 组件化引擎） | `utils/gp/AI.md` |
 | MCTS 蒙特卡洛树搜索（v2 统一架构） | `utils/mcts/mcts架构.md` |
 | 搜索契约 / orchestrator 编排 / 因子归档 | `utils/search/__init__.py` + `utils/search/规范架构.md` |
-| DSL 原语 / AST 解析 / 变量注册 / **AST 引擎（v3 即将转主线）** | `utils/ast/AI.md`（顶层导航：共享件/v3/冻结边界）+ `utils/ast/v2/AI.md`（**v2 手册**）+ `utils/ast/v3/__init__.py` |
-| 原语声明数据 / numba 内核（**v3 及未来引擎**；v2 自 2026-10-06 起自带 `v2/functions.py`） | `utils/ast/core/declarations.py` + `utils/ast/core/__init__.py` |
+| DSL 原语 / AST 解析 / 变量注册 / **AST 引擎（主线 v4）** | `utils/ast/AI.md`（顶层导航：共享件/v3/v4/冻结边界）+ `utils/ast/v2/AI.md`（**v2 手册**）+ `utils/ast/v4/__init__.py` |
+| 原语声明数据 / numba 内核（**v3/v4 及未来引擎**；v2 自 2026-10-06 起自带 `v2/functions.py`） | `utils/ast/core/declarations.py` + `utils/ast/core/__init__.py` |
 | 多模块交叉（如 信号回测→报告输出） | 按依赖顺序读取多个 AI.md |
 
 > `utils/` 各子模块（gp/mcts/search/ast）均有独立文档。
-> **新探索统一走 v6 评估硬件 + v51 GP / v2 MCTS + AST v3**；GP v5/v6 与 MCTS v1 冻结仅维护兼容，GP v4 已归档、GP v3 已删除（此处版本号均指 GP/MCTS 家族，与 AST v3 无关）。
+> **新探索统一走 v6 评估硬件 + v51 GP / v2 MCTS + AST v4**；GP v5/v6 与 MCTS v1 冻结仅维护兼容，GP v4 已归档、GP v3 已删除（此处版本号均指 GP/MCTS 家族，与 AST v4 无关）。
 
-### AST 引擎双轨状态（2026-10-04 定）
+### AST 引擎三轨状态（2026-10-06 更新）
 
-| | `utils/ast/v2` | `utils/ast/v3` |
-|---|---|---|
-| 定位 | **冻结保留**（求值逐位一致，parity 红线锁定） | **即将转入主线** |
-| 求值模型 | 每列一次 AST 递归解释 | 每表达式编译一次闭包链，N 列共享 |
-| 宏 | 求值期特殊路径 | parse 期展开为普通子树（求值链无宏节点） |
-| 声明 | `FunctionSpec` 可变、9 处解读点 | frozen dataclass + `SearchSpace` 单一出口 |
-| 错误 | 三足鼎立 | 单一基类 `DSLError` |
-| 手术面 | 无（消费端直取 `surgery.py` 私有名） | `v3/node_ops.py` 公共契约面 |
+> **版本号语义（2026-10-06 定）**：**表示换代 ⇒ 主版本号；能力/口径演进 ⇒ 次版本号**。
+> v3 → v4 换的是"树是什么、怎么被寻址"（表示层）⇒ 故为主版本；v4 内部的
+> E-c / 采样器 / 类型化等不动表示 ⇒ 走 v4.x。
 
-- **新代码 / 新探索一律写 v3**：`from utils.ast.v3 import ...`（经顶层契约面；`v3/<子模块>` 属内部实现，随版本变动）。
-- **消费端尚未迁移，属已知待办**：`gp/v51` · `mcts/v2` · `factor/v6` · `signals/v5` 仍 import v2 —— 迁移刻意后置（两搜索引擎后续还要大改）。**不要在它们仍连 v2 时替它们改**，新写的消费端代码才走 v3。
-- **版本中立资产在 `utils/ast/core`**（numba 内核 + 原语声明 + 变量 + 宏数据）—— **引擎可换代，原语不换代**。新增原语改 `core/declarations.py`，**只对 v3 及未来引擎生效**；**v2 自 2026-10-06 起自我封闭**：用自带的 `utils/ast/v2/functions.py`（分家时代码区与 core 逐字节一致），不再共享内核，要同步须显式决策。
-- **求值逐位一致由回归锁定**：`utils/ast/v3/regression_test.py`（含 v2↔v3 `tobytes` 对比）。改 v3 求值语义必须先跑它。
+| | `utils/ast/v2` | `utils/ast/v3` | `utils/ast/v4` |
+|---|---|---|---|
+| 定位 | **冻结保留**（求值逐位一致，parity 红线锁定） | **parity 锚**（v4 的对照基准；无消费端迁移，待日落） | **主线**（2026-10-06 由 v31 更名；阶段 1 已建成） |
+| 树类型 | `ast.Expression` | `ast.Expression` | **自有 frozen IR**（`Var/Const/Call/Hole`） |
+| 求值模型 | 每列一次 AST 递归解释 | 每表达式编译一次闭包链，N 列共享 | 同 v3（IR 闭包；阶段 1 逐位镜像） |
+| cs_* 机制 | 求值期树改写（deepcopy + NodeTransformer） | 编译期提升（`_CSHoister`） | 阶段 1 镜像 v3；阶段 2 E-c 改面板原生 |
+| 宏 | 求值期特殊路径 | 注册表 template（树中保留），compile 期展开 | 同 v3；展开源 `parse._substitute` 与 signature 共用 |
+| 声明 | `FunctionSpec` 可变、9 处解读点 | frozen dataclass + `SearchSpace` 六出口（含 rng） | frozen dataclass + **`ScopeFacts` 只出事实**（采样迁 `utils/search`，阶段 3） |
+| 错误 | 三足鼎立 | 单一基类 `DSLError` | 同 v3（搬用） |
+| 手术面 | 无（消费端直取 `surgery.py` 私有名） | `v3/node_ops.py`（就地改，返回 bool） | `v4/surgery.py`（纯函数 + 路径寻址，返回新树） |
+| 入库回归 | `v2/regression_test.py`（44 项） | `v3/regression_test.py`（48 项，含 v2↔v3 tobytes） | ⚠️ **暂无**（仅 `tmp/test_v4_parity.py` 探针，待转正） |
+
+- **新代码 / 新探索一律写 v4**：`from utils.ast.v4 import ...`（经顶层契约面；`v4/<子模块>` 属内部实现，随版本变动）。**v3 不再接收新代码**（保留为 parity 锚）。
+- **消费端尚未迁移，属已知待办**：`gp/v51` · `mcts/v2` · `factor/v6` · `signals/v5` 仍 import v2 —— 迁移刻意后置。**v3 的消费端迁移（U2）已随 v4 立项作废**，将来直迁 v4。**不要在它们仍连 v2 时替它们改**。
+- **v4 前置未完成（迁移前必修）**：① `printer` 的 `to_ast`/算子名表缺陷（含算子即 `KeyError`；`and`→`or` 静默反转；`not x` 投影成 `__op_not(x)`；`**` 左结合丢失）② 入库回归缺失 ③ `ScopeFacts` 零消费者（采样器未落 `utils/search`）④ 契约面未冻结、无 `v4/AI.md`。
+- **版本中立资产在 `utils/ast/core`**（numba 内核 + 原语声明 + 变量 + 宏数据）—— **引擎可换代，原语不换代**。新增原语改 `core/declarations.py`，**只对 v3/v4 及未来引擎生效**；**v2 自 2026-10-06 起自我封闭**：用自带的 `utils/ast/v2/functions.py`（分家时代码区与 core 逐字节一致），不再共享内核，要同步须显式决策。
+- **求值逐位一致由回归锁定**：`utils/ast/v3/regression_test.py`（含 v2↔v3 `tobytes` 对比）。改 v3 求值语义必须先跑它；**v4 尚无入库回归**（见上方前置清单 ②）。
 - **v2 独立性（2026-10-06 定）**：`utils/ast/v2` 生产代码**零包外依赖** —— 内核自带（`v2/functions.py`），`utils/ast/__init__.py` 的 `.signature` 再导出已删（零消费的死条目）。**判据**：`import utils.ast.v2` 不应连带任何包外 ft2 模块。**不要**为"方便"把共享件再导出回顶层、或让 v2 生产代码 import 包外；v2 回归另有 **2 处已登记**的跨模块依赖（`utils.ast.constraints` / `utils.gp.v51`，见 `v2/regression_test.py` 文件头登记块），那是刻意保留、不是可顺手补的缺口。
 - **⛔ v2 冻结口径（2026-10-06 用户明确）**：**astv2 处于冻结阶段，不接受任何改动** —— **含注释与文档级**（此前对 v2 的改动被用户点名为"太激进"）。新需求一律落 **v3 / `core/` / 顶层文档**；确需动 v2 时**必须先获得用户明确指示**，并在提交信息里登记"改了什么、为什么非改不可"。2026-10-06 的两批 v2 触碰（内核回迁 `9402410`、依赖登记）是**冻结口径确立前的最后一批**。
 
@@ -83,8 +91,8 @@ from utils.search import (
 )
 from utils.search import orchestrator  # relay() GP↔MCTS 互喂种子
 
-# ── DSL 基础设施（消费端一律经 utils.ast.v3 顶层 — 版本契约面） ──
-from utils.ast.v3 import (
+# ── DSL 基础设施（消费端一律经 utils.ast.v4 顶层 — 版本契约面） ──
+from utils.ast.v4 import (
     parse_expression, eval_panel, register_function, register_variable,
     register_macro, AstExpression, SearchSpace,
 )
@@ -177,7 +185,7 @@ def stateful_engine(data, buy, sell):
 
 ### 4. 能主线就用主线
 
-ft2 已有功能的不要手写。主线版本：`core`（v3）、`signals.v5`、`factor.v6`、`utils.gp.v51`、`utils.mcts.v2`、`utils.ast.v3`。
+ft2 已有功能的不要手写。主线版本：`core`（v3）、`signals.v5`、`factor.v6`、`utils.gp.v51`、`utils.mcts.v2`、`utils.ast.v4`。
 
 ```python
 # 好 — 用现成函数
@@ -203,7 +211,7 @@ from signals.v5 import stateful_signal, SigEngine
 from factor.v6 import FacEngine, FactorExpression
 from utils.gp.v51 import GPEngineV51
 from utils.mcts.v2 import MCTSEngine
-from utils.ast.v3 import parse_expression, eval_panel, AstExpression
+from utils.ast.v4 import parse_expression, eval_panel, AstExpression
 from utils.search import SeedSpec, SearchReport, ExpressionRecord, InMemoryArchive
 
 # 坏 — 多层 import 跳转
@@ -211,25 +219,25 @@ from signals.v5.expression import stateful_signal
 from signals.v5.engine import SigEngine
 from factor.v6.expression import FactorExpression
 from utils.gp.v51.engine import GPEngineV51
-from utils.ast.v3.dsl import parse_expression
+from utils.ast.v4.parse import parse_expression
 ```
 
-**AST 版本边界（2026-10-04 更新）**：AST 引擎消费端**一律经 `utils.ast.v3` 顶层**导入——`v3/__init__.py` 是版本契约面，`v3/<子模块>`（parse / compiler / registry / node_ops / signature / spec）属内部实现，随版本变动。
+**AST 版本边界（2026-10-06 更新）**：AST 引擎消费端**一律经 `utils.ast.v4` 顶层**导入——`v4/__init__.py` 是版本契约面，`v4/<子模块>`（parse / compile / registry / printer / surgery / signature / spec）属内部实现，随版本变动。**v3 为 parity 锚，新代码不写 v3**。
 唯一例外：需触碰**私有件**的内部测试，可走子模块路径。
 **新代码不得再 import v2**；`v2` 已冻结，其顶层路径仅供尚未迁移的旧消费端（`gp/v51`·`mcts/v2`·`factor`·`signals`）继续使用。
 
 ```python
-# 好 — 顶层版本契约面（未来切 v4 只改此处一处）
-from utils.ast.v3 import parse_expression, eval_panel, SearchSpace
+# 好 — 顶层版本契约面（切下一代只改此处一处）
+from utils.ast.v4 import parse_expression, eval_panel, ScopeFacts
 
 # 坏 — 子模块深路径（内部实现的物理布局）
-from utils.ast.v3.parse import parse_expression
+from utils.ast.v4.parse import parse_expression
 
 # 坏 — 新代码 import 冻结的 v2
 from utils.ast.v2 import parse_expression
 ```
 
-### 7. 声明解读权归引擎（2026-10-04，AST v3 消费面铁律）
+### 7. 声明解读权归引擎（2026-10-04 定，AST v3 消费面铁律；v4 对应面见节末注）
 
 **消费端不许自己读 `FuncSpec` 字段推导采样**。一律经 `SearchSpace` 六出口：
 
@@ -243,6 +251,8 @@ from utils.ast.v2 import parse_expression
 | 范围验证 | `space.check(tree)` / `violations(tree)` | 自己判变量闭集 / diagnostic 隔离 |
 
 手术面同理：改树用 `v3/node_ops`（`sites` / `param_sites` / `replace` / `simplify`），**不要** import `utils/ast/surgery.py` 的私有名（那是旧消费端过渡件，见 `utils/ast/AI.md`）。
+
+> **v4 对应面（2026-10-06）**：v4 的手术面是 `v4/surgery.py`（`sites` / `param_sites` / `replace` / `swap` / `prune` / `mask` / `simplify`）——**纯函数 + 路径寻址，返回新树**（v3 是就地改、返回 bool）；事实面由 `ScopeFacts` 出（**无采样、无 rng**），采样器落 `utils/search`（阶段 3）。上面的 `SearchSpace` 六出口是 **v3 专属**。
 
 **`sample_call` 的 rng 消耗顺序是兼容基线**（`data_vars`不耗rng → 数据子树 → 标量槽），与旧 `gp/v51/tree_gen.py:_build_call_args` 逐行一致 —— 改它等同破坏同 seed 复现，属破坏性变更。
 

@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """
-utils/ast/v31/surgery.py — IR 手术原语（纯函数 · 路径寻址 · 全公共名）
+utils/ast/v4/surgery.py — IR 手术原语（纯函数 · 路径寻址 · 全公共名）
 =============================================================================
-[新增] 2026-10-06 astv31 阶段 1（拍板 R6：v3 node_ops 搬用并补 swap/prune/mask）。
+[新增] 2026-10-06 astv4 阶段 1（拍板 R6：v3 node_ops 搬用并补 swap/prune/mask）。
 
 与 v3 node_ops 的三处结构性差异（IR 本性使然）:
   ① **纯函数**: IR frozen ⇒ replace/swap/prune/mask/simplify 全部返回**新树**，
@@ -11,7 +11,7 @@ utils/ast/v31/surgery.py — IR 手术原语（纯函数 · 路径寻址 · 全�
     结构相同子树共享身份，按 id 寻址有歧义；路径无歧义且是纯数据
     （可入档/可序列化，谱系库友好）
   ③ **无函数名位**: Call.name 是 str 字段，v3「Call.func 名称位不可换」
-    护栏在 v31 结构性不需要
+    护栏在 v4 结构性不需要
 
 护栏（继承 v3 语义）: 标量参数位只接受数值 Const（bool 不算）——
 `replace` 命中参数位且 new 非数值 Const 时返回原树（False 语义改为
@@ -188,7 +188,7 @@ def swap(tree: Node, p1: Path, p2: Path) -> Node:
 def prune(tree: Node, path: Path, terminal: Optional[Node] = None) -> Node:
     """剪枝: 把 path 子树替换为终端节点（默认 Var('CLOSE')）。
 
-    terminal 为 None 时取 Var('CLOSE')（v31 的 GP 缺省嫁接终端与 v3 造树
+    terminal 为 None 时取 Var('CLOSE')（v4 的 GP 缺省嫁接终端与 v3 造树
     默认一致）；标量位剪枝请显式给 Const（参数位只收数值 Const）。
     """
     if terminal is None:
