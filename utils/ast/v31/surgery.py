@@ -1,0 +1,238 @@
+# -*- coding: utf-8 -*-
+"""
+utils/ast/v31/surgery.py — IR 手术原语（纯函数 · 路径寻址 · 全公共名）
+=============================================================================
+[新增] 2026-10-06 astv31 阶段 1（拍板 R6：v3 node_ops 搬用并补 swap/prune/mask）。
+
+与 v3 node_ops 的三处结构性差异（IR 本性使然）:
+  ① **纯函数**: IR frozen ⇒ replace/swap/prune/mask/simplify 全部返回**新树**，
+    旧树永不改变（可安全共享/缓存；v3 的就地改写 + deepcopy 防污染整类消失）
+  ② **路径寻址**: Path = Call.args 下标元组（root = ()）——interning 下
+    结构相同子树共享身份，按 id 寻址有歧义；路径无歧义且是纯数据
+    （可入档/可序列化，谱系库友好）
+  ③ **无函数名位**: Call.name 是 str 字段，v3「Call.func 名称位不可换」
+    护栏在 v31 结构性不需要
+
+护栏（继承 v3 语义）: 标量参数位只接受数值 Const（bool 不算）——
+`replace` 命中参数位且 new 非数值 Const 时返回原树（False 语义改为
+返回 None，见各函数 docstring）。
+
+Path 寻址约定: 根 = ()；Call 的第 i 个实参 = path + (i,)。
+sites/param_sites 返回 Path 列表（确定性顺序: 左→右 DFS）。
+"""
+from __future__ import annotations
+
+from typing import Callable, List, Optional, Tuple
+
+from .errors import DSLError
+from .ir import Node, Var, Const, Call, Hole, walk, walk_opaque_macros, same
+
+__all__ = [
+    'Path', 'get', 'sites', 'param_sites',
+    'replace', 'swap', 'prune', 'mask', 'simplify',
+]
+
+Path = Tuple[int, ...]
+Guard = Callable[[Call, int], bool]   # (parent_call, arg_index) -> True=禁止
+
+
+# ============================================================
+# 路径寻址原语
+# ============================================================
+
+def get(tree: Node, path: Path) -> Node:
+    """取 path 处的子树（空路径 = 根本身）。"""
+    node = tree
+    for i in path:
+        if not isinstance(node, Call) or not (0 <= i < len(node.args)):
+            raise DSLError(f"无效路径 {path}: 位置 {i} 不存在")
+        node = node.args[i]
+    return node
+
+
+def _rebuild(node: Node, path: Path, new: Node) -> Node:
+    """纯函数替换: 返回 path 处换为 new 的新树（路径沿途重建，子树共享）。"""
+    if not path:
+        return new
+    i = path[0]
+    if not isinstance(node, Call) or not (0 <= i < len(node.args)):
+        raise DSLError(f"无效路径 {path}: 位置 {i} 不存在")
+    args = list(node.args)
+    args[i] = _rebuild(args[i], path[1:], new)
+    return Call(name=node.name, args=tuple(args))
+
+
+def _parent_of(tree: Node, path: Path) -> Tuple[Optional[Call], int]:
+    """path 的父 Call 与下标（根路径父为 None）。"""
+    if not path:
+        return None, -1
+    parent = get(tree, path[:-1])
+    if not isinstance(parent, Call):
+        raise DSLError(f"无效路径 {path}: 父节点不是 Call")
+    return parent, path[-1]
+
+
+# ============================================================
+# 位点收集（walk_opaque_macros：宏整块不透明，与 v3 同视野）
+# ============================================================
+
+def sites(tree: Node, mode: str = 'any') -> List[Path]:
+    """可替换子树位的路径（mode: any/value/bool，与 v3 同档位语义）。
+
+    IR 节点种类少，档位映射（口径对齐 v3）:
+      any   = Call | Var | Const（v3: BinOp/Unary/BoolOp/Compare/IfExp/Call/Name/Constant）
+      value = Call | Var | Const（v3 含 UnaryOp——IR 的 not/neg 都是 Call，同集）
+      bool  = Call（v3: BoolOp/Compare/UnaryOp/Call——IR 全部归一为 Call）
+    参数位**不排除**（可换但只收数值 Const，由 replace 护栏 enforcement）。
+    """
+    if mode == 'bool':
+        kinds = (Call,)
+    elif mode in ('any', 'value'):
+        kinds = (Call, Var, Const)
+    else:
+        raise DSLError(f"未知 sites mode: {mode!r}（可选 any/value/bool）")
+    out: List[Path] = []
+
+    def _rec(node: Node, path: Path) -> None:
+        if isinstance(node, kinds):
+            out.append(path)
+        if isinstance(node, Call) and node.args:
+            from .registry import CALLABLES
+            spec = CALLABLES.get(node.name)
+            if spec is not None and spec.is_macro:
+                return                       # 宏体不透明（T2）
+            for i, a in enumerate(node.args):
+                _rec(a, path + (i,))
+
+    _rec(tree, ())
+    return out
+
+
+def param_sites(tree: Node, space=None) -> List[Tuple[Path, int]]:
+    """标量参数位 (path, 槽序号 0-based)——按声明 data_args 判定（与 v3 同口径）。
+
+    space: ScopeFacts（推荐，尊重其函数范围）；None = 读全局注册表。
+    宏整块不透明: `ts_mean(beta(CLOSE,VOLUME,60),10)` 只暴露 beta.d 与
+    ts_mean.d 两个位（beta 内部槽绑在一起动，与 v3 同语义）。
+    """
+    if space is not None:
+        getter = space.functions.get
+    else:
+        from .registry import CALLABLES
+        getter = CALLABLES.get
+    out: List[Tuple[Path, int]] = []
+
+    def _rec(node: Node, path: Path) -> None:
+        if isinstance(node, Call):
+            spec = getter(node.name)
+            if spec is not None:
+                for i, _ in enumerate(node.args):
+                    if i >= spec.data_args:
+                        out.append((path, i - spec.data_args))
+            if spec is not None and spec.is_macro:
+                return                       # 宏体不透明
+            for i, a in enumerate(node.args):
+                _rec(a, path + (i,))
+
+    _rec(tree, ())
+    return out
+
+
+# ============================================================
+# 手术（纯函数，返回新树）
+# ============================================================
+
+def _is_numeric_const(node: Node) -> bool:
+    return isinstance(node, Const) and isinstance(node.value, (int, float)) \
+        and not isinstance(node.value, bool)
+
+
+def _is_param_position(tree: Node, path: Path) -> bool:
+    """path 是否落在某 Call 的标量槽位（需注册表）。"""
+    if not path:
+        return False
+    from .registry import CALLABLES
+    parent, idx = _parent_of(tree, path)
+    if parent is None:
+        return False
+    spec = CALLABLES.get(parent.name)
+    return spec is not None and idx >= spec.data_args
+
+
+def replace(tree: Node, path: Path, new: Node, *,
+            guard: Optional[Guard] = None) -> Optional[Node]:
+    """把 path 处子树替换为 new，返回新树；被护栏拒绝返回 None。
+
+    护栏（继承 v3 三道）:
+      ① 标量参数位只接受数值 Const（bool 不算）
+      ② guard(parent_call, arg_index) 返回 True = 禁止（消费端自定义，
+        如「深度已满的位不再加子树」）
+    """
+    if _is_param_position(tree, path) and not _is_numeric_const(new):
+        return None
+    if guard is not None and path:
+        parent, idx = _parent_of(tree, path)
+        if parent is not None and guard(parent, idx):
+            return None
+    return _rebuild(tree, path, new)
+
+
+def swap(tree: Node, p1: Path, p2: Path) -> Node:
+    """交换两棵子树（TreEvo 子树交换算子；纯函数）。"""
+    n1, n2 = get(tree, p1), get(tree, p2)
+    out = _rebuild(tree, p1, n2)
+    out = _rebuild(out, p2, n1)
+    return out
+
+
+def prune(tree: Node, path: Path, terminal: Optional[Node] = None) -> Node:
+    """剪枝: 把 path 子树替换为终端节点（默认 Var('CLOSE')）。
+
+    terminal 为 None 时取 Var('CLOSE')（v31 的 GP 缺省嫁接终端与 v3 造树
+    默认一致）；标量位剪枝请显式给 Const（参数位只收数值 Const）。
+    """
+    if terminal is None:
+        terminal = Var(name='CLOSE')
+    if _is_param_position(tree, path) and not _is_numeric_const(terminal):
+        raise DSLError("参数位剪枝只接受数值 Const 终端")
+    return _rebuild(tree, path, terminal)
+
+
+def mask(tree: Node, path: Path, hint: str = '') -> Node:
+    """掩码: 把 path 子树替换为 Hole（部分表达式/掩码-再展开的一期接口）。
+
+    参数位不可掩码（标量位只收数值 Const，Hole 会撕裂声明）。
+    """
+    if _is_param_position(tree, path):
+        raise DSLError("参数位不可掩码（标量槽只收数值 Const）")
+    return _rebuild(tree, path, Hole(hint=hint))
+
+
+def simplify(tree: Node) -> Node:
+    """结构恒等化（纯函数，返回新树；规则与 v3 node_ops.simplify 逐条同）:
+
+      双重否定/双负号 → 操作数（neg(neg(x)) → x；not(not(x)) → x 除外——
+        v3 未化 not；保持同口径，not 不参与）
+      单位元: x*1 / x/1 → x；x+0 / x-0 → x
+      自反: x-x → 0
+    只做语义等价化简，不改数值语义（NaN/inf/±0 下亦等价）。
+    """
+    if isinstance(tree, Call) and tree.args:
+        args = tuple(simplify(a) for a in tree.args)
+        node: Node = Call(name=tree.name, args=args)
+    else:
+        node = tree
+    if not isinstance(node, Call):
+        return node
+    name = node.name
+    if name == '__op_neg' and isinstance(node.args[0], Call) \
+            and node.args[0].name == '__op_neg':
+        return node.args[0].args[0]
+    if name in ('__op_mul', '__op_div', '__op_add', '__op_sub') \
+            and _is_numeric_const(node.args[1]):
+        ident = 1 if name in ('__op_mul', '__op_div') else 0
+        if node.args[1].value == ident:
+            return node.args[0]
+    if name == '__op_sub' and same(node.args[0], node.args[1]):
+        return Const(value=0)
+    return node

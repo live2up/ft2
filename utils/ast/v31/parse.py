@@ -1,0 +1,352 @@
+# -*- coding: utf-8 -*-
+"""
+utils/ast/v31/parse.py — 编译管线前段：parse(借 ast 前端) → 契约闸 → lowering 到 IR
+=============================================================================
+[新增] 2026-10-06 astv31 阶段 1。
+
+三层分工（拍板 D1=① 的分层落地，见 ir.py 头注释）:
+  表面语法  人/LLM 写的 Python 表达式子集（不变，存量资产零迁移）
+  解析前端  **借 `ast.parse` 做词法/语法分析**（白捡的健壮 parser +
+            v2/v3 现成安全白/黑名单经验）——ast 节点不出本模块
+  内部表示  lowering 为自有 IR（关键字实参归位为位置实参、算子归约为 Call）
+
+契约闸（与 v3 同口径，全部跑在 lowering **之前**的 ast 上）:
+  ① 安全白/黑名单（_ALLOWED/_FORBIDDEN，与 v3 同集——不放宽安全面）
+  ② Call 契约闸（arity + 关键字名 + 字面量值域，经 registry.validate_slot）
+  ③ 常量类型（仅数值 int/float/bool）
+  ④ 复杂度（ast 口径 depth/node_count，与 v3 同口径同默认值）
+  ⑤ **宏在树中保留**（与 v3 阶段 1 重构同决策）：IR 里宏是普通 Call，
+    展开推迟到 compile 期/签名期（三层同源：compile 与 signature 共用
+    本模块 `_substitute`，求值/签名/手术一个口径）
+
+与 v3 的差异（记录在案，parity 验收不含这些口径）:
+  · 返回值类型 ast.Expression → IR Node（消费端 stage 3 适配）
+  · 删除 `_expand_macros` 参数（v3 中无消费方的兼容路径；v31 注册宏体的
+    套宏检查走 registry 的 ast 预扫 + IR walk 双闸，不需要 ast 展开器）
+"""
+from __future__ import annotations
+
+import ast
+from typing import Dict, List, Optional, Tuple
+
+from .errors import DSLSecurityError, DSLSyntaxError
+from .ir import (
+    Node, Var, Const, Call,
+    BINOP_NAMES, UNARY_NAMES, CMP_NAMES, BOOL_NAMES, IF_NAME,
+    depth as _ir_depth, node_count as _ir_node_count,
+)
+from .registry import (
+    CALLABLES, SAFE_CONSTANTS, is_valid_variable, validate_slot,
+)
+
+__all__ = ['parse_expression', 'get_variables', 'get_functions',
+           'tree_depth', 'tree_node_count', '_substitute', '_expand_macro',
+           '_static_numeric_ir']
+
+DEFAULT_MAX_DEPTH = 30
+DEFAULT_MAX_NODES = 500
+
+# ── 白/黑名单（与 v3 同集：不放宽安全面）──────────────────────────
+_ALLOWED_NODES = {
+    ast.Expression, ast.BinOp, ast.UnaryOp, ast.BoolOp, ast.Compare,
+    ast.IfExp, ast.Call, ast.Name, ast.Constant, ast.Load,
+    ast.Add, ast.Sub, ast.Mult, ast.Div, ast.FloorDiv, ast.Mod, ast.Pow,
+    ast.USub, ast.UAdd, ast.Not, ast.Invert, ast.And, ast.Or,
+    ast.Eq, ast.NotEq, ast.Lt, ast.LtE, ast.Gt, ast.GtE,
+    ast.keyword,
+}
+_FORBIDDEN = {
+    ast.Import, ast.ImportFrom, ast.Attribute, ast.Subscript, ast.Lambda,
+    ast.ListComp, ast.DictComp, ast.SetComp, ast.GeneratorExp,
+    ast.Yield, ast.YieldFrom, ast.FunctionDef, ast.AsyncFunctionDef,
+    ast.ClassDef, ast.Global, ast.Nonlocal, ast.Await, ast.AsyncFor,
+    ast.AsyncWith, ast.Raise, ast.Try, ast.Assert, ast.Delete, ast.Pass,
+    ast.Break, ast.Continue, ast.Return, ast.With, ast.For,
+    ast.While, ast.If, ast.JoinedStr, ast.FormattedValue,
+}
+if hasattr(ast, 'Match'):
+    _FORBIDDEN.add(ast.Match)
+
+# ── ast 算子 → IR 算子名（lowering 映射表；名字带 __op_ 前缀，见 ir.py）──
+_AST_BINOP = {ast.Add: '__op_add', ast.Sub: '__op_sub', ast.Mult: '__op_mul',
+              ast.Div: '__op_div', ast.FloorDiv: '__op_floordiv',
+              ast.Mod: '__op_mod', ast.Pow: '__op_pow'}
+_AST_UNARY = {ast.USub: '__op_neg', ast.UAdd: '__op_pos', ast.Not: '__op_not',
+              ast.Invert: '__op_invert'}
+_AST_CMP = {ast.Eq: '__op_eq', ast.NotEq: '__op_ne', ast.Lt: '__op_lt',
+            ast.LtE: '__op_le', ast.Gt: '__op_gt', ast.GtE: '__op_ge'}
+
+
+# ============================================================
+# 静态字面量求值（ast 口径；与 v3 _static_numeric 同语义）
+# ============================================================
+
+def _static_numeric(node: ast.AST) -> Optional[float]:
+    if isinstance(node, ast.Constant):
+        return node.value if isinstance(node.value, (int, float)) else None
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
+        v = _static_numeric(node.operand)
+        if v is None:
+            return None
+        return (+v) if isinstance(node.op, ast.UAdd) else (-v)
+    return None
+
+
+def _static_numeric_ir(node: Node) -> Optional[float]:
+    """IR 口径静态数值（Const 数值；bool 不算——与 v3 Constant 口径一致）。"""
+    if isinstance(node, Const) and isinstance(node.value, (int, float)) \
+            and not isinstance(node.value, bool):
+        return float(node.value)
+    return None
+
+
+# ============================================================
+# 契约闸（跑在 lowering 前的 ast 上）
+# ============================================================
+
+def _check_call_contract(node: ast.Call, spec) -> None:
+    """arity + 关键字名 + 字面量值域（与 v3 parse._check_call_contract 同口径）。"""
+    n_args = len(node.args) + len(node.keywords)
+    if n_args < spec.n_min:
+        raise DSLSecurityError(
+            f"'{spec.name}' 实参不足: {n_args} < {spec.n_min}"
+            f"（数据 {spec.data_args} + 标量 {len(spec.slots)}）")
+    if n_args > spec.n_max:
+        raise DSLSecurityError(
+            f"'{spec.name}' 实参过多: {n_args} > {spec.n_max}")
+    for kw in node.keywords:
+        if kw.arg is not None and kw.arg not in spec.slot_names:
+            raise DSLSecurityError(
+                f"'{spec.name}' 不接受关键字实参 '{kw.arg}'"
+                f"（可用: {list(spec.slot_names)}）")
+    n_declared = spec.data_args + len(spec.slots)
+    for i, arg in enumerate(node.args):
+        if spec.data_args <= i < min(spec.n_max, n_declared):
+            lit = _static_numeric(arg)
+            if lit is not None:
+                slot = spec.slots[i - spec.data_args]
+                try:
+                    validate_slot(value=lit, slot=slot, func_name=spec.name,
+                                  param_name=slot.name)
+                except Exception as e:  # DSLParamError → 解析期 DSLSecurityError
+                    raise DSLSecurityError(str(e)) from e
+    for kw in node.keywords:
+        names = spec.slot_names
+        if kw.arg in names:
+            idx = names.index(kw.arg)
+            lit = _static_numeric(kw.value)
+            if lit is not None:
+                try:
+                    validate_slot(value=lit, slot=spec.slots[idx],
+                                  func_name=spec.name, param_name=kw.arg)
+                except Exception as e:
+                    raise DSLSecurityError(str(e)) from e
+
+
+def _check_safety(node: ast.AST, macro_params: Optional[Tuple[str, ...]]) -> None:
+    """安全闸（白/黑名单 + 常量类型 + 变量注册 + Call 契约），与 v3 同口径。"""
+    func_names = {n.func.id for n in ast.walk(node)
+                  if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)}
+    for n in ast.walk(node):
+        t = type(n)
+        if t in _FORBIDDEN:
+            raise DSLSecurityError(f"禁止的语法节点: {t.__name__}")
+        if t not in _ALLOWED_NODES:
+            raise DSLSecurityError(f"不允许的语法节点: {t.__name__}")
+        if isinstance(n, ast.Constant):
+            if not isinstance(n.value, (int, float, bool)):
+                raise DSLSecurityError(
+                    f"不支持的常量类型: {type(n.value).__name__}（仅数值；"
+                    f"字符串/None 字面量在解析期即拒绝）")
+        elif isinstance(n, ast.Compare):
+            if len(n.ops) != 1 or len(n.comparators) != 1:
+                raise DSLSecurityError('只支持单一比较运算（不支持链式比较）')
+        elif isinstance(n, ast.Call):
+            if not (isinstance(n.func, ast.Name)):
+                raise DSLSecurityError('函数调用必须形如 name(...)（无属性链）')
+            fn = n.func.id
+            if fn not in CALLABLES:
+                raise DSLSecurityError(
+                    f"未注册的函数: '{fn}'（共 {len(CALLABLES)} 个原语可用）")
+            _check_call_contract(n, CALLABLES[fn])
+        elif isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load):
+            if n.id in SAFE_CONSTANTS or n.id in func_names:
+                continue
+            if macro_params and n.id in macro_params:
+                continue
+            if not is_valid_variable(n.id):
+                raise DSLSecurityError(
+                    f"变量 '{n.id}' 未注册（ALL_CAPS / 前缀_后缀 形态）")
+
+
+def _ast_depth(node: ast.AST) -> int:
+    """ast 口径真深度（与 v3 parse.tree_depth 逐行同——闸口径不变；
+    op/ctx 辅助节点深度恒为 1，不影响 max）。"""
+    if not isinstance(node, ast.AST):
+        return 0
+    children = (v for f, v in ast.iter_fields(node) if f != 'ctx'
+                for v in (v if isinstance(v, list) else [v])
+                if isinstance(v, ast.AST))
+    return 1 + max((_ast_depth(c) for c in children), default=0)
+
+
+def _ast_node_count(node: ast.AST) -> int:
+    return sum(1 for _ in ast.walk(node))
+
+
+def _check_complexity(node: ast.AST, max_depth: int, max_nodes: int) -> None:
+    d = _ast_depth(node)
+    if d > max_depth:
+        raise DSLSecurityError(f"表达式深度 {d} 超上限 {max_depth}")
+    n = _ast_node_count(node)
+    if n > max_nodes:
+        raise DSLSecurityError(f"表达式节点数 {n} 超上限 {max_nodes}")
+
+
+# ============================================================
+# lowering：ast → IR（算子归约 + 关键字归位）
+# ============================================================
+
+def _normalize_call_args(fn: str, args: list, keywords: list) -> list:
+    """关键字实参按声明归位为位置实参（D2-b 推广到全体 ⇒ IR 无关键字形态）。
+
+    闸已在 _check_call_contract 跑过（总数 == n_args、关键字名合法），
+    这里只负责重排并防御双填/缺位（干净报错优于静默错位）。
+    """
+    spec = CALLABLES[fn]
+    n = spec.n_args
+    if not keywords:
+        return list(args)
+    out: List[Optional[ast.AST]] = list(args) + [None] * (n - len(args))
+    for kw in keywords:
+        idx = spec.slot_names.index(kw.arg)
+        p = spec.data_args + idx
+        if p < len(args):
+            raise DSLSecurityError(
+                f"'{fn}' 的位置 {p} 已由位置实参填充，关键字 '{kw.arg}' 重复")
+        if out[p] is not None:
+            raise DSLSecurityError(f"'{fn}' 关键字 '{kw.arg}' 重复填充位置 {p}")
+        out[p] = kw.value
+    if any(v is None for v in out):
+        raise DSLSecurityError(f"'{fn}' 实参缺位（位置实参 + 关键字未覆盖全部槽）")
+    return out
+
+
+def _lower(node: ast.AST) -> Node:
+    """ast 子树 → IR 节点（算子归约 / 关键字归位 / 宏保留为普通 Call）。"""
+    if isinstance(node, ast.Constant):
+        return Const(value=node.value)
+    if isinstance(node, ast.Name):
+        return Var(name=node.id)
+    if isinstance(node, ast.BinOp):
+        name = _AST_BINOP.get(type(node.op))
+        if name is None:
+            raise DSLSecurityError(f"不支持的二元运算: {type(node.op).__name__}")
+        return Call(name=name, args=(_lower(node.left), _lower(node.right)))
+    if isinstance(node, ast.UnaryOp):
+        name = _AST_UNARY.get(type(node.op))
+        if name is None:
+            raise DSLSecurityError(f"不支持的一元运算: {type(node.op).__name__}")
+        return Call(name=name, args=(_lower(node.operand),))
+    if isinstance(node, ast.BoolOp):
+        name = BOOL_NAMES[0] if isinstance(node.op, ast.And) else BOOL_NAMES[1]
+        return Call(name=name, args=tuple(_lower(v) for v in node.values))
+    if isinstance(node, ast.Compare):
+        name = _AST_CMP.get(type(node.ops[0]))
+        if name is None:
+            raise DSLSecurityError(f"不支持的比较运算: {type(node.ops[0]).__name__}")
+        return Call(name=name, args=(_lower(node.left),
+                                     _lower(node.comparators[0])))
+    if isinstance(node, ast.IfExp):
+        return Call(name=IF_NAME, args=(_lower(node.test), _lower(node.body),
+                                        _lower(node.orelse)))
+    if isinstance(node, ast.Call):
+        if not isinstance(node.func, ast.Name):
+            raise DSLSecurityError('函数调用必须形如 name(...)（无属性链）')
+        fn = node.func.id
+        norm = _normalize_call_args(fn, list(node.args), list(node.keywords))
+        return Call(name=fn, args=tuple(_lower(a) for a in norm))
+    raise DSLSecurityError(f"不允许的语法节点: {type(node).__name__}")
+
+
+# ============================================================
+# 宏展开（IR 口径；三层同源纪律：compile 与 signature 共用本实现）
+# ============================================================
+
+def _substitute(node: Node, binding: Dict[str, Node]) -> Node:
+    """宏模板形参替换（**纯函数**——IR frozen，实参子树共享即安全，
+    v3 的 deepcopy 防污染在 v31 结构性不需要）。"""
+    if isinstance(node, Var) and node.name in binding:
+        return binding[node.name]
+    if isinstance(node, Call) and node.args:
+        return Call(name=node.name,
+                    args=tuple(_substitute(a, binding) for a in node.args))
+    return node
+
+
+def _expand_macro(node: Call) -> Node:
+    """宏 Call → 展开式 IR（非宏原样返回；signature 按展开式算键用）。"""
+    spec = CALLABLES.get(node.name)
+    if spec is None or not spec.is_macro:
+        return node
+    if len(node.args) != len(spec.params):
+        raise DSLSecurityError(
+            f"宏 '{node.name}' 实参数 {len(node.args)} != 形参数 "
+            f"{len(spec.params)}（IR 已归位为位置实参，此处为防御闸）")
+    binding = dict(zip(spec.params, node.args))
+    return _substitute(spec.template, binding)
+
+
+# ============================================================
+# 主入口 + 结构自省
+# ============================================================
+
+def parse_expression(expr_str: str, *, max_depth: int = DEFAULT_MAX_DEPTH,
+                     max_nodes: int = DEFAULT_MAX_NODES,
+                     _macro_params: Optional[Tuple[str, ...]] = None) -> Node:
+    """解析 DSL 表达式 → 已过闸的 IR（astv31 编译管线入口）。
+
+    流程: ast.parse → 安全闸（白名单/常量/变量/Call 契约）→ 复杂度闸
+          → lowering（算子归约 + 关键字归位）→ IR。
+
+    与 v3 同决策：**宏在 IR 中保留为普通 Call**（对外同形，GP/MCTS 统一处理；
+    展开推迟到 compile/签名期，三层同源）。树形 = v3 lowering 后形态。
+    """
+    try:
+        tree = ast.parse(expr_str.strip(), mode='eval')
+    except SyntaxError as e:
+        raise DSLSyntaxError(f"语法错误: {e.msg}（位置 {e.offset}）") from e
+    _check_safety(tree.body, _macro_params)
+    _check_complexity(tree.body, max_depth, max_nodes)
+    return _lower(tree.body)
+
+
+def tree_depth(node: Node) -> int:
+    """IR 真深度（与 v3 同名出口；口径 = ir.depth，层级与 v3 ast 同构）。"""
+    return _ir_depth(node)
+
+
+def tree_node_count(node: Node) -> int:
+    """IR 节点数（口径 ≠ v3 ast.walk；见 ir.node_count 说明）。"""
+    return _ir_node_count(node)
+
+
+def get_variables(node: Node) -> List[str]:
+    """表达式引用的变量名（大写、去重、排序；排除安全常量名）。
+
+    IR 无「Call.func 位置的 Name」歧义（函数名是 Call 的 str 字段），
+    因此 v3 的 func_names 排除逻辑在 v31 结构性不需要。
+    """
+    out = {v.name.upper() for v in _walk_all(node)
+           if isinstance(v, Var) and v.name not in SAFE_CONSTANTS}
+    return sorted(out)
+
+
+def get_functions(node: Node) -> List[str]:
+    """表达式调用的全部函数/算子/宏名（宏未展开——口径与 v3 parse 后树一致）。"""
+    return sorted({c.name for c in _walk_all(node) if isinstance(c, Call)})
+
+
+def _walk_all(node: Node):
+    from .ir import walk
+    return walk(node)

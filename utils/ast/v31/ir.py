@@ -1,0 +1,199 @@
+# -*- coding: utf-8 -*-
+"""
+utils/ast/v31/ir.py — 自有 frozen IR（astv31 的表示层核心）
+=============================================================================
+[新增] 2026-10-06 astv31 阶段 1（拍板 D1=① / D2-b=① / D4=①）。
+
+设计要点（对照 Python ast 的结构性差距，探针实测 §2.3）:
+  · 全部 frozen dataclass —— 可哈希（构造期缓存 _hash，大树反复哈希不退化）、
+    可共享（子树 interning 天然可做；一期为显式工具 `intern`，见下）
+  · 无 ctx / lineno / 辅助节点 —— 节点数约为 ast 的一半，遍历/签名更快
+  · **无函数名字段以外的"名称位"** —— Call.name 是 str，手术/签名零分支
+  · **关键字实参在 parse lowering 期归位为位置实参**（D2-b 推广到全体）——
+    IR 只有一种调用形态，求值/手术/签名无需处理 keywords
+  · `Hole` 类型按 D4=① **仅预留**（一期不启用）：parse 不产生、求值遇之即拒
+
+算子归约（D2-b=①）: + - * / // % **、比较、and/or/not、三元全部 lowering 为
+Call（名字见 OPERATORS 元数据），printer 打印时按优先级还原中缀。
+求值语义逐位镜像 v3 compiler（compile.py 的算子表即按这里的名字键控）。
+
+哈希缓存说明: frozen dataclass 默认 __hash__ 每次递归整树，构造期预计算后
+每次调用 O(1)（对象 __dict__ 持有 _hash，pickle 随 __dict__ 走，安全）。
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Iterator, Tuple
+
+__all__ = [
+    'Node', 'Var', 'Const', 'Call', 'Hole',
+    'BINOP_NAMES', 'UNARY_NAMES', 'CMP_NAMES', 'BOOL_NAMES', 'IF_NAME',
+    'COMMUTATIVE_OPS', 'PRECEDENCE', 'is_operator',
+    'walk', 'walk_opaque_macros', 'children', 'depth', 'node_count', 'same',
+]
+
+# ── 算子元数据（D2-b=① 归约后的 Call 名字空间）────────────────────
+# [设计] 2026-10-06 算子内部名加 '__op_' 前缀：core 声明里存在同名原语
+# 'neg'（DSL 可写 neg(x)），无前缀会撞名；'__op_' 首字符 '_' 不满足
+# 注册的 _NAME_RE（^[a-z] 开头）⇒ 该名字空间**构造上**不可能与任何
+# 原语/宏名冲突（含未来新增），注册闸（is_operator）双保险。
+BINOP_NAMES = ('__op_add', '__op_sub', '__op_mul', '__op_div',
+               '__op_floordiv', '__op_mod', '__op_pow')
+UNARY_NAMES = ('__op_neg', '__op_pos', '__op_not', '__op_invert')
+CMP_NAMES = ('__op_eq', '__op_ne', '__op_lt', '__op_le', '__op_gt', '__op_ge')
+BOOL_NAMES = ('__op_and', '__op_or')
+IF_NAME = '__op_ifelse'
+_OPERATOR_NAMES = frozenset(
+    BINOP_NAMES + UNARY_NAMES + CMP_NAMES + BOOL_NAMES + (IF_NAME,))
+
+# 交换律算子（签名排序用；口径同 v3 signature 的 _COMMUTATIVE_*）
+COMMUTATIVE_OPS = frozenset(
+    ('__op_add', '__op_mul', '__op_eq', '__op_ne', '__op_and', '__op_or'))
+
+# printer 优先级（对齐 Python 层级，数值小 = 结合松，需要括号）
+PRECEDENCE = {
+    '__op_or': 1, '__op_and': 2, '__op_not': 3,
+    '__op_eq': 4, '__op_ne': 4, '__op_lt': 4, '__op_le': 4,
+    '__op_gt': 4, '__op_ge': 4,
+    '__op_add': 9, '__op_sub': 9,
+    '__op_mul': 10, '__op_div': 10, '__op_floordiv': 10, '__op_mod': 10,
+    '__op_neg': 11, '__op_pos': 11, '__op_invert': 11,
+    '__op_pow': 12,
+    IF_NAME: 0,   # 三元一律打印成带括号原子
+}
+
+
+def is_operator(name: str) -> bool:
+    """该 Call 名是否为归约算子（原语注册不得占用这些名字）。"""
+    return name in _OPERATOR_NAMES
+
+
+# ============================================================
+# IR 节点（frozen · 可哈希 · 可共享）
+# ============================================================
+
+class Node:
+    """IR 节点基类（类型标记；所有操作按 isinstance 分发）。"""
+
+    __slots__ = ()
+
+
+@dataclass(frozen=True)
+class Var(Node):
+    """变量（CLOSE…）或安全常量名（pi/e/True/False/None）。
+
+    名字按**书写形态**存储（宏模板里的形参是小写占位符，展开按精确名匹配）；
+    大小写归一发生在求值查找与签名输出（与 v3 同口径）。
+    """
+    name: str
+
+    def __post_init__(self):
+        object.__setattr__(self, '_hash', hash(('Var', self.name)))
+
+    def __hash__(self):
+        return self._hash
+
+
+@dataclass(frozen=True)
+class Const(Node):
+    """数值字面量（int/float；bool 由 parse 期 gate 拒绝，不产出）。
+
+    eq 口径 = Python 数值相等（1 == 1.0 同键，与 v3 canonical_key 一致）。
+    """
+    value: object  # int | float
+
+    def __post_init__(self):
+        object.__setattr__(self, '_hash', hash(('Const', self.value)))
+
+    def __hash__(self):
+        return self._hash
+
+
+@dataclass(frozen=True)
+class Call(Node):
+    """原语/宏/算子调用（**仅位置实参**，关键字已在 lowering 期归位）。"""
+    name: str
+    args: Tuple[Node, ...] = ()
+
+    def __post_init__(self):
+        object.__setattr__(
+            self, '_hash', hash(('Call', self.name, tuple(self.args))))
+
+    def __hash__(self):
+        return self._hash
+
+
+@dataclass(frozen=True)
+class Hole(Node):
+    """部分表达式的开放位（D4=① 一期预留：parse 不产生、求值遇之即拒）。
+
+    二期为 AlphaCFG/GFlowNet 类算法服务：`holes/leftmost_hole/expand`。
+    """
+    hint: str = ''
+
+    def __post_init__(self):
+        object.__setattr__(self, '_hash', hash(('Hole', self.hint)))
+
+    def __hash__(self):
+        return self._hash
+
+
+# ============================================================
+# 遍历 / 结构事实
+# ============================================================
+
+def children(node: Node) -> Tuple[Node, ...]:
+    """直接子节点（Call 的实参按序；其余节点无子节点）。"""
+    return node.args if isinstance(node, Call) else ()
+
+
+def walk(node: Node) -> Iterator[Node]:
+    """全树 DFS（左→右；顺序稳定，供遍历/计数类消费）。"""
+    stack = [node]
+    while stack:
+        cur = stack.pop()
+        yield cur
+        if isinstance(cur, Call) and cur.args:
+            stack.extend(reversed(cur.args))
+
+
+def walk_opaque_macros(node: Node) -> Iterator[Node]:
+    """遍历但**不进入宏调用实参内部**——宏按「整块」对待（铁律 T2 的遍历面）。
+
+    与 v3 的差异说明: v3 的宏模板是注册表里的 AST，用户树上宏只是一个 Call，
+    因此 v3 此函数实际是「跳过宏节点的子节点」。v31 IR 同构：宏体不在树中，
+    这里同样只跳过宏 Call 的实参展开语义——宏的实参**仍作为整体节点被 yield**，
+    但不再向下钻（v3 口径一致：param_sites 对宏只见其声明槽位）。
+    """
+    from .registry import CALLABLES  # 延迟导入（registry 模块级依赖 ir）
+    stack = [node]
+    while stack:
+        cur = stack.pop()
+        yield cur
+        if not isinstance(cur, Call) or not cur.args:
+            continue
+        spec = CALLABLES.get(cur.name)
+        if spec is not None and spec.is_macro:
+            continue                       # 宏体不透明（实参不展开钻进）
+        stack.extend(reversed(cur.args))
+
+
+def depth(node: Node) -> int:
+    """真实深度（叶子=1；Call=1+max(args)）。层级与 v3 ast 树逐层同构
+    （ast 的 op/ctx 辅助节点深度恒为 1，不影响 max），max_depth 闸口径不变。"""
+    if not isinstance(node, Call) or not node.args:
+        return 1
+    return 1 + max(depth(c) for c in node.args)
+
+
+def node_count(node: Node) -> int:
+    """IR 节点总数（**口径 ≠ v3 ast.walk 计数**——无 op/ctx/Load 辅助节点，
+    约为 ast 计数的一半）。复杂度闸在 parse 期跑在 ast 上（与 v3 同口径），
+    本计数供 GP 预算/结构统计用。"""
+    return sum(1 for _ in walk(node))
+
+
+def same(a: Node, b: Node) -> bool:
+    """结构判等（类型相同 + 字段相等；Const 走 Python 数值相等口径，
+    与 v3 node_ops.same 一致：1 == 1.0 判等、大小写敏感）。"""
+    return type(a) is type(b) and a == b

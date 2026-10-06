@@ -1,0 +1,359 @@
+# -*- coding: utf-8 -*-
+"""
+utils/ast/v31/compile.py — 编译管线后段（IR 闭包编译 + cs 提升 + 面板门面）
+=============================================================================
+[新增] 2026-10-06 astv31 阶段 1。**求值语义逐位镜像 v3 compiler.py**（阶段 1
+验收红线 = 字符串级 parity：同一表达式串 → 同值）；拍板 D3-a 的面板原生
+求值（E-c）是阶段 2 的事，本模块是它的前置（IR 闭包版）。
+
+逐位一致契约（与 v3 compiler 头注释逐条对齐，勿改数值）:
+  · 常量 → np.array([float(v)])（size-1 数组；bool → 1.0/0.0）
+  · div/floordiv → |b|<=1e-10 或 NaN 分母 → NaN（P1-N2 语义）
+  · mod → errstate 抑制 + 同上；pow → clip(a,±1e6) ** clip(b,±10)
+  · 比较 → 1e-10 容差形式；and → 逐值 minimum（NaN 传播）；or → maximum
+  · not → x==0?1:0；ifelse → where(cond>0, a, b)（**eager**，v3 同——
+    两个分支都求值，与 Python 惰性不同，parity 前提）
+  · cs_* → bottom-up 提升：inner 逐列 _colwise、extra 实参 _eval_raw 对
+    完整 data 求值、注入 _CS_RESOLVED_n（IR 纯函数重写，v3 的
+    deepcopy 工作树在 frozen IR 下不需要）
+
+阶段 1 已知保留项（D12=② 的面板原生阶段统一，届时记版本切点）:
+  · 1D/2D 政策缝隙（P2-28 inf 分叉、P2-29 2D 无守卫）按 v3 原样复刻
+"""
+from __future__ import annotations
+
+import operator
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+import numpy as np
+
+from .errors import DSLError, DSLSecurityError
+from .ir import Node, Var, Const, Call, Hole, IF_NAME, BOOL_NAMES
+from .parse import _static_numeric_ir, get_variables
+from .registry import CALLABLES, SAFE_CONSTANTS, validate_slot
+
+__all__ = ['evaluate', 'eval_panel', 'compile_expr', 'cross_sectional_rank',
+           'normalize_data_keys']
+
+Array = np.ndarray
+Closure = Callable[[Dict[str, Array]], Array]
+
+
+# ============================================================
+# 算子表（镜像 v3 compiler._BINOP/_UNARY/_CMPOP —— 逐位一致红线）
+# ============================================================
+
+def _safe_div(a, b):
+    """分母 |b|<=1e-10 或 NaN → NaN（v2 P1-N2 语义，勿改数值）。"""
+    return a / np.where(np.abs(b) > 1e-10, b, np.nan)
+
+
+def _safe_mod(a, b):
+    with np.errstate(invalid='ignore', divide='ignore'):
+        return np.where(np.abs(b) > 1e-10, a % b, np.nan)
+
+
+_BINOP_EVAL = {
+    '__op_add': operator.add,
+    '__op_sub': operator.sub,
+    '__op_mul': operator.mul,
+    '__op_div': _safe_div,
+    '__op_floordiv': lambda a, b: np.floor(_safe_div(a, b)),
+    '__op_mod': _safe_mod,
+    '__op_pow': lambda a, b: np.power(np.clip(a, -1e6, 1e6),
+                                      np.clip(b, -10, 10)),
+}
+_UNARY_EVAL = {
+    '__op_neg': operator.neg,
+    '__op_pos': operator.pos,
+    '__op_not': lambda x: np.where(x == 0, 1.0, 0.0),
+    '__op_invert': operator.inv,
+}
+_CMP_EVAL = {
+    '__op_eq':    lambda a, b: np.where(np.abs(a - b) < 1e-10, 1.0, 0.0),
+    '__op_ne':    lambda a, b: np.where(np.abs(a - b) >= 1e-10, 1.0, 0.0),
+    '__op_lt':    lambda a, b: np.where(a < b, 1.0, 0.0),
+    '__op_le':    lambda a, b: np.where(a <= b, 1.0, 0.0),
+    '__op_gt':    lambda a, b: np.where(a > b, 1.0, 0.0),
+    '__op_ge':    lambda a, b: np.where(a >= b, 1.0, 0.0),
+}
+
+_CONTRACT_ERRORS = (DSLError, TypeError, AttributeError)
+
+
+# ============================================================
+# 编译器（IR → 闭包）
+# ============================================================
+
+def _unwrap(val):
+    """size-1 数组 → Python 标量（与 v2 _unwrap_scalar 同语义，含有限守卫）。"""
+    if isinstance(val, np.ndarray) and val.size == 1:
+        v = val.item()
+        if isinstance(v, float) and np.isfinite(v) and v == int(v) and abs(v) < 1e12:
+            return int(v)
+        return v
+    return val
+
+
+def compile_expr(tree: Node,
+                 data_keys: Optional[set] = None) -> Closure:
+    """IR → 闭包（列域）。data_keys 给定时，缺失变量在编译期即报错。"""
+    if data_keys is not None:
+        known = {k.upper() for k in data_keys}
+        for var in get_variables(tree):
+            if var not in known and not any(
+                    var.startswith(k + '_') for k in known):
+                raise DSLSecurityError(
+                    f"变量 '{var}' 不在数据字典中（可用: {sorted(known)[:12]}...）")
+    return _build(tree)
+
+
+def _name_lookup(name: str, d: Dict[str, Array]) -> Array:
+    if name in SAFE_CONSTANTS:
+        return np.array([SAFE_CONSTANTS[name]])
+    upper = name.upper()
+    if upper in d:
+        return np.asarray(d[upper], dtype=float)
+    for key in d:  # 大小写容错（与 v2/v3 同）
+        if key.upper() == upper:
+            return np.asarray(d[key], dtype=float)
+    raise KeyError(f"变量 '{name}' 不在数据字典中。可用: {sorted(d.keys())}")
+
+
+def _build(node: Node) -> Closure:
+    # 常量 → size-1 数组（v3 同形态，保证逐位一致）
+    if isinstance(node, Const):
+        v = node.value
+        val = (1.0 if v else 0.0) if isinstance(v, bool) else float(v)
+        return lambda d: np.array([val])
+
+    if isinstance(node, Var):
+        name = node.name
+        return lambda d: np.asarray(_name_lookup(name, d), dtype=float)
+
+    if isinstance(node, Hole):
+        raise DSLSecurityError(
+            'Hole 是部分表达式预留节点（D4=① 未启用），不可求值')
+
+    if not isinstance(node, Call):
+        raise DSLSecurityError(f"未处理的节点类型: {type(node).__name__}")
+
+    name = node.name
+
+    # ── 归约算子（D2-b=① 的求值面；逐位镜像 v3 算子表）──
+    if name in _BINOP_EVAL:
+        lf, rf = _build(node.args[0]), _build(node.args[1])
+        op = _BINOP_EVAL[name]
+        return lambda d: op(lf(d), rf(d))
+
+    if name in _UNARY_EVAL:
+        xf = _build(node.args[0])
+        op = _UNARY_EVAL[name]
+        return lambda d: op(xf(d))
+
+    if name in _CMP_EVAL:
+        lf, rf = _build(node.args[0]), _build(node.args[1])
+        op = _CMP_EVAL[name]
+        return lambda d: op(lf(d), rf(d))
+
+    if name in BOOL_NAMES:
+        fns = [_build(v) for v in node.args]
+        if name == BOOL_NAMES[0]:
+            def _and(d, _fns=tuple(fns)):
+                result = np.ones_like(_fns[0](d))
+                for f in _fns:
+                    result = np.minimum(result, f(d))
+                return result
+            return _and
+
+        def _or(d, _fns=tuple(fns)):
+            result = np.zeros_like(_fns[0](d))
+            for f in _fns:
+                result = np.maximum(result, f(d))
+            return result
+        return _or
+
+    if name == IF_NAME:
+        cf, af, bf = (_build(node.args[0]), _build(node.args[1]),
+                      _build(node.args[2]))
+        return lambda d: np.where(cf(d) > 0, af(d), bf(d))
+
+    return _build_call(node)
+
+
+def _build_call(node: Call) -> Closure:
+    """原语调用编译：标量槽运行期校验（字面量已在 parse 闸过）。
+
+    宏在此展开（IR 纯函数替换，三层同源——与 signature 共用 parse._substitute）。
+    """
+    from .parse import _expand_macro
+    spec = CALLABLES.get(node.name)
+    if spec is None:
+        raise DSLSecurityError(f"未注册的函数: '{node.name}'")
+    if spec.is_macro:
+        return _build(_expand_macro(node))
+
+    arg_fns = [_build(a) for a in node.args]
+    fn = spec.func
+    fname = spec.name
+
+    # 非字面量标量槽（实参是子树）→ 运行期逐次校验
+    dyn_pos: List[Tuple[int, Any, str]] = []
+    n_declared = spec.data_args + len(spec.slots)
+    for i in range(spec.data_args, n_declared):
+        if i < len(node.args):
+            if _static_numeric_ir(node.args[i]) is None:
+                slot = spec.slots[i - spec.data_args]
+                dyn_pos.append((i - spec.data_args, slot, slot.name))
+
+    def _call(d):
+        args = [_unwrap(f(d)) for f in arg_fns]
+        for slot_idx, slot, pname in dyn_pos:
+            arg_i = spec.data_args + slot_idx
+            if arg_i < len(args):
+                args[arg_i] = validate_slot(value=args[arg_i], slot=slot,
+                                            func_name=fname, param_name=pname)
+        return fn(*args)
+
+    return _call
+
+
+# ============================================================
+# 面板门面（镜像 v3 eval_panel 政策）
+# ============================================================
+
+def _has_cs(node: Node) -> bool:
+    from .ir import walk
+    return any(isinstance(n, Call) and n.name.startswith('cs_')
+               for n in walk(node))
+
+
+def _eval_raw(node: Node, data: Dict[str, Array]) -> Array:
+    """cs extra 实参的一次性求值（对完整 data 求值，与 v3 _eval_raw 同）。"""
+    return _unwrap(_build(node)(data))
+
+
+def normalize_data_keys(data: Dict[str, Any]) -> Dict[str, Array]:
+    """键全大写 + 值转 float（与 v2/v3 同语义：冲突告警后者覆盖）。"""
+    import warnings
+    result: Dict[str, Array] = {}
+    for k, v in data.items():
+        key = k.upper()
+        if key in result:
+            warnings.warn(
+                f"normalize_data_keys: 键 '{k}' 与已有键冲突 "
+                f"(归一后均为 '{key}'), 后者覆盖前者")
+        result[key] = np.asarray(v, dtype=float)
+    return result
+
+
+def _colwise(tree: Node, data: Dict[str, Array],
+             T: int, N: int, strict: bool) -> Array:
+    """逐列求值（闭包编译一次，N 列复用）。
+
+    异常分级与 v3 _colwise 一致：契约类（DSLError/TypeError/
+    AttributeError）两种模式一律上浮；其余 strict 抛 RuntimeError、
+    非 strict 吞整列 NaN。终局 inf→NaN。
+    """
+    closure = _build(tree)
+    result = np.full((T, N), np.nan)
+    for j in range(N):
+        col = {k: (v[:, j] if isinstance(v, np.ndarray) and v.ndim == 2 else v)
+               for k, v in data.items()}
+        try:
+            r = closure(col)
+            if isinstance(r, np.ndarray):
+                result[:, j] = r[:T].ravel()
+            elif isinstance(r, (int, float, np.integer, np.floating)):
+                result[:, j] = float(r)
+        except _CONTRACT_ERRORS:
+            raise
+        except Exception as e:
+            if strict:
+                raise RuntimeError(f"eval_panel 第 {j} 列求值失败: {e}") from e
+            result[:, j] = np.nan
+    return np.where(np.isinf(result), np.nan, result)
+
+
+def _is_outer_cs_rank(node: Node) -> bool:
+    return isinstance(node, Call) and node.name == 'cs_rank' and bool(node.args)
+
+
+def _hoist(node: Node, data: Dict[str, Array], T: int, N: int,
+           strict: bool, counter: List[int]) -> Node:
+    """bottom-up 把 cs_* 调用提升为预计算面板变量（镜像 v3 _CSHoister）。
+
+    IR 纯函数版: 返回重写后的新树；预计算面板写入 data（'_CS_RESOLVED_n'，
+    与 v3 同名——_colwise 的 2D 列切片对注入变量同样生效）。
+    """
+    if not isinstance(node, Call):
+        return node
+    new_args = tuple(_hoist(a, data, T, N, strict, counter)
+                     for a in node.args)
+    node = Call(name=node.name, args=new_args)
+    if not node.name.startswith('cs_'):
+        return node
+    if not node.args:
+        raise DSLSecurityError(
+            f"{node.name}() 缺少参数: 截面函数至少需要 1 个数据参数")
+    inner = _colwise(node.args[0], data, T, N, strict)
+    fn = CALLABLES[node.name].func
+    extra_args = [_eval_raw(a, data) for a in node.args[1:]]
+    result = np.asarray(fn(inner, *extra_args), dtype=float)
+    counter[0] += 1
+    var = f'_CS_RESOLVED_{counter[0]}'
+    data[var] = result
+    return Var(name=var)
+
+
+def cross_sectional_rank(vals: Array) -> Array:
+    """截面排名 (0,1]（唯一口径 = _cs_rank_core numba 内核，与 v2/v3 逐位一致）。"""
+    vals = np.asarray(vals, dtype=float)
+    if vals.ndim != 2:
+        return vals
+    from utils.ast.core.functions import _cs_rank_core
+    return _cs_rank_core(vals)
+
+
+def evaluate(tree: Node, data: Dict[str, Array]) -> Array:
+    """单品种 1D 直接求值（公开底层；保留 inf，与 v2/v3 evaluate 同语义）。"""
+    closure = compile_expr(tree, data_keys=set(data.keys()))
+    return closure({k.upper(): np.asarray(v, dtype=float)
+                    for k, v in data.items()})
+
+
+def eval_panel(tree: Node, data: Dict[str, Array], *,
+               ranked: bool = False, strict: bool = False) -> Array:
+    """面板求值唯一入口（政策与 v2/v3 eval_panel 一致）。
+
+    编译一次闭包 + cs 提升 + 逐列执行；1D 数据直通；inf→NaN；
+    ranked 剥最外层 cs_rank 由最终排名替代。
+    """
+    data_norm = normalize_data_keys(data)
+    T = N = 0
+    for v in data_norm.values():
+        arr = np.asarray(v, dtype=float)
+        if arr.ndim == 2:
+            T, N = arr.shape
+            break
+
+    if N == 0:
+        if _has_cs(tree):
+            raise DSLSecurityError(
+                'cs_* 需要整块 2D 面板数据；单品种 1D 请走 evaluate() 且'
+                '表达式不含截面函数')
+        r = evaluate(tree, data_norm)
+        return np.where(np.isinf(r), np.nan, r)
+
+    work = tree
+    if ranked and _is_outer_cs_rank(tree):
+        work = tree.args[0]
+
+    if _has_cs(work):
+        data_work = dict(data_norm)
+        work = _hoist(work, data_work, T, N, strict, [0])
+    else:
+        data_work = data_norm
+
+    vals = _colwise(work, data_work, T, N, strict)
+    return cross_sectional_rank(vals) if ranked else vals
