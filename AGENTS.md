@@ -20,7 +20,7 @@
 | 多模块交叉（如 信号回测→报告输出） | 按依赖顺序读取多个 AI.md |
 
 > `utils/` 各子模块（gp/mcts/search/ast）均有独立文档。
-> **新探索统一走 v6 评估硬件 + v51 GP / v2 MCTS + AST v4**；GP v5/v6 与 MCTS v1 冻结仅维护兼容，GP v4 已归档、GP v3 已删除（此处版本号均指 GP/MCTS 家族，与 AST v4 无关）。
+> **新探索统一走 v6 评估硬件 + v51 GP / v2 MCTS + AST v4**；GP v5 与 MCTS v1 冻结仅维护兼容，**GP v6（AURORA）是另一种 GP 算法、非冻结**，GP v4 已归档、GP v3 已删除（此处版本号均指 GP/MCTS 家族，与 AST v4 无关）。
 
 ### AST 引擎三轨状态（2026-10-06 更新）
 

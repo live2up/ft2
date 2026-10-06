@@ -305,8 +305,12 @@ def _make_func_spec(name: str, func: Callable, category: str, *,
                     out_kind: Optional[str] = None) -> FuncSpec:
     """FuncSpec 工厂（声明↔实现对账，与 v3 同；新增算子名保留闸）。
 
-    [v4 新增] 算子名保留: 'add'/'ifelse' 等是 IR 归约算子，注册为原语会
-    与 lowering 映射撞名（一个语义一个名字，注册期即拒）。
+    [v4 新增] 算子名保留: **`__op_add` / `__op_ifelse` 等**（IR 归约算子的内部名，
+    见 `ir.BINOP_NAMES` / `UNARY_NAMES` / `CMP_NAMES` / `BOOL_NAMES` / `IF_NAME`）是保留名，
+    注册为原语会与 lowering 映射撞名（一个语义一个名字，注册期即拒）。
+    注: 用户写的是 `a + b` / `x if c else y`，这些内部名不出现在 DSL 表面语法里。
+    [订正 2026-10-06] 原文写 'add'/'ifelse' 裸名 —— 系算子加 `__op_` 前缀时漏改
+    （与 printer 的 to_ast/算子表缺陷同源）。
     """
     if not _NAME_RE.match(name):
         raise DSLError(f"函数名 '{name}' 不合法（需 snake_case 小写开头）")

@@ -6,7 +6,8 @@
 > 此后逐渐混入 v3 与共享件章节 ⇒ v2 的规范来源长在了包外，而 v2 是冻结层、顶层是随
 > v3 演进的双轨文档。本次按「谁的文档跟谁走」归位：**原文一字未删**，只是各自落位。
 > 待办同《astv3架构和升级方案.md》U3 项：「`utils/ast/AI.md` 重写为 core + v3 双层说明」
-> —— 本次已完成"v2 剥离 + 路由化"，core 章节待 v3 转主线时补齐。
+> —— "v2 剥离 + 路由化"已完成；**core 章节仍未补齐**。**2026-10-06 更新**：v4 已转主线
+> （v3 让位为 parity 锚），故该待办的有效对象改为 **core + v4**。
 
 ## 版本路由（按任务选文件）
 
@@ -88,3 +89,10 @@ ast.v3 **不复用 surgery 的私有名**，而是自建正式手术契约面 `v
 **消费端迁移时的目标形态**：只 import `AstExpression` + `SearchSpace` + `node_ops` 三者，不再 import surgery 私有名、不再遍历 `param_pool`/`param_ranges`/`data_vars`。`SearchSpace` 六出口（`sample_call`/`sample_params`/`resample_slot`/`sample_function`/`siblings`/`build_call`）已可完全覆盖 GP 造树·参数变异·换函数三处解读逻辑。
 
 > **rng 消耗顺序 = 兼容基线**：`sample_call` 固定按 `data_vars（不耗 rng）→ 数据子树 → 标量槽` 消耗，与旧 `gp/v51/tree_gen.py:_build_call_args` 逐行一致。这是未来迁移做到「同 seed 逐位复现」的前提，**改动此顺序须视为破坏性变更**。
+
+> **v4 对应形态（2026-10-06 更新，修正上两段的"目标形态"）**：v4 转主线后，消费端目标
+> import 改为 **`AstExpression` + `ScopeFacts` + `v4/surgery`**（`sites`/`param_sites`/`replace`/
+> `swap`/`prune`/`mask`/`simplify` —— **纯函数 + 路径寻址，返回新树**，取代 v3 `node_ops`
+> 的"就地改、返回 bool"）。**`SearchSpace` 六出口是 v3 专属**：v4 按 D7=① 把采样策略逐出
+> 引擎（`ScopeFacts` 只出事实），采样器落 `utils/search`（阶段 3）。故上条「rng 消耗顺序」
+> 基线在 v4 侧的目标宿主是 **`utils/search` 的采样器**，而非引擎内部。

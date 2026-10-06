@@ -804,7 +804,9 @@ def _load_registry_sources():
     也可由调用方通过 resolve_scope 的参数注入其它注册表（测试/多版本并存）。
     """
     # [收口] 2026-09-29 消费端 import 统一经 utils.ast.v2 顶层（版本边界契约面；
-    #   子模块路径属内部实现，未来切 v3 只改顶层路径）
+    #   子模块路径属内部实现，未来切下一代只改顶层路径）
+    #   [订正 2026-10-06] 原文写"未来切 v3"：现定 v4 为主线（v3 为 parity 锚），
+    #   届时切 v4。本行仍取 v2 —— 消费端尚未迁移，v2 冻结口径不变。
     from utils.ast.v2 import (FUNC_REGISTRY, FUNC_CATEGORIES,
                               VALID_FUNC_CATEGORIES)
     return FUNC_REGISTRY, FUNC_CATEGORIES, VALID_FUNC_CATEGORIES
