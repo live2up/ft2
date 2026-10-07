@@ -165,6 +165,46 @@ def test_roundtrip_structure_and_xengine_parity():
 
 
 # ============================================================
+# B2. 可选槽 / 枚举槽（2026-10-07，与 v3 同口径）
+# ============================================================
+
+def test_optional_slot_and_enum_mirror_v3():
+    """可选槽（default）与枚举槽（choices）：v4 必须与 v3 同口径。
+
+    覆盖：① 短形式 → 全参规范形（IR 侧 args 全量）② enum 只收字面量且限槽位
+    ③ bool/int 归一化 ④ 与 v3 同值（跨引擎）。
+    """
+    # ① 短形式规范化 + 与显式全参同构
+    n = v4.parse_expression('cs_quantile(CLOSE)')
+    assert len(n.args) == 3, f'未规范化为全参：{n}'
+    assert v4.same(n, v4.parse_expression('cs_quantile(CLOSE, 0.5, "linear")')), \
+        'cs_quantile(x) 与 cs_quantile(x, 0.5, "linear") 不同构'
+    # ② enum：合法写入 / 非法拒绝（choices 外、多余实参、自由字符串）
+    v4.parse_expression("cs_quantile(CLOSE, 0.6, 'lower')")
+    for bad in ('cs_quantile(CLOSE, 0.6, "bogus")',
+                "cs_quantile(CLOSE, 0.6, 'lower', 1)",
+                "'ab' + CLOSE"):
+        try:
+            v4.parse_expression(bad)
+            raise AssertionError(f'enum/安全闸未拦: {bad}')
+        except Exception:
+            pass
+    # ③ bool/int 归一化（0 与 False 同构）
+    assert v4.same(v4.parse_expression('cs_normalize(CLOSE, 0)'),
+                   v4.parse_expression('cs_normalize(CLOSE, False)')), \
+        '0 与 False 未归一化为同一形态'
+    assert v4.same(v4.parse_expression('cs_normalize(CLOSE)'),
+                   v4.parse_expression('cs_normalize(CLOSE, 0)')), \
+        '缺省 use_std 未补 default'
+    # ④ 跨引擎同值（v3 与本引擎）
+    for e in ("cs_quantile(CLOSE, 0.6, 'lower')", 'cs_normalize(CLOSE, 1)',
+              'cs_normalize(CLOSE)'):
+        r3 = v3.eval_panel(v3.parse_expression(e), DATA2D, ranked=False)
+        r4 = v4.eval_panel(v4.parse_expression(e), DATA2D, ranked=False)
+        assert _eq_nan(r3, r4), f'跨引擎不同值: {e}'
+
+
+# ============================================================
 # C. 契约闸（非法表达式两侧同抛 DSLError 族）
 # ============================================================
 

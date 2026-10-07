@@ -22,12 +22,25 @@ utils/ast/core/declarations.py — 原语声明数据（纯数据，零引擎依
 =============================================================================
 【二】数据功能说明
   DECLARATIONS           88 条原语声明, dict[name → dict]:
-    slots          标量槽显式声明 [(name, kind, min, max, pool, hard), ...]
-                   —— 2026-10-05 S1-1 起为**唯一真相**（不再从 param_pool 反推）：
-                   kind='int' 只收 int（窗口/周期）；kind='float' 收 int|float
-                   （比例/分位），hard=True 时强制 [min, max]。bool / str 形参
-                   （如 cs_normalize.use_std、cs_quantile.interpolation）
-                   **刻意不声明** —— DSL 标量槽只承载数值语义。
+    slots          标量槽显式声明 —— 2026-10-05 S1-1 起为**唯一真相**
+                   （不再从 param_pool 反推）。两种写法（等价，新代码用 dict）：
+                     ① 旧 6 元组 (name, kind, min, max, pool, hard) —— 兼容期保留
+                     ② 具名 dict {name, kind, min, max, pool, hard,
+                                  default, choices}
+                   kind='int'   只收 int（窗口/周期）
+                   kind='float' 收 int|float（比例/分位），hard=True 强制 [min,max]
+                   kind='enum'  取值集合（`choices` 必填），承载 bool / str 形参；
+                                **不得与 min/max/pool/hard 同现**
+                   default      出现即"该槽可省"（入口规范化补该常量）；
+                                **须与内核签名默认值一致**（装载期对账，见
+                                v3/registry.audit_declaration）
+                   [变更] 2026-10-07（用户拍板方案 A）：原先 bool/str 形参
+                   （cs_normalize.use_std、cs_quantile.interpolation）
+                   **刻意不声明**，导致 v2 合法的 cs_quantile(x) /
+                   cs_normalize(x, 1) / cs_quantile(x, 0.5, 'lower') 在 v3 下
+                   解析失败（且 q 的可省性静默丢失）。现以 `enum` 槽 + `default`
+                   显式声明，声明与实现**信息等量**；"是否参与 GP 搜索"不进声明
+                   （P1 恒取 default，策略归引擎侧 SearchSpace）。
                            func          内核函数名字符串（经
                                          __init__.resolve_primitive 解析:
                                          .functions 单源）
@@ -66,8 +79,8 @@ DECLARATIONS = {
     'bb_width': dict(slots=(('period', 'int', None, None, (10, 20, 60), False),), func='_feature_bbwidth', category='volatility', param_pool=(10, 20, 60), description='布林带宽度 = (上轨 − 下轨) / 中轨。用途：波动扩张/收缩。'),
     'cci': dict(slots=(('period', 'int', None, None, (14, 20), False),), func='_feature_cci', category='momentum', data_args=3, data_vars=('HIGH', 'LOW', 'CLOSE'), param_pool=(14, 20), description='商品通道指数（偏离均值的标准化）。用途：超买超卖、通道突破。'),
     'cos': dict(slots=(), func='cos', category='math', description='余弦（周期振荡映射，值域 [-1,1]）。'),
-    'cs_normalize': dict(slots=(), func='cs_normalize', category='cross_section', description='截面归一化：缩放至 [0,1]；use_std=True 时先 zscore 再缩放。'),
-    'cs_quantile': dict(slots=(('q', 'float', 0.0, 1.0, None, True),), func='cs_quantile', category='cross_section', param_ranges=(dict(name='q', dtype='float', min_val=0.0, max_val=1.0, pool=None, hard=True),), description='截面分位值（可指定插值方式）。用途：稳健的横截面排序。'),
+    'cs_normalize': dict(slots=({'name': 'use_std', 'kind': 'enum', 'choices': (False, True), 'default': False},), func='cs_normalize', category='cross_section', description='截面归一化：缩放至 [0,1]；use_std=True 时先 zscore 再缩放。'),
+    'cs_quantile': dict(slots=({'name': 'q', 'kind': 'float', 'min': 0.0, 'max': 1.0, 'hard': True, 'default': 0.5}, {'name': 'interpolation', 'kind': 'enum', 'choices': ('linear', 'lower', 'higher', 'nearest', 'midpoint'), 'default': 'linear'}), func='cs_quantile', category='cross_section', param_ranges=(dict(name='q', dtype='float', min_val=0.0, max_val=1.0, pool=None, hard=True),), description='截面分位值（可指定插值方式）。用途：稳健的横截面排序。'),
     'cs_rank': dict(slots=(), func='cs_rank', category='cross_section', description='截面排名，归一化至 (0,1]（并列取最小排名）。用途：横截面选股排序。'),
     'cs_scale': dict(slots=(('scale', 'float', 0.5, 2.0, None, False),), func='cs_scale', category='cross_section', param_ranges=(dict(name='scale', dtype='float', min_val=0.5, max_val=2.0, pool=None, hard=False),), description='截面线性缩放至 [0,1]。'),
     'cs_winsorize': dict(slots=(('std', 'float', 2.0, 5.0, None, False),), func='cs_winsorize', category='cross_section', param_ranges=(dict(name='std', dtype='float', min_val=2.0, max_val=5.0, pool=None, hard=False),), description='截面缩尾：按 std 倍数截断极值。用途：抑制异常值对截面统计的污染。'),

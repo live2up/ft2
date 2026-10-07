@@ -26,6 +26,9 @@
   E. 签名一套        交换律稳定（A+B≡B+A）、真深度、subtree_keys
   F. SearchSpace     arity/采样确定性/变量闭集/诊断隔离/越界拒绝
   G. 声明冻结        FuncSpec 可 pickle（v2 P2-3 治本）；契约面精确
+  H. 可选槽/枚举槽    default 补全（入口规范化 ⇒ 树内恒全参）、enum choices 闸、
+                    字符串位置红线、bool↔int 归一化、声明↔签名双向对账
+                    （[新增] 2026-10-07；口径见 core/declarations.py 头注）
 """
 import ast
 import pickle
@@ -43,7 +46,8 @@ from utils.ast.v3 import (
     eval_panel, evaluate,    expr_str, get_functions, get_variables, grammar_spec_compact,
     is_cross_sectional, is_valid_variable, list_macros, make_call, make_const,
     make_var, normalize_data_keys, param_sites, parse_expression, replace,
-    same, simplify, sites, subtree_keys, tree_depth, walk_opaque_macros,
+    same, simplify, sites, slots_from_declaration, subtree_keys, tree_depth,
+    walk_opaque_macros,
     register_function, register_macro, register_variable,
     unregister_function, unregister_macro, unregister_variable,
     AstExpression, FUNC_REGISTRY,
@@ -872,6 +876,154 @@ def test_macro_admission_gates():
     assert not any(n.startswith('tmp_') for n in CALLABLES), '临时宏未清理干净'
 
 
+# ============================================================
+# H. 可选槽（default）与枚举槽（choices）—— 2026-10-07 新增
+# ============================================================
+
+def test_optional_slot_default_and_canonical_form():
+    """可选槽（default）：`cs_quantile(x)` ≡ `cs_quantile(x, 0.5)`。
+
+    口径（设计要求，见 §1 不变式）：
+      ① 入口规范化 → **树内恒全参**（缺的尾参补 default 常量）
+      ② `n_min == n_max == n_args` **不回退**（S1-2 保持 ⇒ 无等价重复个体）
+      ③ `n_required` = 数据位 + 无 default 的槽数（供入口闸用）
+    """
+    spec = CALLABLES['cs_quantile']
+    assert getattr(spec, 'n_required', None) == 1, \
+        '未实现 n_required（可选槽机制缺失）'
+    # cs_quantile 声明 2 个槽（q: float / interpolation: enum）⇒ 规范形 3 参
+    assert (spec.n_min, spec.n_max, spec.n_args) == (3, 3, 3)
+    try:
+        t = parse_expression('cs_quantile(CLOSE)')
+    except DSLError as e:
+        raise AssertionError(f'可选槽未实现：cs_quantile(CLOSE) 被拒（{e}）')
+    assert len(t.body.args) == spec.n_args, '入口未把短形式规范化为全参形态'
+    q_arg, itp_arg = t.body.args[1], t.body.args[2]
+    assert isinstance(q_arg, ast.Constant) and q_arg.value == 0.5, \
+        f'q 未补 default=0.5，实得 {ast.dump(q_arg)[:60]}'
+    assert isinstance(itp_arg, ast.Constant) and itp_arg.value == 'linear', \
+        f'interpolation 未补 default=linear，实得 {ast.dump(itp_arg)[:60]}'
+    a = eval_panel(parse_expression('cs_quantile(CLOSE)'), DATA, ranked=False)
+    b = eval_panel(parse_expression('cs_quantile(CLOSE, 0.5)'), DATA, ranked=False)
+    assert a.tobytes() == b.tobytes(), '缺省实参未与显式默认值逐位一致'
+    # 必填槽仍不可省（ts_mean.d 无 default）
+    assert CALLABLES['ts_mean'].n_required == 2
+    for bad in ('ts_mean(CLOSE)', 'bb_width(CLOSE)'):
+        try:
+            parse_expression(bad)
+            raise AssertionError(f'必填槽被误放行: {bad}')
+        except DSLError:
+            pass
+
+
+def test_enum_slot_choices_gate():
+    """枚举槽：只有**声明过的 choices**可写，且必须是静态字面量。"""
+    spec = CALLABLES['cs_quantile']
+    slots = spec.slots
+    assert len(slots) == 2, f'cs_quantile 应有 2 个槽（q + interpolation），实得 {slots}'
+    interp = slots[1]
+    assert getattr(interp, 'kind', None) == 'enum', \
+        f'第 2 槽应为 enum（实得 kind={getattr(interp, "kind", None)}）'
+    assert getattr(interp, 'choices', None) and interp.choices[0] == 'linear'
+    for ok in ('cs_quantile(CLOSE, 0.5)',
+               "cs_quantile(CLOSE, 0.5, 'lower')",
+               'cs_quantile(CLOSE, 0.5, "higher")'):
+        try:
+            parse_expression(ok)
+        except DSLError as e:
+            raise AssertionError(f'合法 enum 实参被拒: {ok}（{e}）')
+    for bad in ('cs_quantile(CLOSE, 0.5, "bogus")',      # 不在 choices
+                'cs_quantile(CLOSE, 0.5, CLOSE)',        # enum 位不收子树
+                "cs_quantile(CLOSE, 0.5, 'lower', 1)",   # 实参过多
+                "'ab' + CLOSE"):                         # 自由字符串（安全红线）
+        try:
+            parse_expression(bad)
+            raise AssertionError(f'enum/安全闸未拦: {bad}')
+        except DSLError:
+            pass
+    # 语义确实不同（lower vs 默认 linear）
+    #   注：N=5 时 q=0.5 的插值位置 (N-1)*q=2.0 恰好落在数据点上 ⇒ 各口径同值，
+    #   必须取"落在两点之间"的 q（0.6 → 2.4）才可区分。
+    a = eval_panel(parse_expression("cs_quantile(CLOSE, 0.6, 'lower')"), DATA,
+                   ranked=False)
+    b = eval_panel(parse_expression('cs_quantile(CLOSE, 0.6)'), DATA, ranked=False)
+    assert a.tobytes() != b.tobytes(), "interpolation='lower' 未生效"
+
+
+def test_enum_bool_and_int_normalization():
+    """bool 枚举 + int 归一化：`cs_normalize(x)` ≡ `(x, False)` ≡ `(x, 0)`。
+
+    口径：canonical = 声明 `choices` 里的值（bool）；`0/1` 归一化为 `False/True`。
+    """
+    spec = CALLABLES['cs_normalize']
+    slots = spec.slots
+    assert len(slots) == 1, f'cs_normalize 应有 use_std 槽，实得 {slots}'
+    assert getattr(slots[0], 'kind', None) == 'enum'
+    assert getattr(slots[0], 'choices', None) == (False, True)
+    for expr in ('cs_normalize(CLOSE)', 'cs_normalize(CLOSE, False)',
+                 'cs_normalize(CLOSE, 0)'):
+        try:
+            t = parse_expression(expr)
+        except DSLError as e:
+            raise AssertionError(f'{expr} 被拒（{e}）')
+        assert len(t.body.args) == 2, f'{expr} 未规范化为全参'
+        v = t.body.args[-1].value
+        assert isinstance(v, bool) and v is False, f'{expr} → {v!r} 未归一化为 bool'
+    f = eval_panel(parse_expression('cs_normalize(CLOSE)'), DATA, ranked=False)
+    g = eval_panel(parse_expression('cs_normalize(CLOSE, 0)'), DATA, ranked=False)
+    h = eval_panel(parse_expression('cs_normalize(CLOSE, True)'), DATA, ranked=False)
+    i = eval_panel(parse_expression('cs_normalize(CLOSE, 1)'), DATA, ranked=False)
+    assert f.tobytes() == g.tobytes(), 'False 形态与 0 形态不等价'
+    assert h.tobytes() == i.tobytes(), 'True 形态与 1 形态不等价'
+    assert h.tobytes() != f.tobytes(), 'use_std 两种取值应产生不同结果'
+
+
+def test_enum_slot_schema_gates():
+    """enum 槽的 schema 校验：必带 choices、不得与 pool/min/max/hard 同现。"""
+    ok = slots_from_declaration([{'name': 'e', 'kind': 'enum',
+                                  'choices': ('a', 'b'), 'default': 'a'}])
+    assert ok[0].kind == 'enum' and ok[0].choices == ('a', 'b')
+    bads = [
+        {'name': 'e', 'kind': 'enum'},                                # 缺 choices
+        {'name': 'e', 'kind': 'enum', 'choices': ()},                 # 空 choices
+        {'name': 'e', 'kind': 'enum', 'choices': ('a',), 'min': 0},   # 同现 min
+        {'name': 'e', 'kind': 'enum', 'choices': ('a',), 'pool': ('a',)},
+        {'name': 'e', 'kind': 'enum', 'choices': ('a',), 'hard': True},
+        {'name': 'e', 'kind': 'else'},                                # kind 枚举外
+        {'name': 'e', 'kind': 'enum', 'choices': ('a',), 'default': 'c'},
+    ]
+    for bad in bads:
+        try:
+            slots_from_declaration([bad])
+            raise AssertionError(f'enum schema 未拦: {bad}')
+        except DSLError:
+            pass
+    # 旧 6 元组写法仍可用（兼容期）
+    old = slots_from_declaration([('d', 'int', None, None, (5, 10), False)])
+    assert old[0].kind == 'int' and old[0].pool == (5, 10) and old[0].default is None
+
+
+def test_declaration_signature_audit():
+    """声明 ↔ 内核签名**双向对账**（含 bool↔int{0,1} 映射）。
+
+    本次根因：声明未携带"q 有默认值"⇒ 静默收窄。对账闸要能报出这种不对称。
+    """
+    try:
+        from utils.ast.v3 import audit_declaration
+    except ImportError as e:
+        raise AssertionError(f'未实现 audit_declaration（对账闸缺失）: {e}')
+    assert audit_declaration('cs_quantile') == [], 'cs_quantile 对账不平'
+    assert audit_declaration('cs_normalize') == [], 'cs_normalize 对账不平'
+    # 反向合成：声明丢了 default（= 本次根因的形态）→ 必须报
+    bad = [{'name': 'q', 'kind': 'float', 'min': 0.0, 'max': 1.0, 'hard': True}]
+    issues = audit_declaration('cs_quantile', decl_slots=bad)
+    assert issues, '声明丢失 default（可省性）未被对账闸报出'
+    # 声明比实现多 → 也要报（既有上界检查的反向）
+    bad2 = [{'name': 'q', 'kind': 'float', 'min': 0.0, 'max': 1.0, 'hard': True},
+            {'name': 'nope', 'kind': 'int', 'pool': (1,), 'default': 1}]
+    assert audit_declaration('cs_quantile', decl_slots=bad2), '多余声明未报'
+
+
 def test_arity_gate_is_declaration_only():
     """[重构] 2026-10-05 阶段 2（S1-2）：arity 闸**纯声明推导**（无签名口径）。
 
@@ -904,13 +1056,23 @@ def test_slot_types_explicit_and_strict():
     ① 槽类型是**数据**（`Slot.kind`），不再从 pool 反推
     ② `int` 槽**只收 int**（拒 float / 拒 <1）—— 比 v2 严
     ③ `float` 槽接受 int（数值塔 `p=1` 合法）+ 硬域强制
+
+    [变更] 2026-10-07：kind 枚举由 `('int','float')` 扩为含 **`'enum'`**
+    （承载 bool/str 形参，用户拍板方案 A）。同步新增两条 enum 不变式：
+    必带非空 `choices`、且不得与 min/max/pool/hard 同现（schema 层已强制，
+    此处对**全表**复核）。
     """
     kinds = {}
     for name, spec in CALLABLES.items():
         for sl in spec.slots:
             kinds[sl.kind] = kinds.get(sl.kind, 0) + 1
-            assert sl.kind in ('int', 'float'), (name, sl)
+            assert sl.kind in ('int', 'float', 'enum'), (name, sl)
+            if sl.kind == 'enum':
+                assert sl.choices, (name, sl)
+                assert sl.min is None and sl.max is None and sl.pool is None \
+                    and not sl.hard, (name, sl)
     assert kinds['int'] >= 60 and kinds['float'] >= 1, kinds
+    assert kinds.get('enum', 0) >= 2, kinds      # cs_quantile.interpolation + cs_normalize.use_std
     # ② int 槽拒 float（旧口径 `fv == int(fv)` 会放过 20.0）
     for bad in ('ts_mean(CLOSE, 20.0)', 'ts_mean(CLOSE, 2e1)',
                 'ts_mean(CLOSE, 0)', 'ts_mean(CLOSE, -3)'):
@@ -947,6 +1109,11 @@ def test_layer0_sampling_never_produces_invalid():
                 v = space.resample_slot(name, i, random.Random(seed))
                 if sl.kind == 'int':
                     if not isinstance(v, int) or isinstance(v, bool) or v < 1:
+                        bad += 1
+                elif sl.kind == 'enum':
+                    # [新增] 2026-10-07：enum 槽采样必须落在 choices 内
+                    #（有 default → 恒取 default；无 → 抽 choices）
+                    if v not in (sl.choices or ()):
                         bad += 1
                 else:
                     if not isinstance(v, float):

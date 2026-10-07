@@ -77,7 +77,7 @@ from .registry import (
     CALLABLES, FUNC_REGISTRY, FUNC_CATEGORIES, MACROS, FuncSpec, SearchSpace,
     Slot, is_valid_variable, get_var_category, valid_var_prefixes,
     by_category, list_macros, is_cross_sectional, slots_from_declaration,
-    validate_slot,
+    validate_slot, audit_declaration,
     register_function, register_macro, register_variable,
     unregister_function, unregister_variable, unregister_macro,
     make_var, make_const, make_call,
@@ -107,7 +107,7 @@ __all__ = [
     'valid_var_prefixes',
     # ── [新增] 2026-10-05 阶段 1/2：唯一真相表 + 事实查询出口（D1/D4/S1）──
     'CALLABLES', 'by_category', 'list_macros', 'is_cross_sectional',
-    'slots_from_declaration', 'validate_slot',
+    'slots_from_declaration', 'validate_slot', 'audit_declaration',
     # ── 造树（GP）──
     'make_var', 'make_const', 'make_call',
     # ── LLM 语法出口 ──

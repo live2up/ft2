@@ -284,7 +284,15 @@ def _has_cs(node: ast.AST) -> bool:
 
 def _eval_raw(node: ast.AST, data: Dict[str, Array]) -> Array:
     """cs extra 实参的一次性求值（镜像 v2 _eval_call_args 的取值环境：
-    对完整 data 求值，2D 面板原样传递；仅 v3 复用编译闭包）。"""
+    对完整 data 求值，2D 面板原样传递；仅 v3 复用编译闭包）。
+
+    [新增] 2026-10-07：enum 槽的非数值字面量（bool/str）**原样返回** —— 它们是
+    标量语义参数（如 `cs_quantile(..., 'lower')`、`cs_normalize(..., True)`），
+    不该走"常量 → size-1 数组 → 解包成 float"的数值路径（否则 `float('lower')`
+    抛 ValueError）。bool 原样传递也更贴近 v2（v2 直接透传 Python 值）。
+    """
+    if isinstance(node, ast.Constant) and isinstance(node.value, (bool, str)):
+        return node.value
     return _unwrap(_build(node)(data))
 
 

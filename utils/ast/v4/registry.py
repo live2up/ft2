@@ -65,40 +65,113 @@ _NAME_RE = re.compile(r'^[a-z][a-z0-9_]*$')
 
 @dataclass(frozen=True)
 class Slot:
-    """标量参数位声明（与 v3 Slot 同口径：kind/min/max/pool/hard）。"""
+    """标量参数位声明（与 v3 Slot 同口径：kind/min/max/pool/hard/default/choices）。
+
+    [变更] 2026-10-07（与 v3 同步）：kind 加 `'enum'`（承载 bool/str 形参）、
+    新增 `default`（可省性）与 `choices`（enum 取值集合，必填）。v4 消费**同一份**
+    core 声明 ⇒ 必须与 v3 同步解析，否则装载期即报（实测过一次）。
+    """
     name: str
-    kind: str                       # 'int' | 'float'
+    kind: str                       # 'int' | 'float' | 'enum'
     min: Optional[float] = None
     max: Optional[float] = None
     pool: Optional[Tuple[Any, ...]] = None
     hard: bool = False
+    default: Any = None
+    choices: Optional[Tuple[Any, ...]] = None
+
+    @property
+    def required(self) -> bool:
+        """是否必填（无 default）。"""
+        return self.default is None
+
+
+_SLOT_DICT_KEYS = frozenset({'name', 'kind', 'min', 'max', 'pool', 'hard',
+                             'default', 'choices'})
+
+
+def _normalize_enum(value, choices) -> Any:
+    """枚举成员归一化 → canonical 值；不合法返回 None（与 v3 逐行同）。"""
+    for c in choices:
+        if isinstance(c, bool):
+            if isinstance(value, bool):
+                if value is c:
+                    return c
+            elif isinstance(value, int) and not isinstance(value, bool):
+                if int(value) == int(c):
+                    return c
+        elif isinstance(c, str):
+            if isinstance(value, str) and value == c:
+                return c
+        elif type(value) is type(c) and value == c:
+            return c
+    return None
 
 
 def slots_from_declaration(raw) -> Tuple[Slot, ...]:
-    """声明 `slots=(...)` 6 元组序列 → Slot 序列（唯一入口，与 v3 同校验）。"""
+    """声明 `slots=(...)` → Slot 序列（唯一入口，与 v3 同校验）。
+
+    两种写法：① 具名 dict `{name, kind, min, max, pool, hard, default, choices}`
+    ② 旧 6 元组（兼容期）。kind ∈ {'int','float','enum'}；enum 必带非空
+    `choices` 且不得与 min/max/pool/hard 同现。
+    """
     out: List[Slot] = []
     for item in (raw or ()):
         if isinstance(item, Slot):
             out.append(item)
             continue
-        if len(item) != 6:
-            raise DSLError(
-                f"slot 声明必须 6 元组 (name, kind, min, max, pool, hard)，"
-                f"实得 {item!r}")
-        name, kind = item[0], item[1]
-        if kind not in ('int', 'float'):
-            raise DSLError(f"slot '{name}' 的 kind 必须是 'int' / 'float'，"
-                           f"实得 {kind!r}")
-        pool = tuple(item[4]) if item[4] else None
-        if kind == 'int' and pool is not None:
-            bad = [v for v in pool if not isinstance(v, int)
-                   or isinstance(v, bool)]
-            if bad:
+        if isinstance(item, dict):
+            unknown = set(item) - _SLOT_DICT_KEYS
+            if unknown:
+                raise DSLError(f"slot 声明含未知键 {sorted(unknown)}（允许: "
+                               f"{sorted(_SLOT_DICT_KEYS)}）")
+            name, kind = item.get('name'), item.get('kind')
+            mn, mx = item.get('min'), item.get('max')
+            pool, hard = item.get('pool'), item.get('hard', False)
+            default, choices = item.get('default'), item.get('choices')
+        elif isinstance(item, (tuple, list)):
+            if len(item) != 6:
                 raise DSLError(
-                    f"int 槽 '{name}' 的候选池含非整数: {bad} —— "
-                    f"整数槽只能取整数窗口")
-        out.append(Slot(name=name, kind=kind, min=item[2], max=item[3],
-                        pool=pool, hard=bool(item[5])))
+                    f"slot 声明必须是 6 元组 (name, kind, min, max, pool, hard) "
+                    f"或具名 dict，实得 {item!r}")
+            name, kind, mn, mx, pool, hard = item
+            default = choices = None
+        else:
+            raise DSLError(f"slot 声明类型不支持: {type(item).__name__}（{item!r}）")
+        if not isinstance(name, str) or not name:
+            raise DSLError(f"slot 名必须是非空字符串，实得 {name!r}")
+        if kind not in ('int', 'float', 'enum'):
+            raise DSLError(f"slot '{name}' 的 kind 必须是 'int' / 'float' / "
+                           f"'enum'，实得 {kind!r}")
+        pool = tuple(pool) if pool else None
+        choices = tuple(choices) if choices else None
+        if kind == 'enum':
+            if not choices:
+                raise DSLError(f"enum 槽 '{name}' 必须声明非空 choices")
+            if mn is not None or mx is not None or pool is not None or hard:
+                raise DSLError(
+                    f"enum 槽 '{name}' 不得与 min/max/pool/hard 同现"
+                    f"（取值集合由 choices 表达）")
+            if default is not None and _normalize_enum(default, choices) is None:
+                raise DSLError(
+                    f"enum 槽 '{name}' 的 default={default!r} 不在 choices "
+                    f"{list(choices)} 内")
+        else:
+            if choices is not None:
+                raise DSLError(f"仅 enum 槽可声明 choices（槽 '{name}'）")
+            if kind == 'int' and pool is not None:
+                bad = [v for v in pool if not isinstance(v, int)
+                       or isinstance(v, bool)]
+                if bad:
+                    raise DSLError(
+                        f"int 槽 '{name}' 的候选池含非整数: {bad} —— "
+                        f"整数槽只能取整数窗口")
+        slot = Slot(name=name, kind=kind, min=mn, max=mx, pool=pool,
+                    hard=bool(hard), default=default, choices=choices)
+        if default is not None:
+            validate_slot(value=default, slot=slot,
+                          func_name='<declaration>', param_name=name)
+        out.append(slot)
     return tuple(out)
 
 
@@ -147,6 +220,15 @@ class FuncSpec:
     def n_args(self) -> int:
         return self.data_args + len(self.slots)
 
+    @property
+    def n_required(self) -> int:
+        """实参下限 = 数据位 + 无 default 的槽数（与 v3 同步，2026-10-07）。
+
+        `n_min`/`n_max` 仍是规范形元数（== n_args）：入口规范化补 default 后
+        树内恒全参 ⇒ S1-2 不变式不回退。
+        """
+        return self.data_args + sum(1 for s in self.slots if s.default is None)
+
     # ── pickle: func 按名引用（跨进程恢复经注册表取回；template 随声明 pickle）──
     def __getstate__(self):
         state = dict(self.__dict__)
@@ -175,8 +257,20 @@ class VarSpec:
 # 标量槽校验（parse 期字面量闸 + 运行期动态实参闸共用，与 v3 逐行同）
 # ============================================================
 
-def validate_slot(value, slot: Slot, func_name: str, param_name: str) -> float:
-    """类型 + 值域校验（口径与 v3 一致：pool 只作采样偏好不作硬闸）。"""
+def validate_slot(value, slot: Slot, func_name: str, param_name: str) -> Any:
+    """类型 + 值域校验（口径与 v3 一致：pool 只作采样偏好不作硬闸）。
+
+    [变更] 2026-10-07（与 v3 同步）：新增 `enum` 槽分支（只收 choices 成员，
+    bool 集合另收 `0/1` 并归一化、拒 float）；返回值升级为**规范化后的值**。
+    """
+    if slot.kind == 'enum':
+        norm = _normalize_enum(value, slot.choices or ())
+        if norm is None:
+            raise DSLParamError(
+                f"参数 '{param_name}'={value!r} 不在枚举 "
+                f"{list(slot.choices or ())} 内"
+                f"（函数: '{func_name}'，槽: {slot.name}）")
+        return norm
     if isinstance(value, bool) or not isinstance(
             value, (int, float, np.integer, np.floating)):
         raise DSLParamError(

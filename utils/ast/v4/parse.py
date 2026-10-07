@@ -100,17 +100,37 @@ def _static_numeric_ir(node: Node) -> Optional[float]:
     return None
 
 
+def _static_literal(node: ast.AST):
+    """静态**字面量**求值：int/float/bool/str（一元 ± 仅数值）。与 v3 同。
+
+    [新增] 2026-10-07：enum 槽（bool/str）需要泛化版识别。
+    """
+    if isinstance(node, ast.Constant):
+        return node.value if isinstance(node.value, (int, float, bool, str)) else None
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
+        v = _static_numeric(node.operand)
+        if v is None or isinstance(v, bool):
+            return None
+        return (+v) if isinstance(node.op, ast.UAdd) else (-v)
+    return None
+
+
 # ============================================================
 # 契约闸（跑在 lowering 前的 ast 上）
 # ============================================================
 
 def _check_call_contract(node: ast.Call, spec) -> None:
-    """arity + 关键字名 + 字面量值域（与 v3 parse._check_call_contract 同口径）。"""
+    """arity + 关键字名 + 字面量值域（与 v3 parse._check_call_contract 同口径）。
+
+    [变更] 2026-10-07（与 v3 同步）：下限改 `n_required`（可选槽）、字面量识别
+    扩到 bool/str、enum 槽只收字面量且字符串只允许落在 enum 槽位。
+    """
     n_args = len(node.args) + len(node.keywords)
-    if n_args < spec.n_min:
+    if n_args < spec.n_required:
         raise DSLSecurityError(
-            f"'{spec.name}' 实参不足: {n_args} < {spec.n_min}"
-            f"（数据 {spec.data_args} + 标量 {len(spec.slots)}）")
+            f"'{spec.name}' 实参不足: {n_args} < {spec.n_required}"
+            f"（数据 {spec.data_args} + 必填标量 "
+            f"{sum(1 for s in spec.slots if s.default is None)}）")
     if n_args > spec.n_max:
         raise DSLSecurityError(
             f"'{spec.name}' 实参过多: {n_args} > {spec.n_max}")
@@ -119,28 +139,146 @@ def _check_call_contract(node: ast.Call, spec) -> None:
             raise DSLSecurityError(
                 f"'{spec.name}' 不接受关键字实参 '{kw.arg}'"
                 f"（可用: {list(spec.slot_names)}）")
+        if kw.arg is not None:      # 同一槽不得位置+关键字双给（镜像 Python）
+            _slot_i = spec.data_args + spec.slot_names.index(kw.arg)
+            if _slot_i < len(node.args):
+                raise DSLSecurityError(
+                    f"'{spec.name}' 的实参 '{kw.arg}' 同时以位置与关键字给出")
     n_declared = spec.data_args + len(spec.slots)
     for i, arg in enumerate(node.args):
         if spec.data_args <= i < min(spec.n_max, n_declared):
-            lit = _static_numeric(arg)
-            if lit is not None:
-                slot = spec.slots[i - spec.data_args]
-                try:
-                    validate_slot(value=lit, slot=slot, func_name=spec.name,
-                                  param_name=slot.name)
-                except Exception as e:  # DSLParamError → 解析期 DSLSecurityError
-                    raise DSLSecurityError(str(e)) from e
+            slot = spec.slots[i - spec.data_args]
+            lit = _static_literal(arg)
+            if lit is None:
+                if slot.kind == 'enum':
+                    raise DSLSecurityError(
+                        f"'{spec.name}' 的枚举槽 '{slot.name}' 只接受字面量"
+                        f"{list(slot.choices or ())}，不接受子树")
+                continue
+            if isinstance(lit, str) and slot.kind != 'enum':
+                raise DSLSecurityError(
+                    f"字符串字面量 {lit!r} 只能出现在声明了 choices 的枚举槽位"
+                    f"（函数 '{spec.name}' 的槽 '{slot.name}' 不是枚举槽）")
+            try:
+                validate_slot(value=lit, slot=slot, func_name=spec.name,
+                              param_name=slot.name)
+            except Exception as e:  # DSLParamError → 解析期 DSLSecurityError
+                raise DSLSecurityError(str(e)) from e
     for kw in node.keywords:
         names = spec.slot_names
         if kw.arg in names:
             idx = names.index(kw.arg)
-            lit = _static_numeric(kw.value)
-            if lit is not None:
-                try:
-                    validate_slot(value=lit, slot=spec.slots[idx],
-                                  func_name=spec.name, param_name=kw.arg)
-                except Exception as e:
-                    raise DSLSecurityError(str(e)) from e
+            slot = spec.slots[idx]
+            lit = _static_literal(kw.value)
+            if lit is None:
+                if slot.kind == 'enum':
+                    raise DSLSecurityError(
+                        f"'{spec.name}' 的枚举槽 '{slot.name}' 只接受字面量"
+                        f"{list(slot.choices or ())}，不接受子树")
+                continue
+            if isinstance(lit, str) and slot.kind != 'enum':
+                raise DSLSecurityError(
+                    f"字符串字面量 {lit!r} 只能出现在声明了 choices 的枚举槽位"
+                    f"（函数 '{spec.name}' 的槽 '{slot.name}' 不是枚举槽）")
+            try:
+                validate_slot(value=lit, slot=slot,
+                              func_name=spec.name, param_name=kw.arg)
+            except Exception as e:
+                raise DSLSecurityError(str(e)) from e
+
+
+def _check_str_positions(tree: ast.AST) -> None:
+    """字符串字面量只允许落在"声明了 choices 的 enum 槽位"上（安全红线）。
+
+    [新增] 2026-10-07（与 v3 同步）：_check_safety 放行 str 常量后，由本函数做
+    **全树位置**把关（槽级闸看不到 `'ab' + CLOSE`、数据位字符串这类情况）。
+    """
+    allowed = set()
+    for n in ast.walk(tree):
+        if not (isinstance(n, ast.Call) and isinstance(n.func, ast.Name)):
+            continue
+        spec = CALLABLES.get(n.func.id)
+        if spec is None:
+            continue
+        for i, a in enumerate(n.args):
+            idx = i - spec.data_args
+            if (isinstance(a, ast.Constant) and isinstance(a.value, str)
+                    and 0 <= idx < len(spec.slots)
+                    and spec.slots[idx].kind == 'enum'):
+                allowed.add(id(a))
+        for kw in n.keywords:
+            if kw.arg is None or kw.arg not in spec.slot_names:
+                continue
+            sl = spec.slots[spec.slot_names.index(kw.arg)]
+            if (isinstance(kw.value, ast.Constant)
+                    and isinstance(kw.value.value, str) and sl.kind == 'enum'):
+                allowed.add(id(kw.value))
+    for n in ast.walk(tree):
+        if (isinstance(n, ast.Constant) and isinstance(n.value, str)
+                and id(n) not in allowed):
+            raise DSLSecurityError(
+                f"字符串字面量 {n.value!r} 只能出现在声明了 choices 的枚举槽位；"
+                f"其它位置（运算数/数据位/自由表达式）一律拒绝")
+
+
+def _default_const(slot) -> ast.Constant:
+    """槽的 default → **ast 常量**（本函数跑在 lowering 之前）。
+
+    注意：v4 的 `registry.make_const` 返回的是 **IR `Const`**（v4 的世界是 IR），
+    直接拿来塞进 ast 树会在随后的 `_check_safety` 里被判"不允许的语法节点:
+    Const"（实测踩过）⇒ 这里显式构造 `ast.Constant`，与 v3 的 make_const 同口径
+    （int 槽出 int、float 槽出 float、enum 出原值）。
+    """
+    if slot.kind == 'enum':
+        return ast.Constant(value=slot.default)
+    if slot.kind == 'int':
+        return ast.Constant(value=int(slot.default))
+    return ast.Constant(value=float(slot.default))
+
+
+def _canonical_arg(arg: ast.AST, spec, i: int) -> ast.AST:
+    """enum 槽的静态字面量 → 规范化常量（`0/1` → `False/True`）；其余原样。"""
+    idx = i - spec.data_args
+    if 0 <= idx < len(spec.slots) and spec.slots[idx].kind == 'enum':
+        lit = _static_literal(arg)
+        if lit is not None:
+            slot = spec.slots[idx]
+            norm = validate_slot(value=lit, slot=slot,
+                                 func_name=spec.name, param_name=slot.name)
+            return ast.Constant(value=norm)
+    return arg
+
+
+def _normalize_defaults(tree: ast.AST) -> None:
+    """短形式调用 → **全参位置形态**（入口规范化，与 v3 同步）。
+
+    [新增] 2026-10-07：省略尾参补 default、关键字并入位置、enum 字面量归一化
+    ⇒ 树内唯一形态（lowering 成 IR 前完成，IR 侧无需再管）。
+    """
+    for n in ast.walk(tree):
+        if not (isinstance(n, ast.Call) and isinstance(n.func, ast.Name)):
+            continue
+        spec = CALLABLES.get(n.func.id)
+        if spec is None:
+            continue
+        kwmap = {kw.arg: kw.value for kw in n.keywords if kw.arg is not None}
+        if (not kwmap and len(n.args) == spec.n_args
+                and all(s.kind != 'enum' for s in spec.slots)):
+            continue
+        full: List[ast.AST] = []
+        for i in range(spec.n_args):
+            if i < len(n.args):
+                full.append(_canonical_arg(n.args[i], spec, i))
+                continue
+            slot_idx = i - spec.data_args
+            sname = spec.slot_names[slot_idx] if slot_idx >= 0 else None
+            if sname is not None and sname in kwmap:
+                full.append(_canonical_arg(kwmap[sname], spec, i))
+            else:
+                full.append(_default_const(spec.slots[slot_idx]))
+        n.args = full
+        n.keywords = []
+        ast.fix_missing_locations(n)
 
 
 def _check_safety(node: ast.AST, macro_params: Optional[Tuple[str, ...]]) -> None:
@@ -154,10 +292,12 @@ def _check_safety(node: ast.AST, macro_params: Optional[Tuple[str, ...]]) -> Non
         if t not in _ALLOWED_NODES:
             raise DSLSecurityError(f"不允许的语法节点: {t.__name__}")
         if isinstance(n, ast.Constant):
-            if not isinstance(n.value, (int, float, bool)):
+            # [变更] 2026-10-07（与 v3 同步）：放行 str 常量（供 enum 槽），
+            #   位置由 _check_str_positions 全树把关；None 仍拒。
+            if not isinstance(n.value, (int, float, bool, str)):
                 raise DSLSecurityError(
-                    f"不支持的常量类型: {type(n.value).__name__}（仅数值；"
-                    f"字符串/None 字面量在解析期即拒绝）")
+                    f"不支持的常量类型: {type(n.value).__name__}（仅 int/float/"
+                    f"bool/str；None 字面量在解析期即拒绝）")
         elif isinstance(n, ast.Compare):
             if len(n.ops) != 1 or len(n.comparators) != 1:
                 raise DSLSecurityError('只支持单一比较运算（不支持链式比较）')
@@ -317,6 +457,9 @@ def parse_expression(expr_str: str, *, max_depth: int = DEFAULT_MAX_DEPTH,
     except SyntaxError as e:
         raise DSLSyntaxError(f"语法错误: {e.msg}（位置 {e.offset}）") from e
     _check_safety(tree.body, _macro_params)
+    # [新增] 2026-10-07（与 v3 同步）：字符串位置红线 + 短形式规范化
+    _check_str_positions(tree.body)
+    _normalize_defaults(tree.body)
     _check_complexity(tree.body, max_depth, max_nodes)
     return _lower(tree.body)
 

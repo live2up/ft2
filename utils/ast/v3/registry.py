@@ -77,6 +77,8 @@ __all__ = [
     'register_function', 'register_macro', 'register_variable',
     'unregister_function', 'unregister_variable', 'unregister_macro',
     'validate_slot', 'slots_from_declaration', 'SearchSpace',
+    # [新增] 2026-10-07 声明↔内核签名双向对账（可省性/枚举缺口的结构性护栏）
+    'audit_declaration',
     # [新增] 2026-10-04 造树原语（消费端不再自行拼 ast.Name/Constant）
     'make_var', 'make_const', 'make_call',
 ]
@@ -127,43 +129,127 @@ class Slot:
     hard:    值域是否强制（`hard=False` 的域只是**采样偏好**，不拦用户手写 —— 镜像 v2）。
     """
     name: str
-    kind: str                       # 'int' | 'float'
+    kind: str                       # 'int' | 'float' | 'enum'
     min: Optional[float] = None
     max: Optional[float] = None
     pool: Optional[Tuple[Any, ...]] = None
     hard: bool = False
+    # [新增] 2026-10-07（用户拍板方案 A：可选参数 + 枚举槽）
+    #   default  出现即"该槽可省"：入口 parse 规范化时补该常量（树内恒全参）。
+    #            **须与内核签名默认值一致**（装载期对账 audit_declaration）。
+    #            None 表示"必填"（None 本身不作为默认值语义）。
+    #   choices  kind='enum' 的取值集合（必填，非空）；承载 bool / str 形参
+    #            （原 bool/str 一律不声明 ⇒ v2 合法表达式在 v3 解析失败）。
+    #            成员判定走 `_normalize_enum`（bool 集合收 0/1 归一化、拒 float）。
+    default: Any = None
+    choices: Optional[Tuple[Any, ...]] = None
+
+    @property
+    def required(self) -> bool:
+        """是否必填（无 default）= 可省性的唯一判据。"""
+        return self.default is None
+
+
+_SLOT_DICT_KEYS = frozenset({'name', 'kind', 'min', 'max', 'pool', 'hard',
+                             'default', 'choices'})
+
+
+def _normalize_enum(value, choices) -> Any:
+    """枚举成员归一化 → canonical 值；不合法返回 None。
+
+    [新增] 2026-10-07：bool 集合收 `0/1`（v2 写法 `cs_normalize(x, 1)` 合法）
+    并归一化为 `False/True`；**拒 float**（`1.0` 不算 bool，避免"数值塔"把
+    `True` 与 `1.0` 混成一件事）；str 集合只收 str。
+    """
+    for c in choices:
+        if isinstance(c, bool):
+            if isinstance(value, bool):
+                if value is c:
+                    return c
+            elif isinstance(value, int) and not isinstance(value, bool):
+                if int(value) == int(c):
+                    return c
+        elif isinstance(c, str):
+            if isinstance(value, str) and value == c:
+                return c
+        elif type(value) is type(c) and value == c:
+            return c
+    return None
 
 
 def slots_from_declaration(raw) -> Tuple[Slot, ...]:
-    """声明里的 `slots=(...)` 6 元组序列 → `Slot` 序列（唯一入口）。
+    """声明里的 `slots=(...)` → `Slot` 序列（唯一入口）。
 
-    6 元组口径：`(name, kind, min, max, pool, hard)`，缺项填 None。
+    两种写法（等价）：
+      ① 具名 dict `{name, kind, min, max, pool, hard, default, choices}`
+      ② 旧 6 元组 `(name, kind, min, max, pool, hard)` —— 兼容期保留
     **只接受显式 `slots`** —— 缺失即报错（不 fallback 到反推，见上）。
+
+    kind ∈ {'int','float','enum'}；enum 必带**非空** `choices`，且不得与
+    min/max/pool/hard 同现（`choices` 已表达取值集合，混用即口径不清）。
     """
     out: List[Slot] = []
     for item in (raw or ()):
         if isinstance(item, Slot):
             out.append(item)
             continue
-        if len(item) != 6:
-            raise DSLError(
-                f"slot 声明必须 6 元组 (name, kind, min, max, pool, hard)，"
-                f"实得 {item!r}")
-        name, kind = item[0], item[1]
-        if kind not in ('int', 'float'):
-            raise DSLError(f"slot '{name}' 的 kind 必须是 'int' / 'float'，"
-                           f"实得 {kind!r}")
-        pool = tuple(item[4]) if item[4] else None
-        if kind == 'int' and pool is not None:
-            # int 槽的池必须是整数：否则 GP 会产出 float 窗口（回到旧的歧义）
-            bad = [v for v in pool if not isinstance(v, int)
-                   or isinstance(v, bool)]
-            if bad:
+        if isinstance(item, dict):
+            unknown = set(item) - _SLOT_DICT_KEYS
+            if unknown:
+                raise DSLError(f"slot 声明含未知键 {sorted(unknown)}（允许: "
+                               f"{sorted(_SLOT_DICT_KEYS)}）")
+            name, kind = item.get('name'), item.get('kind')
+            mn, mx = item.get('min'), item.get('max')
+            pool, hard = item.get('pool'), item.get('hard', False)
+            default, choices = item.get('default'), item.get('choices')
+        elif isinstance(item, (tuple, list)):
+            if len(item) != 6:
                 raise DSLError(
-                    f"int 槽 '{name}' 的候选池含非整数: {bad} —— "
-                    f"整数槽只能取整数窗口")
-        out.append(Slot(name=name, kind=kind, min=item[2], max=item[3],
-                        pool=pool, hard=bool(item[5])))
+                    f"slot 声明必须是 6 元组 (name, kind, min, max, pool, hard) "
+                    f"或具名 dict，实得 {item!r}")
+            name, kind, mn, mx, pool, hard = item
+            default = choices = None
+        else:
+            raise DSLError(f"slot 声明类型不支持: {type(item).__name__}（{item!r}）")
+
+        if not isinstance(name, str) or not name:
+            raise DSLError(f"slot 名必须是非空字符串，实得 {name!r}")
+        if kind not in ('int', 'float', 'enum'):
+            raise DSLError(f"slot '{name}' 的 kind 必须是 'int' / 'float' / "
+                           f"'enum'，实得 {kind!r}")
+        pool = tuple(pool) if pool else None
+        choices = tuple(choices) if choices else None
+
+        if kind == 'enum':
+            if not choices:
+                raise DSLError(f"enum 槽 '{name}' 必须声明非空 choices")
+            if mn is not None or mx is not None or pool is not None or hard:
+                raise DSLError(
+                    f"enum 槽 '{name}' 不得与 min/max/pool/hard 同现"
+                    f"（取值集合由 choices 表达）")
+            if default is not None and _normalize_enum(default, choices) is None:
+                raise DSLError(
+                    f"enum 槽 '{name}' 的 default={default!r} 不在 choices "
+                    f"{list(choices)} 内")
+        else:
+            if choices is not None:
+                raise DSLError(f"仅 enum 槽可声明 choices（槽 '{name}'）")
+            if kind == 'int' and pool is not None:
+                # int 槽的池必须是整数：否则 GP 会产出 float 窗口（回到旧的歧义）
+                bad = [v for v in pool if not isinstance(v, int)
+                       or isinstance(v, bool)]
+                if bad:
+                    raise DSLError(
+                        f"int 槽 '{name}' 的候选池含非整数: {bad} —— "
+                        f"整数槽只能取整数窗口")
+
+        slot = Slot(name=name, kind=kind, min=mn, max=mx, pool=pool,
+                    hard=bool(hard), default=default, choices=choices)
+        if default is not None:
+            # default 必须自身合法（越界/类型不符在装载期即报，不留到运行期）
+            validate_slot(value=default, slot=slot,
+                          func_name='<declaration>', param_name=name)
+        out.append(slot)
     return tuple(out)
 
 
@@ -231,8 +317,21 @@ class FuncSpec:
 
     @property
     def n_args(self) -> int:
-        """**声明口径**的实参总数 = 数据位 + 槽数（`slots` 是唯一真相）。"""
+        """**声明口径**的实参总数 = 数据位 + 槽数（`slots` 是唯一真相）。
+
+        同时是**树的规范形元数**（入口规范化后恒为全参）。
+        """
         return self.data_args + len(self.slots)
+
+    @property
+    def n_required(self) -> int:
+        """实参下限（声明口径）= 数据位 + **无 default 的槽数**。
+
+        [新增] 2026-10-07 可选槽：入口 parse 闸用 `[n_required, n_args]` 接受
+        短形式，并**立即规范化**为全参；`n_min`/`n_max` **仍 == n_args**
+        （S1-2「纯声明推导、树内单一元数」不变 ⇒ 无等价重复个体）。
+        """
+        return self.data_args + sum(1 for s in self.slots if s.default is None)
 
     # ── pickle: func 按名引用（跨进程恢复时经注册表取回）──
     # v2 包装函数按 qualname 反序列化会身份失配（P2-3 同族）；
@@ -285,7 +384,7 @@ class VarSpec:
 #   宏在 `BETA_MACRO` / `TS_VAR_MACRO` 同字段。
 
 
-def validate_slot(value, slot: Slot, func_name: str, param_name: str) -> float:
+def validate_slot(value, slot: Slot, func_name: str, param_name: str) -> Any:
     """单个标量槽的**类型 + 值域**校验（第 1 层；parse 期与运行期共用一份）。
 
     [新增] 2026-10-05 阶段 2（S1-1）：按 `Slot.kind` 判类型，取代旧的
@@ -296,8 +395,21 @@ def validate_slot(value, slot: Slot, func_name: str, param_name: str) -> float:
         `pool` 只作**采样偏好**（`ts_mean(CLOSE, 7)` 仍合法）⇒ parity 不受影响。
       · `float` 槽 —— 接受 `int` 与 `float`（数值塔：`p=1` 合法）；
         仅当 `hard=True` 时强制 `[min, max]`；`pool` 同样只作采样偏好。
+      · `enum` 槽 —— 只收 `choices` 成员（bool 集合另收 `0/1` 并归一化，
+        **拒 float**）—— [新增] 2026-10-07，承载 bool / str 形参。
       · 所有槽 —— NaN / inf 一律拒（跨版本一致）。
+
+    返回值 = **规范化后的值**（enum 的 `0/1` → `False/True`；数值同原值），
+    供入口 parse 写回树（保证树内形态唯一、去重键唯一）。
     """
+    if slot.kind == 'enum':
+        norm = _normalize_enum(value, slot.choices or ())
+        if norm is None:
+            raise DSLParamError(
+                f"参数 '{param_name}'={value!r} 不在枚举 "
+                f"{list(slot.choices or ())} 内"
+                f"（函数: '{func_name}'，槽: {slot.name}）")
+        return norm
     if isinstance(value, bool) or not isinstance(
             value, (int, float, np.integer, np.floating)):
         raise DSLParamError(
@@ -335,6 +447,93 @@ def validate_slot(value, slot: Slot, func_name: str, param_name: str) -> float:
             f"参数 '{param_name}'={fv} 不在硬域枚举 {list(slot.pool)} 内"
             f"（函数: '{func_name}'，槽: {slot.name}）")
     return fv
+
+
+def _default_equal(decl_default, sig_default) -> bool:
+    """声明 default 与签名默认值是否一致（bool ↔ int{0,1} 映射）。
+
+    [新增] 2026-10-07：bool 用 int{0,1} 表达是允许的等价形态（内核按
+    truthiness 使用），故 `False` ≡ `0`、`True` ≡ `1`；其余类型须**同型等值**
+    （防 `0.5` 与 `0.7` 被 `int()` 抹平后误判一致）。
+    """
+    if isinstance(decl_default, bool) or isinstance(sig_default, bool):
+        return int(decl_default) == int(sig_default)
+    return type(decl_default) is type(sig_default) and decl_default == sig_default
+
+
+def audit_declaration(name: str, *, func=None, decl_slots=None,
+                      data_args: Optional[int] = None) -> List[str]:
+    """**声明 ↔ 内核签名双向对账** → 问题清单（空 = 一致）。
+
+    [新增] 2026-10-07：本次 `cs_quantile` 缺 `q` 的 default（可省性）而**无人
+    报警**的根因，是装载期只查了"上界"（`签名总数 >= 声明总数`），没有查
+    "必填数/可省性"。本函数把缺口补成**五项对账**：
+
+      ① 槽名与签名形参**按位置同名**（口径可视化）
+      ② 声明总数 ≤ 签名位置参数数（超出即报告）
+      ③ 声明**必填数** == 签名必填数（本次缺的那条）
+      ④ 声明了 default 的槽 ⇔ 签名对应形参有默认值，且**值一致**（bool↔int）
+      ⑤ 签名**有默认值**而声明未携带 default → 报告（可省性丢失 = 本次根因形态）
+
+    用法：装载期对白名单函数强制（`_AUDITED_DECLARATIONS`），回归测试逐条断言。
+    """
+    out: List[str] = []
+    spec = CALLABLES.get(name)
+    fn = func if func is not None else (spec.func if spec is not None else None)
+    if fn is None:
+        return [f"'{name}' 无内核实现，无法对账"]
+    slots = (spec.slots if decl_slots is None
+             else slots_from_declaration(decl_slots))
+    da = (data_args if data_args is not None
+          else (spec.data_args if spec is not None else 1))
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError) as e:
+        return [f"'{name}' 内核签名不可 introspect: {e}"]
+    params = list(sig.parameters.values())
+    if any(p.kind in (inspect.Parameter.VAR_POSITIONAL,
+                      inspect.Parameter.VAR_KEYWORD) for p in params):
+        return [f"'{name}' 内核含 *args/**kwargs，声明口径无法对账"]
+    plist = [p for p in params
+             if p.kind in (inspect.Parameter.POSITIONAL_ONLY,
+                           inspect.Parameter.POSITIONAL_OR_KEYWORD)]
+    declared_total = da + len(slots)
+    if declared_total > len(plist):
+        out.append(f"声明参数数 {declared_total} > 签名位置参数数 "
+                   f"{len(plist)}（声明超出实现）")
+    tail = plist[da:da + len(slots)]
+    if len(tail) != len(slots):
+        out.append(f"声明槽数 {len(slots)} 与签名可对应参数数 {len(tail)} 不符")
+    for sl, p in zip(slots, tail):
+        if sl.name != p.name:
+            out.append(f"槽 '{sl.name}' 与签名第 {plist.index(p)} 位参数 "
+                       f"'{p.name}' 不同名（按位置对账）")
+        has_sig_default = p.default is not inspect.Parameter.empty
+        if sl.default is not None:
+            if not has_sig_default:
+                out.append(f"槽 '{sl.name}' 声明可省（default={sl.default!r}）"
+                           f"但签名无默认值")
+            elif not _default_equal(sl.default, p.default):
+                out.append(f"槽 '{sl.name}' 声明 default={sl.default!r} 与签名"
+                           f"默认 {p.default!r} 不一致")
+        elif has_sig_default:
+            out.append(f"槽 '{sl.name}' 未声明 default，但签名默认 {p.default!r}"
+                       f" —— 可省性丢失（本次根因形态）")
+    sig_required = sum(1 for p in plist
+                       if p.default is inspect.Parameter.empty)
+    declared_required = da + sum(1 for s in slots if s.default is None)
+    if declared_required != sig_required:
+        out.append(f"必填数不一致：声明 {declared_required} vs 签名 "
+                   f"{sig_required}")
+    return out
+
+
+# [新增] 2026-10-07 双向对账的**白名单**：批内函数装载即强制对账，不平即拒注册。
+#   为什么用白名单而非全量：core 里另有 30 个原语"实现带默认值"（S1-2 注释
+#   已记载），全量开启会把它们一次性暴露成注册失败 —— 那是**另一批的收口工作**
+#   （补声明或登记为"有意不收"），不应混在本次改动里。白名单只增不减，最终
+#   目标是全量（穷尽后本常量即可删除，闸改为对 CALLABLES 全表生效）。
+_AUDITED_DECLARATIONS = frozenset({'cs_quantile', 'cs_normalize'})
 
 
 # ============================================================
@@ -516,6 +715,15 @@ def _make_func_spec(name: str, func: Callable, category: str, *,
         raise DSLError(
             f"注册 '{name}' 失败: 声明参数数 {da + len(slots)} > "
             f"实现签名位置参数数 {sig_arity[1]}（声明与实现脱节）")
+    # [新增] 2026-10-07 双向对账（白名单内强制）：补齐"必填数/可省性"这一半，
+    #   详见 audit_declaration。装载期即拒，不留到运行期。
+    if name in _AUDITED_DECLARATIONS:
+        _issues = audit_declaration(name, func=func, decl_slots=tuple(slots),
+                                    data_args=da)
+        if _issues:
+            raise DSLError(
+                f"注册 '{name}' 失败：声明与内核签名对账不平 —— "
+                + '；'.join(_issues))
     return FuncSpec(name=name, func=func, category=category, data_args=da,
                     data_vars=dv, description=description,
                     slots=tuple(slots), sig_arity=sig_arity)
@@ -793,6 +1001,17 @@ def make_const(value, kind: Optional[str] = None) -> ast.Constant:
 
 
 
+def _slot_const(value, slot) -> ast.Constant:
+    """按槽类型造常量字面量（造树侧唯一口径）。
+
+    [新增] 2026-10-07：int → `int`；float → `float`；**enum → 原值**
+    （bool/str 直接落 `ast.Constant`，不经 `make_const` 的 float 转换）。
+    """
+    if slot.kind == 'enum':
+        return ast.Constant(value=value)
+    return make_const(value, kind=slot.kind)
+
+
 def make_call(name: str, args: list, keywords: dict = None) -> ast.Call:
     """造 Call 节点并过 arity 闸（声明即契约：造树期即拦截，不留到求值期）。"""
     from .errors import DSLError
@@ -868,6 +1087,15 @@ class SearchSpace:
           · 否则 float 槽 → `uniform(lo, hi)`（缺省 0~1）
         """
         slot = spec.slots[slot_idx]
+        if slot.kind == 'enum':
+            # [新增] 2026-10-07 P1 口径（用户拍板）：
+            #   有 default → **恒取 default**（"可写不可搜"：手写/历史表达式
+            #   可写任意 choices，但 GP 不搜该维度 ⇒ rng 基线与搜索空间不变）；
+            #   无 default（必填）→ 按 choices 抽（否则无值可产）。
+            #   P2（若将来开启搜索）只改这一处分支即可。
+            if slot.default is not None:
+                return slot.default
+            return rng.choice(list(slot.choices or ()))
         if slot.pool:
             return rng.choice(list(slot.pool))
         if slot.kind == 'int':
@@ -941,7 +1169,9 @@ class SearchSpace:
                             else make_var('CLOSE'))
         # [S1-1] 标量常量**按槽类型**产出（int 槽 → int 字面量）——
         #   否则造出的树会被自家 parse 闸拒（"int 槽不接受 float"）。
-        args.extend(make_const(v, kind=spec.slots[i].kind)
+        #   [新增] 2026-10-07：enum 槽产原值字面量（bool/str），不走 make_const
+        #   （后者 `float(value)` 会对 str 抛 ValueError —— 造树侧自家崩）。
+        args.extend(_slot_const(v, spec.slots[i])
                     for i, v in enumerate(self.sample_params(name, rng)))
         return args
 

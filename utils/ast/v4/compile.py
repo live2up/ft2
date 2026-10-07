@@ -229,7 +229,14 @@ def _has_cs(node: Node) -> bool:
 
 
 def _eval_raw(node: Node, data: Dict[str, Array]) -> Array:
-    """cs extra 实参的一次性求值（对完整 data 求值，与 v3 _eval_raw 同）。"""
+    """cs extra 实参的一次性求值（对完整 data 求值，与 v3 _eval_raw 同）。
+
+    [新增] 2026-10-07（与 v3 同步）：enum 槽的非数值字面量（bool/str）**原样
+    返回** —— 标量语义参数（`cs_quantile(..., 'lower')`、`cs_normalize(..., True)`）
+    不该走 float 转换路径（`float('linear')` 会抛 ValueError）。
+    """
+    if isinstance(node, Const) and isinstance(node.value, (bool, str)):
+        return node.value
     return _unwrap(_build(node)(data))
 
 

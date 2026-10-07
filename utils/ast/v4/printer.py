@@ -38,6 +38,17 @@ _NOT_NAME = '__op_not'
 
 
 def _const_str(v) -> str:
+    """常量 → DSL 文本。
+
+    [变更] 2026-10-07（与 v3 `ast.unparse` 口径对齐）：enum 槽的字面量
+    （bool / str）必须**原样**打印 —— 旧实现无条件 `repr(float(v))`，
+    遇 `'linear'` 抛 ValueError ⇒ `expr_str` 静默退化为 `'<invalid>'`
+    （roundtrip 直接崩）。bool 必须先于 int 判断（`bool` 是 `int` 子类）。
+    """
+    if isinstance(v, bool):
+        return repr(v)               # True / False
+    if isinstance(v, str):
+        return repr(v)               # 'linear'（带引号，可被 parse 回收）
     if isinstance(v, int):
         return str(v)
     return repr(float(v))
