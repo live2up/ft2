@@ -39,7 +39,7 @@
 > 两代求值逐位一致由 `utils/ast/v3/regression_test.py` 的 v2↔v3 `tobytes` parity 组守护。
 
 > **[收口] 2026-09-30 契约面**：`v2/__init__.py` 的 `__all__` = **29** 个**实证消费**名字（守卫测试 `test_contract_surface_exact` 固化，增删皆红）。
-> **[新增] 2026-10-02 第 29 名 `spec_param_layout`** —— 读声明的**唯一口径**：从 `FunctionSpec` 读出 `(数据数, 离散配置数, 连续范围数)`。GP 生成/变异、约束层校验、MCTS 动作空间三处原本各写一份等价推导（astv2升级.md §0.5「9 个解读点」），漏一处就错一处（P2-30 / P1-15 的成因）。**消费方一律调它，不要自己数 `param_pool`。**
+> **[新增] 2026-10-02 第 29 名 `spec_param_layout`** —— 读声明的**唯一口径**：从 `FunctionSpec` 读出 `(数据数, 离散配置数, 连续范围数)`。GP 生成/变异、约束层校验、MCTS 动作空间三处原本各写一份等价推导（《astv2升级v3设计方案.md》卷 II-A §0.5「9 个解读点」），漏一处就错一处（P2-30 / P1-15 的成因）。**消费方一律调它，不要自己数 `param_pool`。**
 > **覆盖边界**：它返回**计数**，覆盖 arity 类解读；**不含值域语义** —— 取什么具体值仍需读 `spec.param_ranges` 里的 `ParamRange`（MCTS 的 P1-15 域内采样即属此类）。
 > 求值一律经 `eval_panel`；`eval_colwise` / `cross_sectional_rank` / `CsResolver` 属内部件，零消费装饰件（元数据类型/分类查询/宏管理/规范化器）同样移出。
 > 内部件与扩展件仍可经子模块取用：`from utils.ast.v2.registry import FunctionSpec, register_macro, ...`（见 `v2/__init__.py` 文件头迁移表）。
