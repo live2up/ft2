@@ -39,3 +39,30 @@ def make_evaluator(data):
         #   ast.Expression（v3 spec.AstExpression.__init__ 原生支持）。
         return FactorExpression(tree).evaluate(data)
     return evaluator
+
+
+def make_evaluator_ir(data, *, ranked: bool = False):
+    """evaluator(tree: IR Node) → 因子面板 (T, N)，面向 **ast v4**（契约3 第一段）。
+
+    [新增] 2026-10-08 gpv53 波二。与上方 `make_evaluator` **并存、互不影响**：
+      · `make_evaluator`    收 v3 `ast.Expression`（`FactorExpression` 包一层）；
+      · `make_evaluator_ir` 收 **v4 IR `Node`**（`AstExpression.tree` 就是 IR Node，
+        gp/v53 的 `Individual.tree` 亦然）⇒ 直接走 v4 `eval_panel`，**零转换**。
+
+    为什么放在 factor/v6 而不在 gp/v53 内：契约3 的"评估硬件"归属 factor 层
+    （引擎零 factor 依赖），v53 只负责注入自己那份新入口，与 v52b 用
+    `make_evaluator` 对称 —— 两引擎的 evaluator/fitness 装配方式因此可直接对照。
+
+    Args:
+        data: `{变量名: ndarray}`（键大小写皆可，v4 `normalize_data_keys` 会归一）。
+        ranked: True → 输出 0~1 截面排名面板（等价 v3 `evaluate_ranked`），
+                与 `FacEngine.backtest(panel, ...)` 的输入口径一致；False → 原值。
+
+    注：`utils.ast.v4` 用**函数内**导入 —— `factor/v6` 是共享评估硬件，不应因
+    某个新引擎而把 v4 变成它所有使用方的导入期依赖。
+    """
+    from utils.ast.v4 import eval_panel
+
+    def evaluator(tree):
+        return eval_panel(tree, data, ranked=ranked)
+    return evaluator

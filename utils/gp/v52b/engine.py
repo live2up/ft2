@@ -307,8 +307,15 @@ class GPEngineV52B:
         if getattr(self.tree_config, '_rng_managed', False):
             self.tree_config.rng = random.Random(self.random_seed)
 
-    def run(self, verbose: bool = True) -> Dict[str, Any]:
-        """主进化循环。返回结果字典。"""
+    def run(self, verbose: bool = True, callback=None) -> Dict[str, Any]:
+        """主进化循环。返回结果字典。
+
+        [新增] 2026-10-08：可选尾参 `callback(gen, best_individual, stats)` —— 每代
+        `best_tracker` 更新后回调一次，供**收敛曲线 / 早停 / 外部日志**使用
+        （v5 曾有该能力，组件化迁移时丢失；gp/v53 对齐同名同形）。
+        尾参 + 默认 None ⇒ 既有调用方逐位不变（兼容性闸门：能加尾部可选参数
+        就不动位置）。
+        """
         # [新增] 2026-10-04 P1-18: 一切随机抽样之前先重种（见方法 docstring）
         self._reset_rng_streams()
         start_time = time.time()
@@ -397,6 +404,15 @@ class GPEngineV52B:
                 self._register_to_archive(flat_pop)
 
             gen_et = time.time() - gen_start
+            # [新增] 2026-10-08 代际回调（可选；见 run() docstring）
+            if callback is not None:
+                fits = [i.fitness for i in flat_pop
+                        if i.fitness is not None and i.fitness > -900]
+                callback(gen, self.best_tracker.global_best,
+                         {'best_fitness': self.best_tracker.best_fitness,
+                          'avg_fitness': (float(np.mean(fits)) if fits else -999.0),
+                          'valid_count': len(fits),
+                          'pop_size': len(flat_pop)})
             if verbose and gen % 5 == 0:
                 best_f = self.best_tracker.best_fitness
                 # [修复] 2026-10-07 Phase A / S1-2：改读协议**已声明**的公共属性

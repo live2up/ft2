@@ -1,0 +1,70 @@
+# -*- coding: utf-8 -*-
+"""
+utils/gp/v53/__init__.py — GP v53 公开 API（**ast v4 原生**）
+=============================================================================
+[新增] 2026-10-08 gpv53 波二：以 `gp/v52b` 的组件化架构为蓝本重建，消费端
+  改绑 **ast v4**（frozen IR + 路径寻址纯函数手术 + `SampleSpace` 采样）。
+
+── 与 v52b 的关系 ────────────────────────────────────────────────────
+  · **架构同构**：薄编排器 + 全 DI（12 注入槽位）+ 构造期协议闸 + 可选组件
+    （岛屿 / Motif / 停滞 / 方向追踪），组件可插拔。
+  · **表示换代**：`Individual.tree` 是 v4 IR `Node`（无 `ast.Expression` 外壳）；
+    树的编辑全部走"路径寻址 + 纯函数返回新树"，**零 deepcopy、零
+    `fix_missing_locations`**；去重键 / 打印 / 深度 / 节点数一律取 v4 口径。
+    附带收益：不可变子树**可安全共享**（精英/克隆/追踪池不再深拷贝）。
+  · **断代**（用户 2026-10-08 拍板）：**不要求**与 v52b/v3 同 seed 逐位复现；
+    验收 = v53 自身同 seed 可复现 + 语义正确。rng 顺序基线见
+    `utils/ast/v4/AI.md` §6/§13。
+  · **验证侧换代**：范围校验用 v4 `ScopeFacts.violations`（IR 原生、明确报错），
+    **不再用** `constraints.ConstraintManager`（那族约束器绑 Python `ast`，
+    喂 IR 会静默判非法 ⇒ 撞红线 2）。注入槽位 `constraint_manager` → `scope_facts`。
+  · v52b **保留并存**（作为对照基线与回退路径），不删除。
+
+── 依赖纪律 ──────────────────────────────────────────────────────────
+  v53 依赖：`utils.ast.v4`（经顶层契约面）+ `utils.ast.constraints`（范围解析，
+  IR 无关）+ `utils.ast.core`（版本中立分类集）+ `utils.search`（七契约）。
+  **不依赖**：v2 / v3 引擎、`utils/ast/surgery.py` 私有名、`v4/<子模块>` 内部件。
+
+── 模块分工 ──────────────────────────────────────────────────────────
+  config          个体（IR 树）/ 树生成配置（范围声明 + 解析缓存）/ 进化参数
+  ops             IR 算子构造器 + 位点筛选（取代 v52b tree_ops 的父指针映射）
+  tree_gen        随机造树（含探索通道）+ 4 种变异（纯函数路径寻址）
+  operators       交叉 / 变异流水线（深度预算 + 后置校验两道守卫）
+  population      初始化 + 代际更替 + 评估编排 + 范围校验（ScopeFacts）
+  tracking        BestTracker（签名去重）/ DirectionTracker（方向报告）
+  motif           高频子结构库（`expr_str` 提子树）
+  selection/island/stagnation  纯标量策略（自 v52b 原样搬入）
+  evaluator       QuickFilter / Evaluator·Fitness 协议 / 两段式评估编排
+  engine          GPEngineV53 薄编排器
+"""
+
+from .config import EvolutionConfig, Individual, TreeGenConfig
+from .island import IslandStrategy, IslandManager
+from .motif import MotifStrategy, MotifLibrary
+from .stagnation import StagnationStrategy, StagnationDetector
+from .tracking import (BestTrackerProtocol, DirectionTrackerProtocol,
+                       BestTracker, DirectionTracker)
+from .population import PopulationStrategy, PopulationManager
+from .selection import (SelectionStrategy, TournamentSelection,
+                        LexicaseSelection, selection_for_config)
+from .operators import (CrossoverOperator, MutationOperator,
+                        DefaultCrossoverOperator, MutationPipeline)
+from .evaluator import (QuickFilter, Evaluator, Fitness, RegexQuickFilter,
+                        evaluate_individual)
+from .engine import GPEngineV53
+
+__all__ = [
+    'GPEngineV53', 'EvolutionConfig', 'Individual', 'TreeGenConfig',
+    # ── 注入契约面：12 槽位协议（调用方经顶部即可拿到"注入契约"本身）──
+    'Evaluator', 'Fitness', 'QuickFilter',
+    'SelectionStrategy', 'CrossoverOperator', 'MutationOperator',
+    'IslandStrategy', 'MotifStrategy', 'StagnationStrategy',
+    'DirectionTrackerProtocol', 'BestTrackerProtocol', 'PopulationStrategy',
+    # ── 默认实现 ──
+    'TournamentSelection', 'LexicaseSelection', 'selection_for_config',
+    'DefaultCrossoverOperator', 'MutationPipeline', 'RegexQuickFilter',
+    'IslandManager', 'MotifLibrary', 'StagnationDetector',
+    'BestTracker', 'DirectionTracker', 'PopulationManager',
+    # ── 评估编排（契约3 两段式的落点，调用方自建 fitness 时需要）──
+    'evaluate_individual',
+]

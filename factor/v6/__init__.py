@@ -28,11 +28,13 @@ factor/v6 — 纯评估硬件层（最新架构，独立于 factor/v5）
 from .engine import FacEngine
 from .expression import FactorExpression
 from .fitness import IndustryFitness, FitnessCalculator
-from .hardware import make_evaluator
+# [新增] 2026-10-08 gpv53 波二：面向 ast v4 IR 的 evaluator 入口（纯新增，
+#   与 v3 路径的 make_evaluator 并存；见 hardware.py 的说明）。
+from .hardware import make_evaluator, make_evaluator_ir
 
 # [删除] 2026-09-30 _ExpressionFromAST 移出导出（改 AstExpression.from_tree）
 __all__ = [
     'FacEngine', 'FactorExpression',
     'IndustryFitness', 'FitnessCalculator',
-    'make_evaluator',
+    'make_evaluator', 'make_evaluator_ir',
 ]
