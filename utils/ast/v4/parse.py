@@ -122,18 +122,16 @@ def _static_literal(node: ast.AST):
 def _check_call_contract(node: ast.Call, spec) -> None:
     """arity + 关键字名 + 字面量值域（与 v3 parse._check_call_contract 同口径）。
 
-    [变更] 2026-10-07（与 v3 同步）：下限改 `n_required`（可选槽）、字面量识别
-    扩到 bool/str、enum 槽只收字面量且字符串只允许落在 enum 槽位。
+    [调整] 2026-10-07 严格参数口径（与 v3 同步）：**实参个数必须精确等于**
+    声明参数数（`n_min == n_max == n_args`）。原 `[n_required, n_args]` 区间
+    与"入口补默认值"已随 `Slot.default` 一并删除。
     """
     n_args = len(node.args) + len(node.keywords)
-    if n_args < spec.n_required:
+    if n_args != spec.n_args:
         raise DSLSecurityError(
-            f"'{spec.name}' 实参不足: {n_args} < {spec.n_required}"
-            f"（数据 {spec.data_args} + 必填标量 "
-            f"{sum(1 for s in spec.slots if s.default is None)}）")
-    if n_args > spec.n_max:
-        raise DSLSecurityError(
-            f"'{spec.name}' 实参过多: {n_args} > {spec.n_max}")
+            f"'{spec.name}' 实参个数不符: 给出 {n_args}，声明要求 {spec.n_args}"
+            f"（数据 {spec.data_args} + 标量槽 {len(spec.slots)}；严格口径下"
+            f"参数须全部显式）")
     for kw in node.keywords:
         if kw.arg is not None and kw.arg not in spec.slot_names:
             raise DSLSecurityError(
@@ -221,21 +219,6 @@ def _check_str_positions(tree: ast.AST) -> None:
                 f"其它位置（运算数/数据位/自由表达式）一律拒绝")
 
 
-def _default_const(slot) -> ast.Constant:
-    """槽的 default → **ast 常量**（本函数跑在 lowering 之前）。
-
-    注意：v4 的 `registry.make_const` 返回的是 **IR `Const`**（v4 的世界是 IR），
-    直接拿来塞进 ast 树会在随后的 `_check_safety` 里被判"不允许的语法节点:
-    Const"（实测踩过）⇒ 这里显式构造 `ast.Constant`，与 v3 的 make_const 同口径
-    （int 槽出 int、float 槽出 float、enum 出原值）。
-    """
-    if slot.kind == 'enum':
-        return ast.Constant(value=slot.default)
-    if slot.kind == 'int':
-        return ast.Constant(value=int(slot.default))
-    return ast.Constant(value=float(slot.default))
-
-
 def _canonical_arg(arg: ast.AST, spec, i: int) -> ast.AST:
     """enum 槽的静态字面量 → 规范化常量（`0/1` → `False/True`）；其余原样。"""
     idx = i - spec.data_args
@@ -249,11 +232,20 @@ def _canonical_arg(arg: ast.AST, spec, i: int) -> ast.AST:
     return arg
 
 
-def _normalize_defaults(tree: ast.AST) -> None:
-    """短形式调用 → **全参位置形态**（入口规范化，与 v3 同步）。
+def _normalize_call_form(tree: ast.AST) -> None:
+    """调用形态归一（**不再补默认值**，与 v3 同步）。
 
-    [新增] 2026-10-07：省略尾参补 default、关键字并入位置、enum 字面量归一化
-    ⇒ 树内唯一形态（lowering 成 IR 前完成，IR 侧无需再管）。
+    [调整] 2026-10-07 严格参数口径：原 `_normalize_defaults` 的"省略尾参补
+    default"职责**已删除**（参数一律必填；契约闸已保证实参个数精确等于
+    `n_args`）。保留的两件事与可省性无关，属**形态唯一化**：
+      · 关键字实参并入位置形（`f(x, d=20)` → `f(x, 20)`）
+      · enum 字面量归一（`cs_normalize(x, 0)` → `cs_normalize(x, False)`）
+    ⇒ lowering 成 IR 前形态唯一。
+
+    [留痕] 原 `_default_const` 一并删除；它记录过一条踩坑：v4 的
+    `registry.make_const` 返回的是 **IR `Const`**，直接塞进 ast 树会被
+    `_check_safety` 判"不允许的语法节点: Const"（若将来又需要造 ast 常量，
+    必须显式构造 `ast.Constant`）。
     """
     for n in ast.walk(tree):
         if not (isinstance(n, ast.Call) and isinstance(n.func, ast.Name)):
@@ -275,7 +267,10 @@ def _normalize_defaults(tree: ast.AST) -> None:
             if sname is not None and sname in kwmap:
                 full.append(_canonical_arg(kwmap[sname], spec, i))
             else:
-                full.append(_default_const(spec.slots[slot_idx]))
+                # 不可达：契约闸已拒绝实参不足（防御式）
+                raise DSLSecurityError(
+                    f"'{spec.name}' 缺少第 {i} 个实参"
+                    f"（严格口径：参数须全部显式）")
         n.args = full
         n.keywords = []
         ast.fix_missing_locations(n)
@@ -457,9 +452,10 @@ def parse_expression(expr_str: str, *, max_depth: int = DEFAULT_MAX_DEPTH,
     except SyntaxError as e:
         raise DSLSyntaxError(f"语法错误: {e.msg}（位置 {e.offset}）") from e
     _check_safety(tree.body, _macro_params)
-    # [新增] 2026-10-07（与 v3 同步）：字符串位置红线 + 短形式规范化
+    # [新增] 2026-10-07（与 v3 同步）：字符串位置红线 + 调用形态归一
+    #   （严格口径下实参个数已由契约闸精确把关，归一不再补默认值）
     _check_str_positions(tree.body)
-    _normalize_defaults(tree.body)
+    _normalize_call_form(tree.body)
     _check_complexity(tree.body, max_depth, max_nodes)
     return _lower(tree.body)
 

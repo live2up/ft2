@@ -78,6 +78,10 @@ from .registry import (
     Slot, is_valid_variable, get_var_category, valid_var_prefixes,
     by_category, list_macros, is_cross_sectional, slots_from_declaration,
     validate_slot, audit_declaration,
+    # [新增] 2026-10-07 严格参数口径的可见性出口：内核便利默认值台账 +
+    #   域一致性闸（见 registry 内同名定义）。
+    IMPL_DEFAULT_LEDGER, impl_defaults_of,
+    check_impl_default_ledger, check_impl_default_in_domain,
     register_function, register_macro, register_variable,
     unregister_function, unregister_variable, unregister_macro,
     make_var, make_const, make_call,
@@ -108,6 +112,9 @@ __all__ = [
     # ── [新增] 2026-10-05 阶段 1/2：唯一真相表 + 事实查询出口（D1/D4/S1）──
     'CALLABLES', 'by_category', 'list_macros', 'is_cross_sectional',
     'slots_from_declaration', 'validate_slot', 'audit_declaration',
+    # ── [新增] 2026-10-07 严格参数口径：台账 + 域一致性闸 ──
+    'IMPL_DEFAULT_LEDGER', 'impl_defaults_of',
+    'check_impl_default_ledger', 'check_impl_default_in_domain',
     # ── 造树（GP）──
     'make_var', 'make_const', 'make_call',
     # ── LLM 语法出口 ──

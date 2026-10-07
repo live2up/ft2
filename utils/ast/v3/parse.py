@@ -169,17 +169,15 @@ def _static_literal(node: ast.AST):
 
 def _check_call_contract(node: ast.Call, spec) -> None:
     n_args = len(node.args) + len(node.keywords)
-    # [变更] 2026-10-07 可选槽：下限改 `n_required`（数据位 + 无 default 的槽数），
-    #   上限仍是 `n_max`（== n_args 规范形）。短形式随后由 _normalize_defaults
-    #   补成全参 —— 因此**树内元数仍唯一**（S1-2 不变）。
-    if n_args < spec.n_required:
+    # [调整] 2026-10-07 严格参数口径（用户拍板）：**参数一律必填** ——
+    #   实参个数必须**精确等于**声明参数数（`n_min == n_max == n_args`）。
+    #   原先的 `[n_required, n_args]` 区间（可选槽 + 入口补默认值）已随
+    #   `Slot.default` 一并删除：少传即报错，不补默认值、不做短形式规范化。
+    if n_args != spec.n_args:
         raise DSLSecurityError(
-            f"'{spec.name}' 实参不足: {n_args} < {spec.n_required}"
-            f"（数据 {spec.data_args} + 必填标量 "
-            f"{sum(1 for s in spec.slots if s.default is None)}）")
-    if n_args > spec.n_max:
-        raise DSLSecurityError(
-            f"'{spec.name}' 实参过多: {n_args} > {spec.n_max}")
+            f"'{spec.name}' 实参个数不符: 给出 {n_args}，声明要求 {spec.n_args}"
+            f"（数据 {spec.data_args} + 标量槽 {len(spec.slots)}；严格口径下"
+            f"参数须全部显式）")
     # 关键字名必须在声明的标量槽名内（干净报错优于运行期 TypeError）
     for kw in node.keywords:
         if kw.arg is not None and kw.arg not in spec.slot_names:
@@ -245,7 +243,7 @@ def _check_call_contract(node: ast.Call, spec) -> None:
 
 
 # ============================================================
-# 字符串位置红线 + 短形式规范化（2026-10-07 可选槽/枚举槽）
+# 字符串位置红线 + 调用形态归一（2026-10-07 枚举槽；严格参数口径）
 # ============================================================
 
 def _check_str_positions(tree: ast.AST) -> None:
@@ -285,18 +283,11 @@ def _check_str_positions(tree: ast.AST) -> None:
                 f"其它位置（运算数/数据位/自由表达式）一律拒绝")
 
 
-def _default_const(slot) -> ast.Constant:
-    """把槽的 default 造成常量节点（数值按槽类型出 int/float；enum 原值）。"""
-    if slot.kind == 'enum':
-        return ast.Constant(value=slot.default)
-    return make_const(slot.default, kind=slot.kind)
-
-
 def _canonical_arg(arg: ast.AST, spec, i: int) -> ast.AST:
     """enum 槽的静态字面量 → **规范化常量**（`0/1` → `False/True`）；其余原样。
 
     为什么必须归一：`cs_normalize(x, 0)` 与 `cs_normalize(x, False)` 语义相同，
-    若两种节点形态共存则去重键不同 ⇒ 等价个体重复（与"短形式补 default"同源）。
+    若两种节点形态共存则去重键不同 ⇒ 等价个体重复。
     """
     idx = i - spec.data_args
     if 0 <= idx < len(spec.slots) and spec.slots[idx].kind == 'enum':
@@ -309,12 +300,18 @@ def _canonical_arg(arg: ast.AST, spec, i: int) -> ast.AST:
     return arg
 
 
-def _normalize_defaults(tree: ast.AST) -> None:
-    """短形式调用 → **全参位置形态**（入口规范化的唯一落点）。
+def _normalize_call_form(tree: ast.AST) -> None:
+    """调用形态归一（**不再补默认值**）：关键字并入位置 + enum 字面量归一。
 
-    [新增] 2026-10-07（§1 不变式 1）：省略的尾参补声明 `default`、关键字实参
-    并入位置、enum 字面量归一化 ⇒ 树内只有**一种**形态（与 GP 造树同形）
-    ⇒ 去重键唯一、`n_min == n_max == n_args` 的 S1-2 不变式**不回退**。
+    [调整] 2026-10-07 严格参数口径：原 `_normalize_defaults` 的"省略尾参补
+    default"职责**已删除**（参数一律必填；`_check_call_contract` 已保证实参
+    个数精确等于 `n_args`）。保留的两件事与"可省性"无关，属**形态唯一化**：
+
+      · 关键字实参并入位置形（`f(x, d=20)` → `f(x, 20)`）
+      · enum 字面量归一（`cs_normalize(x, 0)` → `cs_normalize(x, False)`）
+
+    两者都保证"同一语义只有一种节点形态"⇒ 去重键唯一、`n_min == n_max ==
+    n_args` 的 S1-2 不变式成立。
     """
     for n in ast.walk(tree):
         if not (isinstance(n, ast.Call) and isinstance(n.func, ast.Name)):
@@ -336,7 +333,10 @@ def _normalize_defaults(tree: ast.AST) -> None:
             if sname is not None and sname in kwmap:
                 full.append(_canonical_arg(kwmap[sname], spec, i))
             else:
-                full.append(_default_const(spec.slots[slot_idx]))
+                # 不可达：_check_call_contract 已拒绝实参不足的调用（防御式）
+                raise DSLSecurityError(
+                    f"'{spec.name}' 缺少第 {i} 个实参"
+                    f"（严格口径：参数须全部显式）")
         n.args = full
         n.keywords = []
         ast.fix_missing_locations(n)
@@ -443,10 +443,11 @@ def parse_expression(expr_str: str, *, max_depth: int = DEFAULT_MAX_DEPTH,
         else:
             raise DSLSecurityError('宏展开未收敛（疑似宏套宏）')
     _check_safety(tree.body, _macro_params)
-    # [新增] 2026-10-07 顺序：先校验用户写下的形态（安全/契约），再规范化为
-    #   全参位置形（字符串位置红线在规范前，短形式补的 default 天然合法）。
+    # [新增] 2026-10-07 顺序：先校验用户写下的形态（安全/契约），再做形态归一
+    #   （字符串位置红线必须在归一前跑；严格口径下实参个数已由契约闸精确把关，
+    #   归一不再补任何默认值）。
     _check_str_positions(tree.body)
-    _normalize_defaults(tree.body)
+    _normalize_call_form(tree.body)
     _check_complexity(tree.body, max_depth, max_nodes)
     return tree
 

@@ -100,10 +100,12 @@ EXPRS_PANEL = [
     'cs_rank(ts_roc(CLOSE, 20))',
     'cs_zscore(AMOUNT)',
     'cs_rank(cs_zscore(AMOUNT))',
-    'cs_quantile(ts_roc(CLOSE,10), q=0.5)',
+    # [调整] 2026-10-07 严格口径：可选槽已删除 ⇒ 参数一律必填
+    #   （原 `cs_quantile(x, q=0.5)` / `cs_normalize(x)` 短形式不再合法）
+    "cs_quantile(ts_roc(CLOSE,10), q=0.5, interpolation='linear')",
     'cs_scale(cs_zscore(CLOSE), scale=1.5)',
     'ts_rank(cs_rank(CLOSE), 20)',
-    'cs_normalize(CLOSE)',
+    'cs_normalize(CLOSE, False)',
     'cs_winsorize(ts_roc(CLOSE,10), std=2.0)',
 ]
 
@@ -165,20 +167,28 @@ def test_roundtrip_structure_and_xengine_parity():
 
 
 # ============================================================
-# B2. 可选槽 / 枚举槽（2026-10-07，与 v3 同口径）
+# B2. 严格参数口径 / 枚举槽（2026-10-07，与 v3 同口径）
 # ============================================================
 
-def test_optional_slot_and_enum_mirror_v3():
-    """可选槽（default）与枚举槽（choices）：v4 必须与 v3 同口径。
+def test_strict_params_and_enum_mirror_v3():
+    """严格参数口径 + 枚举槽：v4 必须与 v3 同口径。
 
-    覆盖：① 短形式 → 全参规范形（IR 侧 args 全量）② enum 只收字面量且限槽位
-    ③ bool/int 归一化 ④ 与 v3 同值（跨引擎）。
+    覆盖：① 短形式一律被拒（参数必填）② enum 只收字面量且限槽位
+    ③ bool/int 归一化 ④ 与 v3 同值（跨引擎，全参形式）。
     """
-    # ① 短形式规范化 + 与显式全参同构
-    n = v4.parse_expression('cs_quantile(CLOSE)')
-    assert len(n.args) == 3, f'未规范化为全参：{n}'
+    # ① 严格口径：短形式一律拒（原"补 default 成全参"的行为已删除）
+    for bad in ('cs_quantile(CLOSE)', 'cs_quantile(CLOSE, 0.5)',
+                'cs_normalize(CLOSE)', 'ema(CLOSE)', 'ts_quantile(CLOSE, 10)'):
+        try:
+            v4.parse_expression(bad)
+            raise AssertionError(f'短形式未被拒: {bad}')
+        except Exception:
+            pass
+    # 全参形式：IR 侧参数全量，且同义写法同构
+    n = v4.parse_expression("cs_quantile(CLOSE, 0.5, 'linear')")
+    assert len(n.args) == 3, f'IR 参数不完整：{n}'
     assert v4.same(n, v4.parse_expression('cs_quantile(CLOSE, 0.5, "linear")')), \
-        'cs_quantile(x) 与 cs_quantile(x, 0.5, "linear") 不同构'
+        '同义写法未归一到同构'
     # ② enum：合法写入 / 非法拒绝（choices 外、多余实参、自由字符串）
     v4.parse_expression("cs_quantile(CLOSE, 0.6, 'lower')")
     for bad in ('cs_quantile(CLOSE, 0.6, "bogus")',
@@ -193,12 +203,9 @@ def test_optional_slot_and_enum_mirror_v3():
     assert v4.same(v4.parse_expression('cs_normalize(CLOSE, 0)'),
                    v4.parse_expression('cs_normalize(CLOSE, False)')), \
         '0 与 False 未归一化为同一形态'
-    assert v4.same(v4.parse_expression('cs_normalize(CLOSE)'),
-                   v4.parse_expression('cs_normalize(CLOSE, 0)')), \
-        '缺省 use_std 未补 default'
-    # ④ 跨引擎同值（v3 与本引擎）
+    # ④ 跨引擎同值（v3 与本引擎，全参形式）
     for e in ("cs_quantile(CLOSE, 0.6, 'lower')", 'cs_normalize(CLOSE, 1)',
-              'cs_normalize(CLOSE)'):
+              'cs_normalize(CLOSE, False)'):
         r3 = v3.eval_panel(v3.parse_expression(e), DATA2D, ranked=False)
         r4 = v4.eval_panel(v4.parse_expression(e), DATA2D, ranked=False)
         assert _eq_nan(r3, r4), f'跨引擎不同值: {e}'

@@ -134,24 +134,22 @@ class Slot:
     max: Optional[float] = None
     pool: Optional[Tuple[Any, ...]] = None
     hard: bool = False
-    # [新增] 2026-10-07（用户拍板方案 A：可选参数 + 枚举槽）
-    #   default  出现即"该槽可省"：入口 parse 规范化时补该常量（树内恒全参）。
-    #            **须与内核签名默认值一致**（装载期对账 audit_declaration）。
-    #            None 表示"必填"（None 本身不作为默认值语义）。
-    #   choices  kind='enum' 的取值集合（必填，非空）；承载 bool / str 形参
-    #            （原 bool/str 一律不声明 ⇒ v2 合法表达式在 v3 解析失败）。
-    #            成员判定走 `_normalize_enum`（bool 集合收 0/1 归一化、拒 float）。
-    default: Any = None
+    # [新增] 2026-10-07（枚举槽）：kind='enum' 的取值集合（**必填非空**）；
+    #   承载 bool / str 形参（v2 对这两类形参无从声明 ⇒ 其合法写法在 v3 解析失败）。
+    #   成员判定走 `_normalize_enum`（bool 集合收 0/1 归一化、拒 float）。
+    # [调整] 2026-10-07 严格参数口径（用户拍板「按严格的参数来管理 ast v3」）：
+    #   原 `default` 字段（= 可省性）**已删除**。参数一律必填，声明携带
+    #   default 在装载期即报错；内核签名里的默认值属**实现便利**，登记在
+    #   IMPL_DEFAULT_LEDGER（可见 + 有回归锁），但不进 DSL 表面
+    #   ⇒ 不存在"树内补默认值"这条路径（少一层隐式语义）。
     choices: Optional[Tuple[Any, ...]] = None
-
-    @property
-    def required(self) -> bool:
-        """是否必填（无 default）= 可省性的唯一判据。"""
-        return self.default is None
 
 
 _SLOT_DICT_KEYS = frozenset({'name', 'kind', 'min', 'max', 'pool', 'hard',
-                             'default', 'choices'})
+                             'choices'})
+# [新增] 2026-10-07 严格口径：`default` 已从声明 schema 移除，出现即**明确报错**
+#   （而非走"未知键"泛报，便于后人一眼看出这是口径决定、不是笔误）。
+_REMOVED_SLOT_KEYS = frozenset({'default'})
 
 
 def _normalize_enum(value, choices) -> Any:
@@ -181,12 +179,14 @@ def slots_from_declaration(raw) -> Tuple[Slot, ...]:
     """声明里的 `slots=(...)` → `Slot` 序列（唯一入口）。
 
     两种写法（等价）：
-      ① 具名 dict `{name, kind, min, max, pool, hard, default, choices}`
+      ① 具名 dict `{name, kind, min, max, pool, hard, choices}`
       ② 旧 6 元组 `(name, kind, min, max, pool, hard)` —— 兼容期保留
     **只接受显式 `slots`** —— 缺失即报错（不 fallback 到反推，见上）。
 
     kind ∈ {'int','float','enum'}；enum 必带**非空** `choices`，且不得与
     min/max/pool/hard 同现（`choices` 已表达取值集合，混用即口径不清）。
+
+    [严格口径 2026-10-07] **不接受 `default`**（参数一律必填）：出现即报错。
     """
     out: List[Slot] = []
     for item in (raw or ()):
@@ -194,6 +194,12 @@ def slots_from_declaration(raw) -> Tuple[Slot, ...]:
             out.append(item)
             continue
         if isinstance(item, dict):
+            removed = set(item) & _REMOVED_SLOT_KEYS
+            if removed:
+                raise DSLError(
+                    f"slot 声明不接受 {sorted(removed)}：严格参数口径下参数一律"
+                    f"必填；内核签名的默认值属实现便利，登记在 "
+                    f"IMPL_DEFAULT_LEDGER，不进 DSL 表面")
             unknown = set(item) - _SLOT_DICT_KEYS
             if unknown:
                 raise DSLError(f"slot 声明含未知键 {sorted(unknown)}（允许: "
@@ -201,14 +207,14 @@ def slots_from_declaration(raw) -> Tuple[Slot, ...]:
             name, kind = item.get('name'), item.get('kind')
             mn, mx = item.get('min'), item.get('max')
             pool, hard = item.get('pool'), item.get('hard', False)
-            default, choices = item.get('default'), item.get('choices')
+            choices = item.get('choices')
         elif isinstance(item, (tuple, list)):
             if len(item) != 6:
                 raise DSLError(
                     f"slot 声明必须是 6 元组 (name, kind, min, max, pool, hard) "
                     f"或具名 dict，实得 {item!r}")
             name, kind, mn, mx, pool, hard = item
-            default = choices = None
+            choices = None
         else:
             raise DSLError(f"slot 声明类型不支持: {type(item).__name__}（{item!r}）")
 
@@ -227,10 +233,6 @@ def slots_from_declaration(raw) -> Tuple[Slot, ...]:
                 raise DSLError(
                     f"enum 槽 '{name}' 不得与 min/max/pool/hard 同现"
                     f"（取值集合由 choices 表达）")
-            if default is not None and _normalize_enum(default, choices) is None:
-                raise DSLError(
-                    f"enum 槽 '{name}' 的 default={default!r} 不在 choices "
-                    f"{list(choices)} 内")
         else:
             if choices is not None:
                 raise DSLError(f"仅 enum 槽可声明 choices（槽 '{name}'）")
@@ -243,13 +245,8 @@ def slots_from_declaration(raw) -> Tuple[Slot, ...]:
                         f"int 槽 '{name}' 的候选池含非整数: {bad} —— "
                         f"整数槽只能取整数窗口")
 
-        slot = Slot(name=name, kind=kind, min=mn, max=mx, pool=pool,
-                    hard=bool(hard), default=default, choices=choices)
-        if default is not None:
-            # default 必须自身合法（越界/类型不符在装载期即报，不留到运行期）
-            validate_slot(value=default, slot=slot,
-                          func_name='<declaration>', param_name=name)
-        out.append(slot)
+        out.append(Slot(name=name, kind=kind, min=mn, max=mx, pool=pool,
+                        hard=bool(hard), choices=choices))
     return tuple(out)
 
 
@@ -323,15 +320,9 @@ class FuncSpec:
         """
         return self.data_args + len(self.slots)
 
-    @property
-    def n_required(self) -> int:
-        """实参下限（声明口径）= 数据位 + **无 default 的槽数**。
-
-        [新增] 2026-10-07 可选槽：入口 parse 闸用 `[n_required, n_args]` 接受
-        短形式，并**立即规范化**为全参；`n_min`/`n_max` **仍 == n_args**
-        （S1-2「纯声明推导、树内单一元数」不变 ⇒ 无等价重复个体）。
-        """
-        return self.data_args + sum(1 for s in self.slots if s.default is None)
+    # [删除] 2026-10-07 严格参数口径：原 `n_required`（数据位 + 无 default 的
+    #   槽数）随"可选槽"机制一同移除 —— 参数一律必填 ⇒ 实参下限恒等于 `n_args`，
+    #   `n_min == n_max == n_args` 恢复为**无条件**不变量（S1-2 原口径）。
 
     # ── pickle: func 按名引用（跨进程恢复时经注册表取回）──
     # v2 包装函数按 qualname 反序列化会身份失配（P2-3 同族）；
@@ -449,39 +440,27 @@ def validate_slot(value, slot: Slot, func_name: str, param_name: str) -> Any:
     return fv
 
 
-def _default_equal(decl_default, sig_default) -> bool:
-    """声明 default 与签名默认值是否一致（bool ↔ int{0,1} 映射）。
+def declaration_vs_signature(name: str, *, func=None, decl_slots=None,
+                             data_args: Optional[int] = None):
+    """声明 ↔ 内核签名对账 → `(问题清单, [(槽名, 签名默认值), …])`。
 
-    [新增] 2026-10-07：bool 用 int{0,1} 表达是允许的等价形态（内核按
-    truthiness 使用），故 `False` ≡ `0`、`True` ≡ `1`；其余类型须**同型等值**
-    （防 `0.5` 与 `0.7` 被 `int()` 抹平后误判一致）。
-    """
-    if isinstance(decl_default, bool) or isinstance(sig_default, bool):
-        return int(decl_default) == int(sig_default)
-    return type(decl_default) is type(sig_default) and decl_default == sig_default
-
-
-def audit_declaration(name: str, *, func=None, decl_slots=None,
-                      data_args: Optional[int] = None) -> List[str]:
-    """**声明 ↔ 内核签名双向对账** → 问题清单（空 = 一致）。
-
-    [新增] 2026-10-07：本次 `cs_quantile` 缺 `q` 的 default（可省性）而**无人
-    报警**的根因，是装载期只查了"上界"（`签名总数 >= 声明总数`），没有查
-    "必填数/可省性"。本函数把缺口补成**五项对账**：
+    [重构] 2026-10-07 严格参数口径：原"五项对账"里的 ③④⑤ 都围绕
+    `decl.default`（可省性）—— 该字段已删除 ⇒ 那三项检查失去对象。现在只剩
+    **结构三查**：
 
       ① 槽名与签名形参**按位置同名**（口径可视化）
-      ② 声明总数 ≤ 签名位置参数数（超出即报告）
-      ③ 声明**必填数** == 签名必填数（本次缺的那条）
-      ④ 声明了 default 的槽 ⇔ 签名对应形参有默认值，且**值一致**（bool↔int）
-      ⑤ 签名**有默认值**而声明未携带 default → 报告（可省性丢失 = 本次根因形态）
+      ② 声明参数数（数据位 + 槽数）≤ 签名位置参数数（声明不得超出实现）
+      ③ 声明槽数 == 可对应参数数（防声明与实现错位）
 
-    用法：装载期对白名单函数强制（`_AUDITED_DECLARATIONS`），回归测试逐条断言。
+    第二返回值是"可见性"的来源 —— 把签名默认值逐槽取出，供
+      · `impl_defaults_of`（内核便利默认值 → 台账）
+      · `check_impl_default_in_domain`（域一致性闸）
+    使用。
     """
-    out: List[str] = []
     spec = CALLABLES.get(name)
     fn = func if func is not None else (spec.func if spec is not None else None)
     if fn is None:
-        return [f"'{name}' 无内核实现，无法对账"]
+        return [f"'{name}' 无内核实现，无法对账"], []
     slots = (spec.slots if decl_slots is None
              else slots_from_declaration(decl_slots))
     da = (data_args if data_args is not None
@@ -489,14 +468,15 @@ def audit_declaration(name: str, *, func=None, decl_slots=None,
     try:
         sig = inspect.signature(fn)
     except (TypeError, ValueError) as e:
-        return [f"'{name}' 内核签名不可 introspect: {e}"]
+        return [f"'{name}' 内核签名不可 introspect: {e}"], []
     params = list(sig.parameters.values())
     if any(p.kind in (inspect.Parameter.VAR_POSITIONAL,
                       inspect.Parameter.VAR_KEYWORD) for p in params):
-        return [f"'{name}' 内核含 *args/**kwargs，声明口径无法对账"]
+        return [f"'{name}' 内核含 *args/**kwargs，声明口径无法对账"], []
     plist = [p for p in params
              if p.kind in (inspect.Parameter.POSITIONAL_ONLY,
                            inspect.Parameter.POSITIONAL_OR_KEYWORD)]
+    out: List[str] = []
     declared_total = da + len(slots)
     if declared_total > len(plist):
         out.append(f"声明参数数 {declared_total} > 签名位置参数数 "
@@ -504,36 +484,158 @@ def audit_declaration(name: str, *, func=None, decl_slots=None,
     tail = plist[da:da + len(slots)]
     if len(tail) != len(slots):
         out.append(f"声明槽数 {len(slots)} 与签名可对应参数数 {len(tail)} 不符")
+    pairs: List[Tuple[str, Any]] = []
     for sl, p in zip(slots, tail):
         if sl.name != p.name:
             out.append(f"槽 '{sl.name}' 与签名第 {plist.index(p)} 位参数 "
                        f"'{p.name}' 不同名（按位置对账）")
-        has_sig_default = p.default is not inspect.Parameter.empty
-        if sl.default is not None:
-            if not has_sig_default:
-                out.append(f"槽 '{sl.name}' 声明可省（default={sl.default!r}）"
-                           f"但签名无默认值")
-            elif not _default_equal(sl.default, p.default):
-                out.append(f"槽 '{sl.name}' 声明 default={sl.default!r} 与签名"
-                           f"默认 {p.default!r} 不一致")
-        elif has_sig_default:
-            out.append(f"槽 '{sl.name}' 未声明 default，但签名默认 {p.default!r}"
-                       f" —— 可省性丢失（本次根因形态）")
-    sig_required = sum(1 for p in plist
-                       if p.default is inspect.Parameter.empty)
-    declared_required = da + sum(1 for s in slots if s.default is None)
-    if declared_required != sig_required:
-        out.append(f"必填数不一致：声明 {declared_required} vs 签名 "
-                   f"{sig_required}")
+        pairs.append((sl.name, p.default))
+    return out, pairs
+
+
+def audit_declaration(name: str, *, func=None, decl_slots=None,
+                      data_args: Optional[int] = None) -> List[str]:
+    """声明 ↔ 内核签名对账（严格口径）→ **真错误**清单（空 = 一致）。
+
+    用法：回归测试全表断言；`_make_func_spec` 装载期对"声明结构"强制。
+
+    注意"内核签名**有**默认值"**不是**错误 —— 那是实现便利，属**登记项**
+    （见 `impl_defaults_of` 与 `IMPL_DEFAULT_LEDGER`；装载期全表比对，
+    新增差异与台账过时都会报错 ⇒ 差异永远可见）。
+    """
+    return declaration_vs_signature(name, func=func, decl_slots=decl_slots,
+                                   data_args=data_args)[0]
+
+
+def impl_defaults_of(name: str, *, func=None, decl_slots=None,
+                     data_args: Optional[int] = None
+                     ) -> Tuple[Tuple[str, Any], ...]:
+    """该函数"内核签名持有默认值"的槽：`((槽名, 默认值), …)`（声明序）。
+
+    严格口径下这些槽**不可省**（DSL 一律全参）⇒ 默认值只是实现便利。
+    台账 `IMPL_DEFAULT_LEDGER` 把它逐条登记，保证"差异可见、可审计、只减不增"。
+    """
+    _issues, pairs = declaration_vs_signature(
+        name, func=func, decl_slots=decl_slots, data_args=data_args)
+    return tuple((sn, dv) for sn, dv in pairs
+                 if dv is not inspect.Parameter.empty)
+
+
+def check_impl_default_in_domain(name: str, *, func=None, decl_slots=None,
+                                 data_args: Optional[int] = None) -> List[str]:
+    """内核默认值必须落在该槽的**声明域**内 → 问题清单（空 = 一致）。
+
+    [新增] 2026-10-07 严格口径附带闸：`tsf.period` 的默认值原为 7，
+    **不在**声明池 (10, 20, 60) —— 全表唯一。一旦有人把"可省性"接回内核
+    默认值（或直接以 Python 调用内核），域外的 7 会静默变成非法参数。
+    本闸把"内核默认 ∉ 声明域"钉死在装载期。修完 `tsf` 后全表 0 处（实测）。
+    """
+    spec = CALLABLES.get(name)
+    slots = (spec.slots if decl_slots is None
+             else slots_from_declaration(decl_slots))
+    by_name = {s.name: s for s in slots}
+    out: List[str] = []
+    for sn, dv in impl_defaults_of(name, func=func, decl_slots=decl_slots,
+                                   data_args=data_args):
+        slot = by_name.get(sn)
+        if slot is None:
+            continue
+        if slot.kind == 'enum':
+            if _normalize_enum(dv, slot.choices or ()) is None:
+                out.append(f"槽 '{sn}' 的内核默认值 {dv!r} 不在 choices "
+                           f"{list(slot.choices or ())} 内")
+        elif slot.pool:
+            if dv not in slot.pool:
+                out.append(f"槽 '{sn}' 的内核默认值 {dv!r} 不在声明池 "
+                           f"{list(slot.pool)} 内")
+        elif ((slot.min is not None and dv < slot.min)
+              or (slot.max is not None and dv > slot.max)):
+            out.append(f"槽 '{sn}' 的内核默认值 {dv!r} 超出声明域 "
+                       f"[{slot.min}, {slot.max}]")
     return out
 
 
-# [新增] 2026-10-07 双向对账的**白名单**：批内函数装载即强制对账，不平即拒注册。
-#   为什么用白名单而非全量：core 里另有 30 个原语"实现带默认值"（S1-2 注释
-#   已记载），全量开启会把它们一次性暴露成注册失败 —— 那是**另一批的收口工作**
-#   （补声明或登记为"有意不收"），不应混在本次改动里。白名单只增不减，最终
-#   目标是全量（穷尽后本常量即可删除，闸改为对 CALLABLES 全表生效）。
-_AUDITED_DECLARATIONS = frozenset({'cs_quantile', 'cs_normalize'})
+# ============================================================
+# 内核便利默认值台账（严格口径下"差异可见"的载体）
+# ============================================================
+# [新增] 2026-10-07 严格参数口径（用户拍板「按严格的参数来管理 ast v3」）：
+#   DSL 侧**参数一律必填**（声明不得携带 default；入口 arity **精确等于**
+#   `n_args`）。但 core 内核有 33 个原语在**签名**里带默认值 —— 那是"实现便利"，
+#   不进 DSL 表面。本台账把它逐条登记，作用是：
+#     ① **差异可见**：这是 S1-2 删掉的 `ARITY_MISMATCH` 清单的替代物。当时删的
+#        理由是"清单永远非空，后人会误读成未修缺陷"⇒ 本台账逐条写明性质是
+#        "内核便利、DSL 不可省"，不含歧义；
+#     ② **只减不增**：装载期 + 回归都做全表比对，**实测集合 ≠ 台账集合**即报错
+#        （新增差异会红；台账过时也会红）。
+#   维护：内核新增签名默认值 → 台账同步；内核去掉默认值 → 台账删条目。
+#
+#   实测（2026-10-07）：33 个原语 / 39 个槽，构成：
+#     · 32 个"池类窗口"（period / min_p / d / n / order / fast / slow / signal
+#       / short / long）—— 这些在 v2 里可简写（落到内核默认值），v3 严格后必填；
+#     · 5 个"语义标准值"（ts_quantile.p=0.5 / cs_quantile.q=0.5 /
+#       cs_scale.scale=1.0 / cs_winsorize.std=4.0 / signed_power.exponent=2.0）；
+#     · 2 个 enum 默认（cs_normalize.use_std=False / cs_quantile.interpolation
+#       ='linear'）。
+IMPL_DEFAULT_LEDGER: Dict[str, Tuple[str, ...]] = {
+    'adx': ('period',),
+    'amt_ratio': ('short', 'long'),
+    'atr': ('period',),
+    'atr_sma': ('period',),
+    'bb_width': ('period',),
+    'cci': ('period',),
+    'cs_normalize': ('use_std',),
+    'cs_quantile': ('q', 'interpolation'),
+    'cs_scale': ('scale',),
+    'cs_winsorize': ('std',),
+    'dema': ('period',),
+    'ema': ('period',),
+    'expanding_mean': ('min_p',),
+    'expanding_median': ('min_p',),
+    'expanding_percentile': ('min_p',),
+    'expanding_std': ('min_p',),
+    'granger_f': ('d', 'lag'),
+    'hv': ('period',),
+    'kama': ('period',),
+    'linearreg': ('period',),
+    'macd': ('fast', 'slow', 'signal'),
+    'natr': ('period',),
+    'persist': ('n',),
+    'rsi': ('period',),
+    'signed_power': ('exponent',),
+    'stddev': ('period',),
+    'trima': ('period',),
+    'ts_ar_resid': ('order',),
+    'ts_quantile': ('p',),
+    'tsf': ('period',),
+    'var': ('period',),
+    'vol_ratio': ('short', 'long'),
+    'wma': ('period',),
+}
+
+
+def _ledger_pairs() -> set:
+    """台账展开为 `{(函数名, 槽名)}` 集合（比对用）。"""
+    return {(n, s) for n, ss in IMPL_DEFAULT_LEDGER.items() for s in ss}
+
+
+def check_impl_default_ledger() -> List[str]:
+    """全表比对"内核便利默认值"实测集合 vs 台账 → 问题清单（空 = 一致）。
+
+    只覆盖**原语**（宏无内核签名）；跳过无声明槽的函数。
+    """
+    out: List[str] = []
+    measured = set()
+    for name, spec in CALLABLES.items():
+        if spec.is_macro or spec.func is None or not spec.slots:
+            continue
+        for sn, _dv in impl_defaults_of(name):
+            measured.add((name, sn))
+    ledger = _ledger_pairs()
+    for n, s in sorted(measured - ledger):
+        out.append(f"内核默认值未登记: {n}.{s}（新增即需登记，禁止静默）")
+    for n, s in sorted(ledger - measured):
+        out.append(f"台账过时: {n}.{s}（内核已无该默认值，请从台账删除）")
+    return out
 
 
 # ============================================================
@@ -715,15 +817,23 @@ def _make_func_spec(name: str, func: Callable, category: str, *,
         raise DSLError(
             f"注册 '{name}' 失败: 声明参数数 {da + len(slots)} > "
             f"实现签名位置参数数 {sig_arity[1]}（声明与实现脱节）")
-    # [新增] 2026-10-07 双向对账（白名单内强制）：补齐"必填数/可省性"这一半，
-    #   详见 audit_declaration。装载期即拒，不留到运行期。
-    if name in _AUDITED_DECLARATIONS:
-        _issues = audit_declaration(name, func=func, decl_slots=tuple(slots),
-                                    data_args=da)
-        if _issues:
-            raise DSLError(
-                f"注册 '{name}' 失败：声明与内核签名对账不平 —— "
-                + '；'.join(_issues))
+    # [调整] 2026-10-07 严格参数口径：原"白名单双向对账"改为**两条全表闸** ——
+    #   ① 声明结构对账（`audit_declaration`：同名校验 / 声明不得超出实现）；
+    #   ② 内核默认值域一致性（`check_impl_default_in_domain`）。
+    #   两者对**每个**注册生效（白名单已删除）；"内核有默认值"本身不是错误，
+    #   它的可见性由 `IMPL_DEFAULT_LEDGER` 在 core 装载期统一把关。
+    _issues = audit_declaration(name, func=func, decl_slots=tuple(slots),
+                                data_args=da)
+    if _issues:
+        raise DSLError(
+            f"注册 '{name}' 失败：声明与内核签名对账不平 —— "
+            + '；'.join(_issues))
+    _dom = check_impl_default_in_domain(name, func=func,
+                                        decl_slots=tuple(slots), data_args=da)
+    if _dom:
+        raise DSLError(
+            f"注册 '{name}' 失败：内核默认值不在声明域内 —— "
+            + '；'.join(_dom))
     return FuncSpec(name=name, func=func, category=category, data_args=da,
                     data_vars=dv, description=description,
                     slots=tuple(slots), sig_arity=sig_arity)
@@ -755,6 +865,11 @@ def _load_core_primitives() -> None:
             description=d.get('description', '')))
     for vn, cat, is_prefix, desc in VARIABLES:
         register_variable(vn, cat, is_prefix, desc)
+    # [新增] 2026-10-07 严格口径：core 全表比对"内核便利默认值" vs 台账 ——
+    #   新增差异与台账过时都在装载期即拒（差异永远可见；补回 S1-2 删掉的清单）。
+    _led = check_impl_default_ledger()
+    if _led:
+        raise DSLError("core 内核默认值台账不一致 —— " + '；'.join(_led))
 
 
 def _load_core_macros() -> None:
@@ -1088,13 +1203,10 @@ class SearchSpace:
         """
         slot = spec.slots[slot_idx]
         if slot.kind == 'enum':
-            # [新增] 2026-10-07 P1 口径（用户拍板）：
-            #   有 default → **恒取 default**（"可写不可搜"：手写/历史表达式
-            #   可写任意 choices，但 GP 不搜该维度 ⇒ rng 基线与搜索空间不变）；
-            #   无 default（必填）→ 按 choices 抽（否则无值可产）。
-            #   P2（若将来开启搜索）只改这一处分支即可。
-            if slot.default is not None:
-                return slot.default
+            # [调整] 2026-10-07 严格参数口径：enum 槽一律**必填**（default 机制
+            #   已删除）⇒ 采样时必然要产出一个值，只能从 choices 抽。这就是原
+            #   P2「让 GP 主动搜枚举维度」——严格口径下它不是可选升级项，而是
+            #   唯一自洽的行为（不取值就构不成合法调用）。
             return rng.choice(list(slot.choices or ()))
         if slot.pool:
             return rng.choice(list(slot.pool))

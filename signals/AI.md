@@ -225,6 +225,14 @@ analyzer = SigEngine.backtest(signal, data, mode='full', engine_kwargs={
 # 数据源 (8个)
 CLOSE  OPEN  HIGH  LOW  VOLUME  AMOUNT  VWAP  RETURNS
 
+# ⚠ 参数口径（2026-10-07 严格化）：下面每个算子的**全部形参都必须显式写出**，
+#   不允许省略 —— `ema(CLOSE)` / `macd(CLOSE)` / `cs_scale(x)` 这类写法会被拒。
+#   括号里列出的就是必须写全的形参；示例：`ema(CLOSE, 20)`、
+#   `macd(CLOSE, 12, 26, 9)`、`cs_quantile(CLOSE, 0.5, 'linear')`。
+#   形参约定：w/d=窗口(int) · p/q=分位(float, 0~1) · lag=滞后阶 · order=阶数 ·
+#   short/long=短/长窗 · period/scale/std/min_p/n=对应算子的参数名
+#   （interpolation 取 'linear'/'lower'/'higher'/'nearest'/'midpoint'）。
+
 # 时序统计 (38个)
 ts_mean(x, w)      ts_std(x, w)       ts_sum(x, w)       ts_max(x, w)
 ts_min(x, w)       ts_median(x, w)    ts_delta(x, w)     ts_delay(x, w)
@@ -240,12 +248,13 @@ reg_predict(y, x, d) reg_rsq(y, x, d)
 ts_slope(x, w)     ts_intercept(x, w) ts_resid(x, w)   ts_predict(x, w)
 ts_rsq(x, w)       ts_ar_resid(x, order)
 
-# 截面算子 (6个)
-cs_rank(x)         cs_zscore(x)       cs_scale(x)        cs_winsorize(x)
-cs_quantile(x)     cs_normalize(x)
+# 截面算子 (6个) ← 形参全部必填
+cs_rank(x)             cs_zscore(x)                    cs_scale(x, scale)
+cs_winsorize(x, std)   cs_quantile(x, q, interpolation)  cs_normalize(x, use_std)
 
-# 扩张统计 (4个, 无前向偏差)
-expanding_mean(x)  expanding_median(x)  expanding_std(x)  expanding_percentile(x, p)
+# 扩张统计 (4个, 无前向偏差) ← 形参全部必填
+expanding_mean(x, min_p)   expanding_median(x, min_p)   expanding_std(x, min_p)
+expanding_percentile(x, p, min_p)
 
 # 特征计算 (21个, 从OHLCV实时算)
 rsi(CLOSE, period) atr(HIGH, LOW, CLOSE, period)  atr_sma(HIGH, LOW, CLOSE, period)
@@ -303,7 +312,7 @@ a if cond else b           # 三元
 "rsi(CLOSE, 14) < -0.3 and ts_roc(CLOSE, 5) > 0"
 
 # 波动突破 (ATR放量 + 方向确认)
-"atr(HIGH, LOW, CLOSE, 7) > ts_mean(atr(HIGH, LOW, CLOSE, 7), 30) and macd(CLOSE) > 0"
+"atr(HIGH, LOW, CLOSE, 7) > ts_mean(atr(HIGH, LOW, CLOSE, 7), 30) and macd(CLOSE, 12, 26, 9) > 0"
 
 # 量价共振
 "vol_ratio(VOLUME, 5, 20) > 1.5 and ts_roc(CLOSE, 10) > 0"

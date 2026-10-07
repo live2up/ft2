@@ -65,11 +65,16 @@ _NAME_RE = re.compile(r'^[a-z][a-z0-9_]*$')
 
 @dataclass(frozen=True)
 class Slot:
-    """标量参数位声明（与 v3 Slot 同口径：kind/min/max/pool/hard/default/choices）。
+    """标量参数位声明（与 v3 Slot 同口径：kind/min/max/pool/hard/choices）。
 
-    [变更] 2026-10-07（与 v3 同步）：kind 加 `'enum'`（承载 bool/str 形参）、
-    新增 `default`（可省性）与 `choices`（enum 取值集合，必填）。v4 消费**同一份**
-    core 声明 ⇒ 必须与 v3 同步解析，否则装载期即报（实测过一次）。
+    [变更] 2026-10-07（与 v3 同步）：kind 加 `'enum'`（承载 bool/str 形参）
+    与 `choices`（enum 取值集合，必填）。v4 消费**同一份** core 声明 ⇒ 必须与
+    v3 同步解析，否则装载期即报（实测过一次）。
+
+    [调整] 2026-10-07 严格参数口径（与 v3 同步）：原 `default`（可省性）**已
+    删除** —— 参数一律必填，声明携带 default 即装载期报错；内核签名默认值属
+    实现便利，登记在 v3 侧台账（见 v3/registry.IMPL_DEFAULT_LEDGER），不进
+    DSL 表面。
     """
     name: str
     kind: str                       # 'int' | 'float' | 'enum'
@@ -77,17 +82,13 @@ class Slot:
     max: Optional[float] = None
     pool: Optional[Tuple[Any, ...]] = None
     hard: bool = False
-    default: Any = None
     choices: Optional[Tuple[Any, ...]] = None
-
-    @property
-    def required(self) -> bool:
-        """是否必填（无 default）。"""
-        return self.default is None
 
 
 _SLOT_DICT_KEYS = frozenset({'name', 'kind', 'min', 'max', 'pool', 'hard',
-                             'default', 'choices'})
+                             'choices'})
+# [新增] 2026-10-07 严格口径：`default` 已从声明 schema 移除，出现即明确报错。
+_REMOVED_SLOT_KEYS = frozenset({'default'})
 
 
 def _normalize_enum(value, choices) -> Any:
@@ -111,9 +112,11 @@ def _normalize_enum(value, choices) -> Any:
 def slots_from_declaration(raw) -> Tuple[Slot, ...]:
     """声明 `slots=(...)` → Slot 序列（唯一入口，与 v3 同校验）。
 
-    两种写法：① 具名 dict `{name, kind, min, max, pool, hard, default, choices}`
+    两种写法：① 具名 dict `{name, kind, min, max, pool, hard, choices}`
     ② 旧 6 元组（兼容期）。kind ∈ {'int','float','enum'}；enum 必带非空
     `choices` 且不得与 min/max/pool/hard 同现。
+
+    [严格口径 2026-10-07] **不接受 `default`**（参数一律必填）：出现即报错。
     """
     out: List[Slot] = []
     for item in (raw or ()):
@@ -121,6 +124,11 @@ def slots_from_declaration(raw) -> Tuple[Slot, ...]:
             out.append(item)
             continue
         if isinstance(item, dict):
+            removed = set(item) & _REMOVED_SLOT_KEYS
+            if removed:
+                raise DSLError(
+                    f"slot 声明不接受 {sorted(removed)}：严格参数口径下参数一律"
+                    f"必填（内核默认值属实现便利，登记在 v3 侧台账）")
             unknown = set(item) - _SLOT_DICT_KEYS
             if unknown:
                 raise DSLError(f"slot 声明含未知键 {sorted(unknown)}（允许: "
@@ -128,14 +136,14 @@ def slots_from_declaration(raw) -> Tuple[Slot, ...]:
             name, kind = item.get('name'), item.get('kind')
             mn, mx = item.get('min'), item.get('max')
             pool, hard = item.get('pool'), item.get('hard', False)
-            default, choices = item.get('default'), item.get('choices')
+            choices = item.get('choices')
         elif isinstance(item, (tuple, list)):
             if len(item) != 6:
                 raise DSLError(
                     f"slot 声明必须是 6 元组 (name, kind, min, max, pool, hard) "
                     f"或具名 dict，实得 {item!r}")
             name, kind, mn, mx, pool, hard = item
-            default = choices = None
+            choices = None
         else:
             raise DSLError(f"slot 声明类型不支持: {type(item).__name__}（{item!r}）")
         if not isinstance(name, str) or not name:
@@ -152,10 +160,6 @@ def slots_from_declaration(raw) -> Tuple[Slot, ...]:
                 raise DSLError(
                     f"enum 槽 '{name}' 不得与 min/max/pool/hard 同现"
                     f"（取值集合由 choices 表达）")
-            if default is not None and _normalize_enum(default, choices) is None:
-                raise DSLError(
-                    f"enum 槽 '{name}' 的 default={default!r} 不在 choices "
-                    f"{list(choices)} 内")
         else:
             if choices is not None:
                 raise DSLError(f"仅 enum 槽可声明 choices（槽 '{name}'）")
@@ -166,12 +170,8 @@ def slots_from_declaration(raw) -> Tuple[Slot, ...]:
                     raise DSLError(
                         f"int 槽 '{name}' 的候选池含非整数: {bad} —— "
                         f"整数槽只能取整数窗口")
-        slot = Slot(name=name, kind=kind, min=mn, max=mx, pool=pool,
-                    hard=bool(hard), default=default, choices=choices)
-        if default is not None:
-            validate_slot(value=default, slot=slot,
-                          func_name='<declaration>', param_name=name)
-        out.append(slot)
+        out.append(Slot(name=name, kind=kind, min=mn, max=mx, pool=pool,
+                        hard=bool(hard), choices=choices))
     return tuple(out)
 
 
@@ -220,14 +220,9 @@ class FuncSpec:
     def n_args(self) -> int:
         return self.data_args + len(self.slots)
 
-    @property
-    def n_required(self) -> int:
-        """实参下限 = 数据位 + 无 default 的槽数（与 v3 同步，2026-10-07）。
-
-        `n_min`/`n_max` 仍是规范形元数（== n_args）：入口规范化补 default 后
-        树内恒全参 ⇒ S1-2 不变式不回退。
-        """
-        return self.data_args + sum(1 for s in self.slots if s.default is None)
+    # [删除] 2026-10-07 严格参数口径（与 v3 同步）：原 `n_required`（数据位 +
+    #   无 default 的槽数）随"可选槽"机制移除 —— 参数一律必填 ⇒ 实参下限恒等于
+    #   `n_args`，`n_min == n_max == n_args` 恢复为**无条件**不变量。
 
     # ── pickle: func 按名引用（跨进程恢复经注册表取回；template 随声明 pickle）──
     def __getstate__(self):
@@ -426,9 +421,32 @@ def _make_func_spec(name: str, func: Callable, category: str, *,
                           inspect.Parameter.VAR_KEYWORD) for p in plist):
             sig_arity = None
         else:
-            n_required = sum(1 for p in plist
-                             if p.default is inspect.Parameter.empty)
-            sig_arity = (n_required, len(plist))
+            n_sig_required = sum(1 for p in plist
+                                 if p.default is inspect.Parameter.empty)
+            sig_arity = (n_sig_required, len(plist))
+            # [新增] 2026-10-07 严格口径（与 v3 `check_impl_default_in_domain`
+            #   同口径）：内核签名默认值必须落在该槽的**声明域**内。样本：
+            #   `tsf.period` 默认 7 而声明池 (10,20,60) —— 域外值一旦被接回
+            #   （可省性或直接 Python 调用内核）就会静默变成非法参数。
+            for _sl, _p in zip(slots, plist[da:da + len(slots)]):
+                if _p.default is inspect.Parameter.empty:
+                    continue
+                _v = _p.default
+                if _sl.kind == 'enum':
+                    if _normalize_enum(_v, _sl.choices or ()) is None:
+                        raise DSLError(
+                            f"注册 '{name}' 失败: 槽 '{_sl.name}' 的内核默认值 "
+                            f"{_v!r} 不在 choices {list(_sl.choices or ())} 内")
+                elif _sl.pool:
+                    if _v not in _sl.pool:
+                        raise DSLError(
+                            f"注册 '{name}' 失败: 槽 '{_sl.name}' 的内核默认值 "
+                            f"{_v!r} 不在声明池 {list(_sl.pool)} 内")
+                elif ((_sl.min is not None and _v < _sl.min)
+                      or (_sl.max is not None and _v > _sl.max)):
+                    raise DSLError(
+                        f"注册 '{name}' 失败: 槽 '{_sl.name}' 的内核默认值 "
+                        f"{_v!r} 超出声明域 [{_sl.min}, {_sl.max}]")
     except (TypeError, ValueError):
         sig_arity = None
     # 声明↔实现对账：签名容得下声明的全部位置参数（与 v3 同，不改 core 内核）

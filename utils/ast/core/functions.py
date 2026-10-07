@@ -2074,8 +2074,17 @@ def _feature_trima(close: np.ndarray, period: int = 40) -> np.ndarray:
     return talib.TRIMA(c, timeperiod=period)
 
 
-def _feature_tsf(close: np.ndarray, period: int = 7) -> np.ndarray:
-    """TSF - 时间序列预测. talib 对齐."""
+def _feature_tsf(close: np.ndarray, period: int = 20) -> np.ndarray:
+    """TSF - 时间序列预测. talib 对齐.
+
+    [调整] 2026-10-07 严格口径附带修复：默认值原为 7，**不在**声明池
+      (10, 20, 60) 内（全表唯一的"内核默认 ∉ 声明域"样本，实测 v2 的
+      `tsf(CLOSE)` 会静默产出域外参数 7）。改为 20（池内）后，装载期新增的
+      「内核默认值必须落在声明域内」闸对全表可零豁免通过。
+      行为影响：v2 有**自己的** `_feature_tsf` 副本（utils/ast/v2/functions.py），
+      且本函数除 DSL 注册外无直接调用方，而 DSL 侧一律显式传 period
+      ⇒ 对 v2 与 v3/v4 的 DSL 行为均**零变更**。
+    """
     c = np.asarray(close, float)
     return talib.TSF(c, timeperiod=period)
 
