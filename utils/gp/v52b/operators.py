@@ -167,7 +167,8 @@ class MutationPipeline:
                  subtree_kwargs: dict = None,
                  param_kwargs: dict = None,
                  logic_kwargs: dict = None,
-                 insert_cond_kwargs: dict = None):
+                 insert_cond_kwargs: dict = None,
+                 max_depth: Optional[int] = None):
         self.weights = np.array([
             subtree_weight, param_weight, logic_weight, insert_cond_weight
         ])
@@ -178,6 +179,33 @@ class MutationPipeline:
         self.logic_kwargs = logic_kwargs or {}
         self.insert_cond_kwargs = insert_cond_kwargs or {}
 
+        # [新增] 2026-10-07 修复 v5→v51 迁移回归（R2）：变异产物的**深度硬上限**。
+        #   为什么需要：v5/engine.py:721-728 原本是
+        #     `mutate_fn(cfg, tree, max_depth=min(self.max_depth, 4))`
+        #   并把产物与 `self.max_depth` 比对后决定是否放弃。组件化到 v51 后，
+        #   子算子的预算被硬编码成 4/4/4/3，且引擎构造 MutationPipeline 时
+        #   **不传 max_depth** ⇒ 用户设 max_depth=3 时子算子仍按 4 预算生成，
+        #   产物必然越界（进而被（修复后的）守卫大量拒绝 = 变异率实质塌陷）。
+        #   故 R2 必须与 R1（产物后置校验）同批修：前者保证"生得出来"，
+        #   后者保证"过不了界"。
+        #   None = 不启用（保持旧行为），兼容直接构造方；**引擎路径恒显式传入**
+        #   （engine.py 构造处），故真实使用一律受约束。
+        self.max_depth = max_depth
+
+    def _budget(self, kwargs: dict, cap: int) -> int:
+        """子算子的深度预算：显式 kwargs > 由 max_depth 推导 > 既有默认。
+
+        推导式 `min(max_depth, cap)` 与 v5 完全一致；`cap` 对
+        subtree/param/logic 取 4、对 insert_cond 取 3 —— 后者是**唯一必然
+        +1 深度**的算子（把子树包进 IfExp），沿用 v51 起的更紧预算，
+        不在此处叠加第二个语义变更。
+        """
+        if 'max_depth' in kwargs:
+            return kwargs['max_depth']
+        if self.max_depth is not None:
+            return min(self.max_depth, cap)
+        return cap
+
     def mutate(self, individual: Individual, config: TreeGenConfig,
                rng: np.random.Generator, gen: int) -> Individual:
         from .tree_gen import (_mutate_subtree, _mutate_param,
@@ -185,49 +213,39 @@ class MutationPipeline:
 
         op = rng.choice(4, p=self.weights)
         try:
+            # [调整] 2026-10-07（R2）：预算改经 `_budget` 推导（显式 > min(max_depth,cap) > 默认）
             if op == 0:
                 new_tree = _mutate_subtree(config, individual.tree,
-                                           max_depth=self.subtree_kwargs.get('max_depth', 4))
+                                           max_depth=self._budget(self.subtree_kwargs, 4))
             elif op == 1:
                 new_tree = _mutate_param(config, individual.tree,
-                                         max_depth=self.param_kwargs.get('max_depth', 4))
+                                         max_depth=self._budget(self.param_kwargs, 4))
             elif op == 2:
                 new_tree = _mutate_logic(config, individual.tree,
-                                         max_depth=self.logic_kwargs.get('max_depth', 4))
+                                         max_depth=self._budget(self.logic_kwargs, 4))
             else:
                 new_tree = _mutate_insert_condition(config, individual.tree,
-                                                    max_depth=self.insert_cond_kwargs.get('max_depth', 3))
+                                                    max_depth=self._budget(self.insert_cond_kwargs, 3))
         except Exception:
-            # [修复] 2026-08-31 变异失败退化为父代克隆：深拷贝父代树（避免
-            # 与父代共享 AST 子树、被后续变异就地污染），并继承父代
-            # fitness/expression_str/depth/node_count/signature（不触发
-            # __post_init__ 重算，父代字段必已就绪）。
-            # 说明：原注释"-999 错杀好父代/进入种群后不再重评"与调用链事实
-            # 不符——PopulationManager.next_generation 对变异子代无条件重评
-            # （child.fitness = self._evaluate(child)），继承的 fitness 在引擎
-            # 路径上会被覆盖。本修复的真实收益是"树不共享 + 派生字段免重算"，
-            # 并保证 mutate() 契约层面不产出无效个体。
-            # [修复] 2026-08-31 M1+M2：失败克隆是父代的同树孪生体，按精英语义
-            # 处理——age=parent.age+1（v5 精英 age+1 同款，区别于新子代的
-            # age=1，防 -999 个体借变异失败反复"复壮"稀释年龄惩罚）；并继承
-            # 谱系元数据 is_seed/_seed_source/_seed_parent_sigs，保证失败
-            # 路径不切断 relay/archive 的种子溯源。
-            child = Individual(tree=copy.deepcopy(individual.tree),
-                               fitness=individual.fitness,
-                               expression_str=individual.expression_str,
-                               depth=individual.depth,
-                               node_count=individual.node_count,
-                               generation=individual.generation + 1,
-                               is_seed=individual.is_seed,
-                               age=individual.age + 1,
-                               signature=individual.signature)
-            # 非 dataclass 字段用 setattr 透传（Individual 无 _seed_* 槽位）
-            for _attr in ('_seed_source', '_seed_parent_sigs'):
-                if hasattr(individual, _attr):
-                    setattr(child, _attr, getattr(individual, _attr))
-            return child
+            return self._clone_parent(individual)
 
         new_tree = simplify(new_tree)
+
+        # [新增] 2026-10-07 修复 v5→v51 迁移回归（R1）：变异产物**后置深度校验**。
+        #   v5/engine.py:721-728 原本在每次变异后比对
+        #     `if ast_depth(new_tree) > self.max_depth: new_tree = deepcopy(parent)`
+        #   —— 即"越界则放弃本次变异，回退父代"。组件化到 v51 时该守卫**未随迁移
+        #   保留**（crossover 侧保住了，见本文件 DefaultCrossoverOperator 内的比对），
+        #   后果是 max_depth 失去硬约束：`_mutate_insert_condition` 每次把子树包进
+        #   一层 IfExp，深度跨代单调递增。实测（AI_tez exp14-01-a）配置 max_depth=4
+        #   时冠军 depth=6；单元级 300 次采样的越界率 38/300（12.7%）。
+        #   语义与 v5 一致：**放弃变异**（而非重试其他算子），回退父代克隆。
+        #   为什么复用 `_clone_parent` 而不另写一套：本文件须只保留**一个**克隆语义
+        #   （AGENTS.md「一个语义一个名字」）—— 异常兜底与深度拒绝都是"本次变异
+        #   未能产出可用子代"，同因同果。
+        if self.max_depth is not None and tree_depth(new_tree.body) > self.max_depth:
+            return self._clone_parent(individual)
+
         return Individual(
             tree=new_tree,
             expression_str=expr_str(new_tree),
@@ -235,3 +253,38 @@ class MutationPipeline:
             node_count=tree_node_count(new_tree.body),
             generation=individual.generation + 1,
         )
+
+    def _clone_parent(self, individual: Individual) -> Individual:
+        """父代克隆（同树孪生体）—— 变异未能产出可用子代时的统一回退。
+
+        [重构] 2026-10-07：从 `mutate()` 的 except 分支原样提取，供
+        **异常兜底**与**深度拒绝**（R1）两条路径共用。
+        [修复] 2026-08-31 变异失败退化为父代克隆：深拷贝父代树（避免
+        与父代共享 AST 子树、被后续变异就地污染），并继承父代
+        fitness/expression_str/depth/node_count/signature（不触发
+        __post_init__ 重算，父代字段必已就绪）。
+        说明：原注释"-999 错杀好父代/进入种群后不再重评"与调用链事实
+        不符——PopulationManager.next_generation 对变异子代无条件重评
+        （child.fitness = self._evaluate(child)），继承的 fitness 在引擎
+        路径上会被覆盖。本修复的真实收益是"树不共享 + 派生字段免重算"，
+        并保证 mutate() 契约层面不产出无效个体。
+        [修复] 2026-08-31 M1+M2：失败克隆是父代的同树孪生体，按精英语义
+        处理——age=parent.age+1（v5 精英 age+1 同款，区别于新子代的
+        age=1，防 -999 个体借变异失败反复"复壮"稀释年龄惩罚）；并继承
+        谱系元数据 is_seed/_seed_source/_seed_parent_sigs，保证失败
+        路径不切断 relay/archive 的种子溯源。
+        """
+        child = Individual(tree=copy.deepcopy(individual.tree),
+                           fitness=individual.fitness,
+                           expression_str=individual.expression_str,
+                           depth=individual.depth,
+                           node_count=individual.node_count,
+                           generation=individual.generation + 1,
+                           is_seed=individual.is_seed,
+                           age=individual.age + 1,
+                           signature=individual.signature)
+        # 非 dataclass 字段用 setattr 透传（Individual 无 _seed_* 槽位）
+        for _attr in ('_seed_source', '_seed_parent_sigs'):
+            if hasattr(individual, _attr):
+                setattr(child, _attr, getattr(individual, _attr))
+        return child

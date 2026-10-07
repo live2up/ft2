@@ -64,7 +64,12 @@ class GPEngineV52B:
             quick_filter=RegexQuickFilter(),
             selection=TournamentSelection(tournament_size=7),
             crossover=DefaultCrossoverOperator(max_depth=6),
-            mutation=MutationPipeline(),
+            # [调整] 2026-10-07：注入算子时**显式给出 max_depth**，与
+            #   DefaultCrossoverOperator / evo_config.max_depth 保持一致。
+            #   陷阱：注入的组件不受引擎 override（调用方自治），故
+            #   `MutationPipeline()`（max_depth=None）会**关掉**深度硬边界 ——
+            #   原示例正是这种写法，已按引擎自建路径的语义补齐。
+            mutation=MutationPipeline(max_depth=6),
         )
         results = engine.run()
         print(engine.best_tracker.top(5))
@@ -140,7 +145,14 @@ class GPEngineV52B:
             subtree_weight=s_cfg.mutate_subtree_weight,
             param_weight=s_cfg.mutate_param_weight,
             logic_weight=s_cfg.mutate_logic_weight,
-            insert_cond_weight=s_cfg.mutate_insert_cond_weight)
+            insert_cond_weight=s_cfg.mutate_insert_cond_weight,
+            # [新增] 2026-10-07 修复 v5→v51 迁移回归（R1+R2）：把 max_depth
+            #   传给变异器，恢复"变异产物不得超 max_depth"的硬约束。
+            #   原实现不传 ⇒ MutationPipeline 的子算子预算硬编码 4/4/4/3、
+            #   且产物无后置校验，max_depth 形同虚设（实测冠军 depth=6 vs 配置 4）。
+            #   crossover 侧本就传了（见上一行 DefaultCrossoverOperator），
+            #   故此改动让两条遗传路径的深度口径一致。
+            max_depth=s_cfg.max_depth)
 
         # ── 可选组件 ──
         self.direction_tracker = direction_tracker or DirectionTracker()

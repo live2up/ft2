@@ -26,6 +26,7 @@ from __future__ import annotations
 import copy
 import inspect
 import os
+import random
 import sys
 import warnings
 
@@ -404,6 +405,83 @@ def test_replaceable_population_manager():
 # ══════════════════════════════════════════════════════════════════════════
 # S1-1 / S1-2 / S1-3 / S1-4 / S1-5 / S1-6 逐条守卫
 # ══════════════════════════════════════════════════════════════════════════
+
+# ══════════════════════════════════════════════════════════════════════════
+# max_depth 硬约束回归（2026-10-07 修复 v5→v51 迁移回归）
+# ══════════════════════════════════════════════════════════════════════════
+
+def test_max_depth_is_hard_bound_on_mutation():
+    """变异产物必须不超 max_depth（v5 语义）。
+
+    为什么需要这条守卫：`gp/v5/engine.py:721-728` 原本有"变异后越深则放弃
+    并回退父代"的校验；v5 → v51 组件化时，crossover 侧的校验保住了
+    （`operators.py` 内的 `tree_depth(child) > self.max_depth`），**变异侧全丢**
+    —— `MutationPipeline.mutate()` 只把 max_depth 传给"生成子树"，产物深度
+    只记录不拒绝。
+
+    实测后果（AI_tez `exp14-01-a`，见 memory/2026-10-07）：配置
+    `max_depth=4` 时冠军 `depth=6`（独立复核 tree_depth=6）。
+    `_mutate_insert_condition` 每次把子树包一层 IfExp ⇒ 深度跨代单调递增。
+
+    本用例锁死"输入在界内 ⇒ 任何变异产物都不得越界"。
+    """
+    from utils.ast.v3 import parse_expression, tree_depth
+    from utils.gp.v52b.operators import MutationPipeline
+
+    base = parse_expression('ts_zscore(ts_mean(CLOSE, 10), 20)')
+    ind = Individual(tree=base, fitness=0.1)
+    base_depth = tree_depth(base.body)
+    assert base_depth <= 3, base_depth
+
+    for max_d in (base_depth, 5):
+        pipe = MutationPipeline(max_depth=max_d)
+        rng = np.random.default_rng(11)
+        cfg = TreeGenConfig(rng=random.Random(7))
+        violations = []
+        for _ in range(300):
+            child = pipe.mutate(ind, cfg, rng, 0)
+            d = tree_depth(child.tree.body)
+            if d > max_d:
+                violations.append((d, child.expression_str))
+        assert not violations, (
+            '变异产物越界 %d/300 例（max_depth=%d，输入深度=%d），例如 depth=%d: %s'
+            % (len(violations), max_d, base_depth,
+               violations[0][0], violations[0][1]))
+
+
+def test_max_depth_not_enforced_when_disabled():
+    """`max_depth=None` 保持旧行为（不设硬边界）—— 兼容直接构造方。
+
+    引擎路径**总是**显式传入 `evo_config.max_depth`（见 engine.py 构造），
+    故"默认修好"由引擎保证；本条只锁"显式关闭时不误伤"。
+    """
+    from utils.ast.v3 import parse_expression
+    from utils.gp.v52b.operators import MutationPipeline
+
+    pipe = MutationPipeline(max_depth=None)
+    rng = np.random.default_rng(3)
+    cfg = TreeGenConfig(rng=random.Random(5))
+    ind = Individual(tree=parse_expression('ts_mean(CLOSE, 10)'), fitness=0.1)
+    for _ in range(50):                       # 只要求不抛异常
+        pipe.mutate(ind, cfg, rng, 0)
+
+
+def test_engine_run_respects_max_depth():
+    """端到端：一次真实 run 后，种群个体深度不得超 `evo_config.max_depth`。"""
+    from utils.ast.v3 import tree_depth
+
+    MAXD = 3
+    engine = _engine(evaluator=_SpyEvaluator(), fitness=_SpyFitness(),
+                     evo_config=_small_cfg(generations=3, max_depth=MAXD))
+    engine.run(verbose=False)
+    pool = engine.top(200)
+    bad = [(i.depth, i.expression_str) for i in pool if i.depth > MAXD]
+    assert not bad, 'run 后仍有越界个体 %d 例，例如 depth=%d: %s' % (
+        len(bad), bad[0][0], bad[0][1])
+    # 顺带：Individual.depth 字段与现场复算一致（防字段与树脱节）
+    for i in pool:
+        assert i.depth == tree_depth(i.tree.body), i.expression_str
+
 
 def _code_only(src: str) -> str:
     """剔除注释后的源码 —— 源码级守卫的判据面。
