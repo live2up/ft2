@@ -114,7 +114,7 @@ Hole(hint: str = '')               # D4=① 一期仅预留：parse 不产生、
 | `sites(tree, mode='any')` | 可替换位点路径（`any`/`value`/`bool`；**参数位不排除**，由 replace 护栏兜底） |
 | `param_sites(tree, space=None)` | 标量参数位 `(path, 槽序号0基)`；**宏整块不透明** |
 | `replace(tree, path, new, *, guard=None)` | 返回新树；被护栏拒绝返回 **`None`** |
-| `swap / prune / mask / simplify` | 交换 / 剪枝（终端默认 `Var('CLOSE')`）/ 掩码为 `Hole` / 恒等化简 |
+| `swap / prune / mask / simplify` | 交换 / 剪枝（终端默认 `Var('CLOSE')`）/ 掩码为 `Hole` / 恒等化简（含 **同名 `and`/`or` 嵌套展平**，见 §10 波三） |
 
 护栏（**2026-10-08 扩展**）：**标量参数位只接受"该槽声明合法"的 Const**
 （数值槽收数值、按 int/float 与值域校验；**枚举槽收 `choices` 成员**，如
@@ -213,14 +213,37 @@ ScopeFacts(functions=None, variables=None, allow_diagnostics=False)
 | `to_tokens(node)` | 全括号前缀 token 序列（规范序列化；缓存键载体；无中缀歧义） |
 | `to_ast(node)` | `ast.Expression`（过渡期互操作 / 与 v2·v3 对拍） |
 
-> **[修复] 2026-10-08 波一/波二**：`to_ast` 与 `expr_str` 的**五处**算子投影缺陷已修
-> （同源根因：映射表/判据用**裸名** `'add'/'not'/'pow'`，而 IR 内部名带 `__op_` 前缀）：
+> **[修复] 2026-10-08 波一 / 波二**（投影缺陷 **5 处**）
+> `to_ast` 与 `expr_str` 的算子投影错误（同源根因：映射表/判据用**裸名**
+> `'add'/'not'/'pow'`，而 IR 内部名带 `__op_` 前缀）：
 > ① 含算子即 `KeyError`；② `and` 静默变 `or`；③ `not` 投影成内部名 `Call`；
 > ④ `(a ** b) ** c` 丢失括号被打印成右结合（**语义静默改变**）；
 > ⑤ **嵌套比较** `(a < b) < c` 被打印成 `a < b < c`（链式比较），而 parse 明确拒绝
 > ⇒ 产物**不可回收**（GP 造树可产出该形态；落盘/接力/日志全失效）。
 > `to_ast` 另补 `fix_missing_locations`（原产物无 `lineno`，`compile()` 直接报错）。
-> 回归覆盖见 `regression_test.py` 的 **G 组**。
+>
+> **[修复] 2026-10-08 波三**（"打印 → 回收"**结构无损**缺陷 **3 处** —— 与上面同源：
+> 都是"库内合法树 ↔ 字符串"这条链不闭合，后果是**同一语义两个结构 ⇒ 两个
+> `canonical_key`**（去重失效 / 种子接力后签名漂移）；验收判据必须是**结构相等**
+> `same(t, parse(expr_str(t)))`，不能只看"能解析"或"数值相同"）：
+> ⑥ **带符号数字字面量**：造树侧 `make_const(-1.0)` 得单节点 `Const(-1.0)`，而
+> `parse('-1.0')` 得 `__op_neg(Const(1.0))` ⇒ 往返后 `same=False`、`depth` +1
+> （实测把 `max_depth=4` 的池误报出 depth=5 成员）。**改在 `parse._lower` 折叠**
+> 带符号数值字面量（一处咽喉点覆盖槽采样/变异兜底/手写 Const 全部生产方）。
+> ⑦ **三元嵌套**：条件位 `(A if C else B) if D else E` 原打印成
+> `A if C else B if D else E` ⇒ 被解析成 `A if C else (B if D else E)`
+> （**静默改语义且不报错**）；body 位则丢括号 ⇒ 再解析直接 `DSLSyntaxError`
+> （**不可回收**）。**改在 printer**：条件位与 body 位按 `prec+1` 发射
+> （orelse 位保持不加括号 —— 右侧结合是 `cond_expr` 原生形态）。
+> ⑧ **同名 `and`/`or` 嵌套**：IR 的 and/or 是 **n 元**（`parse._lower` 对
+> `ast.BoolOp.values` 平铺），而造树/交叉/逻辑变异可产出二元嵌套
+> `and(a, and(b,c))` ⇒ 打印时平铺、回收后不同构。**改在 `simplify`**：新增
+> "同名布尔展平"规则（数学无损：`compile` 用 `np.minimum`/`np.maximum` 归约，
+> 结合律/交换律成立、NaN 传播一致）；同时 `gp/v53` 的逻辑变异产物统一过
+> `simplify`（该变异是"造出同名嵌套"的唯一来源）。
+>
+> 回归覆盖见 `regression_test.py` 的 **G 组**（含
+> `test_roundtrip_structure_lossless_signed_literals_boolop_ifexp`）。
 
 ---
 

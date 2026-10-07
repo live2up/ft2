@@ -382,7 +382,26 @@ def _lower(node: ast.AST) -> Node:
         name = _AST_UNARY.get(type(node.op))
         if name is None:
             raise DSLSecurityError(f"不支持的一元运算: {type(node.op).__name__}")
-        return Call(name=name, args=(_lower(node.operand),))
+        operand = _lower(node.operand)
+        # [修复] 2026-10-08 波三：**带符号数字字面量折叠**（`-1.0` / `+1.0` → 单个 Const）。
+        #   为什么必须折：Python 的 `ast` 把 `-1.0` 表为 `UnaryOp(USub, Constant(1.0))`，
+        #   而造树侧 `make_const(-1.0)`（GP 的 `_random_constant` 池含 `-1.0`、参数变异
+        #   与浮点槽采样同样可能产出负值）得到的是**单节点** `Const(-1.0)` ⇒ 两条路径对
+        #   "同一个 -1.0"给出**两个不同结构**，后果是 `expr_str` 打印 `-1.0` 后再 parse
+        #   得到 `__op_neg(Const(1.0))`：
+        #     · `same(树, parse(expr_str(树)))` 恒为 False ⇒ 同一语义两个 `canonical_key`
+        #       ⇒ 去重失效 / 种子接力后签名漂移；
+        #     · `depth` / `node_count` 往返后 +1 ⇒ "打印→回收"这条链上的深度口径不可信
+        #       （实测在真实链路上把 `max_depth=4` 的池误报成有 depth=5 成员）。
+        #   折叠比"让 `make_const` 反向包一层 `__op_neg`"更稳：parity 的咽喉点只有这里
+        #   一处，且能同时覆盖槽采样 / 变异兜底 / 手写 `Const(-1.0)` 等全部生产方。
+        #   数值语义不变（`-x` 与负字面量按 IEEE 逐位相同，含 `-0.0`）；bool 不参与折叠。
+        if name in ('__op_neg', '__op_pos') and isinstance(operand, Const) \
+                and isinstance(operand.value, (int, float)) \
+                and not isinstance(operand.value, bool):
+            v = operand.value
+            return Const(value=(-v if name == '__op_neg' else +v))
+        return Call(name=name, args=(operand,))
     if isinstance(node, ast.BoolOp):
         name = BOOL_NAMES[0] if isinstance(node.op, ast.And) else BOOL_NAMES[1]
         return Call(name=name, args=tuple(_lower(v) for v in node.values))

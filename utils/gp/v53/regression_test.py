@@ -33,7 +33,9 @@ from utils.gp.v53 import (EvolutionConfig, GPEngineV53, Individual,  # noqa: E40
 from utils.gp.v53.operators import (DefaultCrossoverOperator,  # noqa: E402
                                     MutationPipeline)
 from utils.gp.v53.tracking import BestTracker  # noqa: E402
-from utils.gp.v53.tree_gen import (_mutate_param, _random_tree,  # noqa: E402
+from utils.gp.v53.tree_gen import (_mutate_insert_condition,  # noqa: E402
+                                   _mutate_logic, _mutate_param,
+                                   _mutate_subtree, _random_tree,
                                    _random_tree_explore)
 
 
@@ -83,6 +85,13 @@ def _cfg(seed=0, **kw):
 # ============================================================
 
 def test_random_tree_legal_and_roundtrip():
+    """造树合法性 + 深度受控 + **打印→回收结构无损**。
+
+    [调整] 2026-10-08 波三：判据从"能解析 + 值相同"升级为"**结构相同**（`same`）"。
+    v4 侧同批修了 3 类"打印-回收结构不一致"缺陷（负数字面量 / 三元嵌套 / 同名
+    布尔嵌套）——只有结构相等才能保证 `canonical_key` 稳定（去重与种子接力不失配）。
+    本用例在波三前会红；真实链路上曾因此把 `max_depth=4` 的池误报出 depth=5 成员。
+    """
     cfg = _cfg(1)
     worst = 0
     for _ in range(40):
@@ -93,13 +102,10 @@ def test_random_tree_legal_and_roundtrip():
         s = expr_str(t)
         assert s and s != '<invalid>', '打印失败'
         t2 = parse_expression(s)                  # 必须可回收（种子接力前提）
-        try:
-            assert np.array_equal(np.nan_to_num(eval_panel(t, DATA, ranked=True)),
-                                  np.nan_to_num(eval_panel(t2, DATA, ranked=True)))
-        except AssertionError:
-            raise
-        except Exception:                         # noqa: BLE001 个别原语可评失败
-            pass
+        assert same(t, t2), ('打印-回收结构不一致', s)
+        np.testing.assert_array_equal(
+            np.nan_to_num(eval_panel(t, DATA, ranked=True)),
+            np.nan_to_num(eval_panel(t2, DATA, ranked=True)))
     assert worst <= 4, f'造树越界: {worst}'
 
 
@@ -120,6 +126,25 @@ def test_explore_channel_stays_in_scope():
 # ============================================================
 # B. 变异（四种算子 + 深度守卫 + 枚举槽可达）
 # ============================================================
+
+def test_four_mutators_legal_and_structurally_recyclable():
+    """四种变异子算子：产物合法 + **打印→回收结构无损**。
+
+    [新增] 2026-10-08 波三。为何单列：`_mutate_logic` 的 `and ↔ or` 互换会造出
+    **同名布尔嵌套**（`or(and(a,b), c)` → `and(and(a,b), c)`），而 IR 的 and/or 是
+    n 元、打印时会平铺 ⇒ 不 `simplify` 就会"同一语义两个 `canonical_key`"。
+    该风险只在子算子层可见（流水线层的后置 `simplify` 会掩盖它）。
+    """
+    base = _random_tree(_cfg(5), 4)
+    for fn in (_mutate_subtree, _mutate_param, _mutate_logic,
+               _mutate_insert_condition):
+        cfgm = _cfg(6)
+        for _ in range(30):
+            t = fn(cfgm, base, max_depth=4)
+            assert cfgm.facts.violations(t) == [], (
+                fn.__name__, expr_str(t), cfgm.facts.violations(t))
+            assert same(t, parse_expression(expr_str(t))), (fn.__name__, expr_str(t))
+
 
 def test_mutation_pipeline_respects_max_depth():
     """`max_depth` 是**硬边界**：`insert_cond` 每代包一层 IfExp，无后置校验则单调增深。"""
@@ -159,6 +184,8 @@ def test_crossover_children_legal_and_bounded():
             produced += 1
             assert depth(c.tree) <= 5, f'交叉越界: {depth(c.tree)}'
             assert _cfg(12).facts.violations(c.tree) == [], expr_str(c.tree)
+            # [新增] 2026-10-08 波三：交叉产物同样要"打印→回收结构无损"
+            assert same(c.tree, parse_expression(expr_str(c.tree))), expr_str(c.tree)
     assert produced > 0, '交叉从未产出子代'
 
 

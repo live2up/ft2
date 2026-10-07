@@ -141,9 +141,22 @@ def _emit(node: Node, parent_prec: int) -> str:
         return f'({out})' if prec < parent_prec else out
 
     if name == IF_NAME:
-        out = (f'{_emit(node.args[1], 0)} if {_emit(node.args[0], 0)} '
-               f'else {_emit(node.args[2], 0)}')
-        return f'({out})' if 0 < parent_prec else out
+        # [修复] 2026-10-08 波三（首个真实消费端真实链路暴露的第五类投影缺陷）：
+        #   **条件位与 body 位**必须按 `prec+1` 发射，否则三元嵌套会**静默改变语义**
+        #   或**产物不可回收**（两例实测）：
+        #     · 条件位：`(A if C else B) if D else E` 原打印成 `A if C else B if D else E`
+        #       —— Python 的 `cond_expr` 只允许 `or_test` 出现在 `if` 之前，故该串被
+        #       解析成 `A if C else (B if D else E)`（**结构/语义都变了，且不报错**）；
+        #     · body 位：`1.0 if (2.0 if CLOSE>0 else 3.0) else 4.0` 原打印丢括号，
+        #       再解析直接 `DSLSyntaxError: expected 'else' after 'if' expression`
+        #       （**不可回收**，落盘/接力全失效）。
+        #   `prec+1` 令三元子节点被判"更低优先级"而加括号；**orelse 位保持 `prec`**
+        #   —— 右侧结合是 Python `cond_expr` 的原生形态，不加括号也精确等价。
+        cond = _emit(node.args[0], prec + 1)
+        body = _emit(node.args[1], prec + 1)
+        orelse = _emit(node.args[2], prec)
+        out = f'{body} if {cond} else {orelse}'
+        return f'({out})' if prec < parent_prec else out
 
     # 原语/宏调用
     return f"{name}({', '.join(_emit(a, -1) for a in node.args)})"

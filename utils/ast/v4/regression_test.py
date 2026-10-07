@@ -436,6 +436,53 @@ def test_printer_nested_comparison_parenthesized():
     assert v4.same(nested, v4.parse_expression(s)), s
 
 
+def test_roundtrip_structure_lossless_signed_literals_boolop_ifexp():
+    """「打印 → 回收」必须**结构无损**（`same(t, parse(expr_str(t)))`）。
+
+    [新增] 2026-10-08 波三（首个真实消费端在真实链路上暴露，共 3 类同源缺陷）：
+    这批缺陷的共同后果是**同一语义两个结构 ⇒ 两个 `canonical_key`**（去重失效 /
+    种子接力后签名漂移），其中 ifelse 条件位一例还会**静默改变语义**、body 位一例
+    让产物**不可回收**。验收判据必须是**结构相等**，不能只看"能解析"或"值相同"。
+    """
+    # ① 带符号数字字面量：造树侧 `make_const(-1.0)` 与 parse 侧 `-1.0` 必须同构
+    g = v4.make_const(-1.0)
+    assert v4.same(g, v4.parse_expression(v4.expr_str(g))), \
+        'make_const(-1.0) 与 parse("-1.0") 结构不一致'
+    assert v4.expr_str(v4.parse_expression('-1.0')) == '-1.0'
+    assert v4.expr_str(v4.parse_expression('CLOSE + -1.0')) == 'CLOSE + -1.0'
+    # 双重取负折叠后仍是常量（`--1.0` → 1.0）
+    assert v4.expr_str(v4.parse_expression('--1.0')) == '1.0'
+
+    # ② 三元嵌套（条件位 / body 位 / orelse 位）—— 条件位与 body 位原先丢括号
+    for src in ('(1.0 if CLOSE > 0 else 2.0) if VOLUME > 0 else 3.0',
+                '1.0 if (2.0 if CLOSE > 0 else 3.0) else 4.0',
+                '1.0 if CLOSE > 0 else (2.0 if VOLUME > 0 else 3.0)'):
+        t = v4.parse_expression(src)
+        s = v4.expr_str(t)
+        assert v4.same(t, v4.parse_expression(s)), f'{src} -> {s}'
+
+    # ③ 同名 and/or 嵌套 → `simplify` 展平（IR 的 and/or 是 n 元），且往返无损
+    nested = v4.Call(name=v4.BOOL_NAMES[0], args=(
+        v4.parse_expression('CLOSE > 0'),
+        v4.Call(name=v4.BOOL_NAMES[0], args=(v4.parse_expression('OPEN > 0'),
+                                             v4.parse_expression('LOW > 0')))))
+    flat = v4.simplify(nested)
+    assert v4.expr_str(flat) == 'CLOSE > 0 and OPEN > 0 and LOW > 0', v4.expr_str(flat)
+    assert v4.same(flat, v4.parse_expression(v4.expr_str(flat)))
+
+    # ④ 泛化：一组"易踩"结构统一过一遍结构往返
+    samples = [
+        'ts_mean(CLOSE, 20) + -1.0',
+        'cos(ts_roc(CLOSE, 5)) - -0.05',
+        '(CLOSE < OPEN) < VOLUME',
+        'ts_rank(CLOSE - -1.0, 60) if (CLOSE > OPEN) else -1.0',
+        'CLOSE * (1.0 if VOLUME > 0 else -2.0)',
+    ]
+    for src in samples:
+        t = v4.parse_expression(src)
+        assert v4.same(t, v4.parse_expression(v4.expr_str(t))), src
+
+
 def test_printer_pow_associativity_roundtrip():
     """幂运算结合性：左嵌套 `(a**b)**c` 打印后重解析必须仍为左嵌套。"""
     for e in ('(CLOSE ** 2) ** 3', 'CLOSE ** (2 ** 3)', 'CLOSE ** 2 ** 3'):

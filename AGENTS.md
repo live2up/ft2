@@ -58,14 +58,14 @@
 | 声明 | `FunctionSpec` 可变、9 处解读点 | frozen dataclass + `SearchSpace` 六出口（含 rng） | frozen dataclass + **`ScopeFacts` 只出事实** + **`SampleSpace` 采样**（2026-10-08 波一落 v4 内 = 用户拍板改写原 D7=①，偏离登记见 `v4/AI.md` §12） |
 | 错误 | 三足鼎立 | 单一基类 `DSLError` | 同 v3（搬用） |
 | 手术面 | 无（消费端直取 `surgery.py` 私有名） | `v3/node_ops.py`（就地改，返回 bool） | `v4/surgery.py`（纯函数 + 路径寻址，返回新树） |
-| 入库回归 | `v2/regression_test.py`（44 项） | `v3/regression_test.py`（48 项，含 v2↔v3 tobytes） | `v4/regression_test.py` —— 原 11 项（2026-10-06 入库）；**2026-10-08 波一/波二新增 G 投影 / H 采样 / I 契约面 与前两组补测 → 21 项，实测 21/21 PASS**；另 `gp/v53/regression_test.py`（10 项） |
+| 入库回归 | `v2/regression_test.py`（44 项） | `v3/regression_test.py`（48 项，含 v2↔v3 tobytes） | `v4/regression_test.py` —— 原 11 项（2026-10-06 入库）；**2026-10-08 波一/波二/波三新增 G 投影 / H 采样 / I 契约面 / 结构无损 与前两组补测 → 23 项，实测 23/23 PASS**；另 `gp/v53/regression_test.py`（11 项） |
 
 - **新代码 / 新探索一律写 v3**：`from utils.ast.v3 import ...`（经顶层契约面；`v3/<子模块>` 属内部实现，随版本变动）。**v4 待前置补齐后再切换**。
   〔原记"一律写 v4、**v3 不再接收新代码**"，随 2026-10-08 主力定位翻转一并订正。〕
 - **消费端现状（2026-10-08 实测订正）**：AST **v3 消费端 8 个** —— `factor/v6` · `signals/v5` · `utils/llm` · `utils/search/seeds` · `gp/v52` · `gp/v52b`（等）。**仍绑 v2 的是**：`gp/v5` · `gp/v51` · `gp/v6` · `mcts/v1` · `mcts/v2` · `factor/v5`。
   - 〔原记"`gp/v51` · `mcts/v2` · `factor/v6` · `signals/v5` 仍 import v2、迁移刻意后置"已过时 —— **`factor/v6` 与 `signals/v5` 于 2026-10-07 波一切至 v3**。复现：`git grep -l "utils.ast.v2" -- "*.py"`。〕
   - `mcts/v2` 除 v2 外还直取 `utils/ast/surgery.py` 私有名（历史缺口 P2-20，未清偿）；**不要在它仍连 v2 时替它改**。
-- **v4 前置清单（2026-10-08 波一/波二后）**：① ~~`printer` 的 `to_ast` / 算子名表缺陷~~ ✅ **已修**（KeyError / `and`→`or` / `not` 投影 / `**` 结合性 / **嵌套比较**共五处；回归 G 组锁定）② ~~入库回归缺失~~ ✅ **已入库**并扩至 21 项 ③ `ScopeFacts` 消费：**采样器已落 `v4/space.py`（`SampleSpace`）** —— 用户拍板对原 **D7=①** 的改写，偏离登记见 `v4/AI.md` §12 与 `astv4方案.md` §9.1；**语义层校验仍未出口**（`utils/ast/constraints.py` 约束器族约 519 行绑 Python `ast`，喂 v4 IR 的失败形态是**静默判非法**；**v53 已绕过** —— 范围校验改走 `ScopeFacts.violations`，IR 原生）④ ~~契约面未冻结、无 `v4/AI.md`~~ ✅ **已完成**（69 → `CONTRACT_CALLS` 28 ∈ 26±4 + `CONTRACT_DECLS` 21 = 49；守卫测试增删皆红；`v4/AI.md` 已建）。
+- **v4 前置清单（2026-10-08 波一/波二/波三后）**：① ~~`printer` 的 `to_ast` / 算子名表缺陷~~ ✅ **已修**（投影 5 处：KeyError / `and`→`or` / `not` 投影 / `**` 结合性 / **嵌套比较**；另修"打印→回收结构无损" 3 处：**带符号字面量** `parse` 折叠 / **三元嵌套** 条件位与 body 位加括号 / **同名布尔嵌套** `simplify` 展平 —— 后 3 处由真实链路对照暴露；回归 G 组锁定）② ~~入库回归缺失~~ ✅ **已入库**并扩至 23 项 ③ `ScopeFacts` 消费：**采样器已落 `v4/space.py`（`SampleSpace`）** —— 用户拍板对原 **D7=①** 的改写，偏离登记见 `v4/AI.md` §12 与 `astv4方案.md` §9.1；**语义层校验仍未出口**（`utils/ast/constraints.py` 约束器族约 519 行绑 Python `ast`，喂 v4 IR 的失败形态是**静默判非法**；**v53 已绕过** —— 范围校验改走 `ScopeFacts.violations`，IR 原生）④ ~~契约面未冻结、无 `v4/AI.md`~~ ✅ **已完成**（69 → `CONTRACT_CALLS` 28 ∈ 26±4 + `CONTRACT_DECLS` 21 = 49；守卫测试增删皆红；`v4/AI.md` 已建）。
   - 〔订正 2026-10-08（波一/波二实测）：原记"`and`→`or` / `not` 投影 / `**` 左结合 **三条已修复**"**不准确** —— 那三条只对 `expr_str` 成立（它一直用 `_NOT_NAME` / `BOOL_NAMES`）；`to_ast` 的三条路径**当时全坏**（无消费端故无人测），`expr_str` 的 `**` 判据也仍写裸名 `'pow'` ⇒ `(a**b)**c` 打印丢括号、重解析成右结合（**语义静默改变**）。此外**首个消费端又暴露三类**：嵌套比较打印成链式比较（产物不可回收）、`ScopeFacts.violations` 误报算子越界（验证闸全量误报）、参数位护栏拒枚举常量（枚举槽不可写）。全部已修并补入回归。〕
 - **版本中立资产在 `utils/ast/core`**（numba 内核 + 原语声明 + 变量 + 宏数据）—— **引擎可换代，原语不换代**。新增原语改 `core/declarations.py`，**只对 v3/v4 及未来引擎生效**；**v2 自 2026-10-06 起自我封闭**：用自带的 `utils/ast/v2/functions.py`（分家时代码区与 core 逐字节一致），不再共享内核，要同步须显式决策。
 - **求值逐位一致由回归锁定**：`utils/ast/v3/regression_test.py`（含 v2↔v3 `tobytes` 对比）。改 v3 求值语义必须先跑它。**v4 已入库回归（11 项）**，但 parity 闸为**值级** `np.array_equal(..., equal_nan=True)`，v3 为 `tobytes()` **位级** —— **差一档**，记为待补（2026-10-08 实测订正，原记"v4 尚无入库回归"已不成立）。
@@ -74,7 +74,7 @@
 
 ### v4 现状与 v53 前置（2026-10-08 波一 + 波二）
 
-**AST v4 现状（波二后）**：新增 `space.py`（`SampleSpace` 采样层）与 `AI.md`（消费手册）；消费端 **1**（`utils/gp/v53`，波二建成并跑通真实面板）；契约面 `__all__` = `CONTRACT_CALLS`(28 ∈ 26±4) + `CONTRACT_DECLS`(21) = **49 名**（守卫测试锁定，原 69）；事实面 `ScopeFacts` + **采样面 `SampleSpace`**；入库回归 **21 项**全绿。
+**AST v4 现状（波三后）**：新增 `space.py`（`SampleSpace` 采样层）与 `AI.md`（消费手册）；消费端 **1**（`utils/gp/v53`，波二建成并跑通真实面板；波三由它**在真实链路上又暴露 3 类缺陷**并修复）；契约面 `__all__` = `CONTRACT_CALLS`(28 ∈ 26±4) + `CONTRACT_DECLS`(21) = **49 名**（守卫测试锁定，原 69）；事实面 `ScopeFacts` + **采样面 `SampleSpace`**；入库回归 **23 项**全绿。
 
 **gp/v53 状态**：**已建成**（`utils/gp/v53/`，10 项回归全绿；同 seed 可复现；真实 31 行业面板端到端 + 3 seed 对照见 `astv4方案.md` §9.1）。
 

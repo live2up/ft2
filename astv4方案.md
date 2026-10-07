@@ -456,3 +456,39 @@ T1/T2/T3 原样搬用，模板载体换成 IR：`FuncSpec.template: Node`；`wal
 
 **未做（挂账）**：④ `constraints.py` 约束器族的 IR 适配（v53 已绕过，用 `ScopeFacts` 替代）；
 §2.5 Y5 的 mcts/v2 裸 parse 接闸等旧债；parity 闸升 `tobytes()` 位级（本轮用户未选）。
+
+### 9.2 波三（2026-10-08 · 真实链路对照暴露"打印→回收结构无损"缺陷 3 处）
+
+**触发**：用户要求"在 `AI_tez` 找一个真实案例，用 gpv53 / gpv52b 做测试"。
+案例 = `AI_tez/exp14/03-a-v52b与v53真实链路对照.py`（399317.SZ 真实日线 +
+`DescriptiveFitness` / `ICFitness`，pop=300/gen=30/depth=4，与 exp14-01-a 同预算）。
+
+**发现（判据 = "打印 → 回收结构无损"，即 `same(t, parse(expr_str(t)))`）**：
+v52b 侧池超界 0，v53 侧池出现 **2 条 depth=5**（配置 `max_depth=4`）。定位后确认
+**不是引擎越界**，而是 v4 的"树 ↔ 字符串"链不闭合，共 3 类同源缺陷（后两类还更重）：
+
+| # | 缺陷 | 后果 | 修复点 |
+|---|---|---|---|
+| ⑥ | 带符号数字字面量：`make_const(-1.0)`（单节点 `Const`）vs `parse('-1.0')`（`__op_neg(Const(1.0))`） | 往返 `same=False`、`depth`/`node_count` +1（就是本次误报 depth=5 的直接原因）；同一语义两个 `canonical_key` | `parse._lower` **折叠**带符号数值字面量（单点覆盖槽采样/变异兜底/手写 Const 全部生产方） |
+| ⑦ | 三元嵌套：条件位 `(A if C else B) if D else E` 打印成 `A if C else B if D else E` ⇒ 回收为 `A if C else (B if D else E)`；body 位则丢括号 ⇒ 回收直接 `DSLSyntaxError` | **静默改语义**（不报错）＋ **产物不可回收** | `printer._emit`：条件位与 body 位按 `prec+1` 发射（orelse 位保持不加括号 —— 右侧结合是 `cond_expr` 原生形态） |
+| ⑧ | 同名 `and`/`or` 嵌套（IR 的 and/or 是 **n 元**，造树/交叉/逻辑变异可产出二元嵌套） | 打印平铺、回收后不同构 ⇒ 同一语义两个键 | `surgery.simplify` 新增**同名布尔展平**（数学无损）；`gp/v53._mutate_logic` 产物统一过 `simplify` |
+
+**含义（写进方法论）**：v4 的验收不能停在"**能解析**"或"**数值相同**" —— 必须
+`same(t, parse(expr_str(t)))`。**结构不等价 = 签名不唯一**，直接打击去重与种子接力；
+⑦ 的条件位一例更是**静默语义改变**（撞 §7 红线 2）。判据已固化：v4 回归 G 组
+`test_roundtrip_structure_lossless_signed_literals_boolop_ifexp`、v53 回归
+`test_random_tree_legal_and_roundtrip` / `test_four_mutators_legal_and_structurally_recyclable`
+/ 交叉用例（全部断言 `same`）。
+
+**修复后量化（同题同预算同 seed，`exp14/output/v52b_vs_v53_对照报告.md`）**：
+
+| 目标 | v52b best | v53 best | 比 | pool 超界 | 独立复算 |
+|---|---:|---:|---:|---:|---|
+| descriptive | 0.69932 | 0.71244 | 1.019 | 0 / 0 | ✅ 两侧自洽 |
+| ic | 0.16942 | 0.24337 | 1.437 | 0 / 0 | ✅ 两侧自洽 |
+
+回归：v4 **23/23**、v53 **11/11**、v52b 23/23（合计 56 passed）。
+
+**方法论收获**：本轮 8 处 v4 缺陷（投影 5 + 结构无损 3）**全部由真实消费端/真实链路暴露**，
+其中 3 处（结构无损）是**领域外的对照实验**（换引擎跑同一真实案例）才逼出来的 ——
+只跑合成数据的单元回归**不会**发现它们。这是 §1.2「完善性以真实消费端为准」的第二批实证。

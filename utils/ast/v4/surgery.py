@@ -34,7 +34,8 @@ from __future__ import annotations
 from typing import Callable, List, Optional, Tuple
 
 from .errors import DSLError
-from .ir import Node, Var, Const, Call, Hole, walk, walk_opaque_macros, same
+from .ir import (Node, Var, Const, Call, Hole, BOOL_NAMES,
+                 walk, walk_opaque_macros, same)
 
 __all__ = [
     'Path', 'get', 'sites', 'param_sites',
@@ -261,13 +262,22 @@ def mask(tree: Node, path: Path, hint: str = '') -> Node:
 
 
 def simplify(tree: Node) -> Node:
-    """结构恒等化（纯函数，返回新树；规则与 v3 node_ops.simplify 逐条同）:
+    """结构恒等化（纯函数，返回新树；规则与 v3 node_ops.simplify 逐条同，**另加一条**）:
 
       双重否定/双负号 → 操作数（neg(neg(x)) → x；not(not(x)) → x 除外——
         v3 未化 not；保持同口径，not 不参与）
       单位元: x*1 / x/1 → x；x+0 / x-0 → x
       自反: x-x → 0
+      布尔展平: and(a, and(b, c)) → and(a, b, c)（同名 and/or 嵌套展平）
     只做语义等价化简，不改数值语义（NaN/inf/±0 下亦等价）。
+
+    [新增] 2026-10-08 波三（布尔展平）：**IR 的 and/or 是 n 元**（`parse._lower`
+    对 `ast.BoolOp.values` 平铺），而造树/交叉可产出"同名嵌套"的二元形态
+    `and(a, and(b,c))` —— 它打印成 `a and b and c`、再解析回来是**平铺**的
+    n 元形态 ⇒ `same` 为 False，同一语义两个 `canonical_key`（去重失效 / 接力漂移），
+    与负数字面量折叠（`parse._lower`）属同一类"打印-回收结构不一致"缺陷。
+    展平在数学上无损：`compile` 对 and/or 用 `np.minimum`/`np.maximum` 归约，
+    结合律与交换律成立、NaN 传播行为一致。
     """
     if isinstance(tree, Call) and tree.args:
         args = tuple(simplify(a) for a in tree.args)
@@ -287,4 +297,13 @@ def simplify(tree: Node) -> Node:
             return node.args[0]
     if name == '__op_sub' and same(node.args[0], node.args[1]):
         return Const(value=0)
+    if name in BOOL_NAMES:
+        flat: list = []
+        for a in node.args:
+            if isinstance(a, Call) and a.name == name:
+                flat.extend(a.args)
+            else:
+                flat.append(a)
+        if len(flat) != len(node.args):
+            return Call(name=name, args=tuple(flat))
     return node

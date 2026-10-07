@@ -292,28 +292,33 @@ def _mutate_param(cfg: TreeGenConfig, tree: Node, max_depth: int = 4) -> Node:
 
 
 def _mutate_logic(cfg: TreeGenConfig, tree: Node, max_depth: int = 4) -> Node:
-    """逻辑变异：`and` ↔ `or` 互换 / 去否定 / 给谓词包一层否定。"""
+    """逻辑变异：`and` ↔ `or` 互换 / 去否定 / 给谓词包一层否定。
+
+    [调整] 2026-10-08 波三：产物统一过 `simplify` —— `and ↔ or` 互换可能造出
+    **同名嵌套**（`or(and(a,b), c)` → `and(and(a,b), c)`），而 IR 的 and/or 是
+    n 元 ⇒ 打印后回收会平铺、与原树不同构（同一语义两个 `canonical_key`）。
+    `simplify` 的同名展平规则（v4 侧波三新增）在此把产物拉回 canonical 形态。
+    """
     rng = cfg.rng
     bools = site_nodes(tree, 'bool',
                        lambda n: isinstance(n, Call) and n.name in (AND_OP, OR_OP))
     nots = site_nodes(tree, 'any',
                       lambda n: isinstance(n, Call) and n.name == NOT_OP)
 
+    out = None
     if bools and rng.random() < 0.5:
         path, node = rng.choice(bools)
         other = OR_OP if node.name == AND_OP else AND_OP
         out = _v4_replace(tree, path, Call(name=other, args=node.args))
-        return out if out is not None else tree
-    if nots and rng.random() < 0.6:
+    elif nots and rng.random() < 0.6:
         path, node = rng.choice(nots)
         out = _v4_replace(tree, path, node.args[0])
-        return out if out is not None else tree
-    preds = predicate_sites(tree)
-    if preds:
-        path, node = rng.choice(preds)
-        out = _v4_replace(tree, path, op_call(NOT_OP, node))
-        return out if out is not None else tree
-    return tree
+    else:
+        preds = predicate_sites(tree)
+        if preds:
+            path, node = rng.choice(preds)
+            out = _v4_replace(tree, path, op_call(NOT_OP, node))
+    return simplify(out) if out is not None else tree
 
 
 def _mutate_insert_condition(cfg: TreeGenConfig, tree: Node,
