@@ -1,108 +1,79 @@
+# -*- coding: utf-8 -*-
+"""utils/gp/v52b/scope_adapter.py — 范围解析适配层（契约7 §8.7：GP 侧消费）
+
+职责：把"已解析好的范围"（ResolvedScope）换算为 GP 生成侧可直接消费的
+      **平铺函数池**（{函数名: raw_weight}），以及给出裸 `TreeGenConfig()`
+      的**默认范围声明**。
+
+[删除] 2026-10-08（用户拍板"减少 v52b 历史包袱"）：
+  · `legacy_to_scope_spec`（legacy 字段 `ts_weights`/`math_weights`/`func_allowlist`
+    → ScopeSpec 的兼容转换器）—— **零外部消费者**：全库 grep 确认 v52b 的直接
+    消费脚本只有 `AI_tez/exp14/01-a`、`03-a` 两个，且都用 `weights=`；其余用
+    legacy 字段的几十个项目脚本走的是 v5/v51（另一套 TreeGenConfig），与 v52b
+    无关。此转换器早前在 `ft2优化方案.md` 即记为"待外部脚本迁移完成后删除"。
+  · `scope_to_category_pools`（两级采样视图）—— v52b 自标"已弃用"，全库零调用。
+
+  默认池等价性（**行为零变化的红线**）：裸 `TreeGenConfig()` 原路径是
+    `legacy_to_scope_spec(ts_weights=<89 函数全等权>, ..., explicit_pool=False)`
+    → 分层式：`CategoryScope(weight=n_cat)`（n_cat = 该分类函数个数）。
+  现在由 `default_scope_spec()` **直接构造同一份声明**（同样分层式、同样
+  `weight=n_cat`、同样 v3 事实源），保证 `flat_pool` **逐位不变** —— 对照基线
+  （v52↔v52b 镜像、既有 exp14 产物）不破。快照逐位对拍：`tmp/v52b_scope_snapshot.py`。
 """
-utils/gp/v52b/scope_adapter.py — 范围声明适配层（契约7 §8.7：GP 侧消费）
-=============================================================================
-职责：把"用户声明"（ScopeSpec 或 legacy 字段）归一化为 GP 生成侧可直接消费的
-      **平铺函数池**（{函数名: raw_weight}）+ **分类权重**，并提供范围摘要。
+from __future__ import annotations
 
-[新增] 2026-09-14 契约7（utils/search/规范架构.md §8）：
-  原实现把 cs/ta/feature/signal 四类混装进 ts_weights、group 层只有 ts/math 两键，
-  导致两个结构性缺陷：
-    ① **分类概率不可表达**：`group_weights['ts_function']` 实为"所有非 math 函数"
-       的合并池 ⇒ math 单函数中选概率 0.75% vs 非 math 0.41%（1.8 倍优待）；
-    ② **白名单被两池各自过滤**：与白名单无交集的那个池静默保持全池
-       （实测 allowlist={'ts_mean','ts_std'} 仍采出 22 个函数）。
-  本模块把"两池"恢复为"按注册分类的一对一映射"。
+from typing import Dict, Tuple
 
-[重构] 2026-09-15 一级平铺采样：
-  从"两级采样"（先选分类 → 再选函数）改为"一级平铺"（所有函数在一个池里）。
-  每个函数的 raw_weight = 分类权重 × 组内显式比例（无显式时 = 分类权重，不除以 n）。
-  解决了"分类函数越多，每函数概率越低"的稀释问题。
-"""
+__all__ = ['default_scope_spec', 'to_flat_pool']
 
-import logging
-from typing import Dict, Mapping, Optional, Tuple
-
-logger = logging.getLogger(__name__)
+# 默认池遍历范围：只含 8 个"可搜索"分类（排除 diagnostic 隔离类）。
+# 与原 `config.get_full_default_weights` 的 `_SEARCHABLE_GROUPS` 同源。
+_SEARCHABLE_GROUPS: tuple = (
+    'trend', 'momentum', 'volatility', 'location',
+    'relation', 'stats', 'math', 'cross_section',
+)
 
 
-def legacy_to_scope_spec(*, ts_weights: Optional[Mapping[str, float]],
-                         math_weights: Optional[Mapping[str, float]],
-                         func_allowlist: Optional[set] = None,
-                         var_allowlist: Optional[set] = None,
-                         explicit_pool: bool = False):
-    """legacy 字段 → ScopeSpec（契约7 §8.3 两形态分工）。
+def default_scope_spec(var_allowlist=None):
+    """裸 `TreeGenConfig()` 的默认范围声明（**行为等价**于被删的 legacy 默认路径）。
 
-    [形态选择 — 决定"变量冲突是报错还是静默剔除"]
-      · **扁平式**（逐个点名）：当 `func_allowlist` 给出，或**用户显式给出权重池**
-        （`explicit_pool=True`）时使用。语义 = "我点名的就是全部" ⇒ 与变量声明
-        冲突时报错（两个显式之间的冲突不静默，契约7 §8.5 规则3）；
-      · **分层式**（分类声明，`primitives=None` ⇒ 分类内全等权）：当用户**未声明**
-        权重池（用引擎默认池）时使用。语义 = "默认范围" ⇒ 变量适配**静默剔除**
-        不兼容原语（默认服从显式，契约7 §8.5 规则2）。
+    分层式：`categories={cat: CategoryScope(weight=n_cat)}`（n_cat = 该分类下
+    函数个数），与原 `legacy_to_scope_spec(全等权池, explicit_pool=False)` 的
+    `cat_sum[cat] += 1.0` 逐位一致 ⇒ `resolve_scope` 产出的 `flat_pool` 不变。
 
-    [其他语义]
-      · `func_allowlist` = **全集限定**：不仅"只减"，也能引入池外函数（原实现拉不进），
-        权重缺省 1.0；
-      · `var_allowlist` 非空 = 闭集 ⇒ 触发原则 V；`var_weights` 是软偏置，不触发；
-      · 诊断/评价类由 resolve_scope 的黑名单统一剔除（不在此处判断）。
+    变量闭集 `var_allowlist` 的语义沿用原路径（`PrimitiveScope({v: 1.0})`）。
+
+    事实源 = **v3**（v52b 现状即如此；不借 v53 的 v4 版——那是另一条断代分支，
+    借进来反而引入跨代键形差异）。
     """
     from utils.ast.constraints import CategoryScope, PrimitiveScope, ScopeSpec
+    from utils.ast.v3 import FUNC_REGISTRY, FUNC_CATEGORIES
 
-    items: Dict[str, float] = {}
-    for f, w in (ts_weights or {}).items():
-        items[str(f).lower()] = float(w)
-    for f, w in (math_weights or {}).items():
-        items[str(f).lower()] = float(w)
+    cat_n: Dict[str, float] = {}
+    seen = set()
+    for group in _SEARCHABLE_GROUPS:
+        for name in FUNC_CATEGORIES.get(group, ()):
+            if name in seen:
+                continue
+            seen.add(name)
+            spec = FUNC_REGISTRY.get(name)
+            cat = getattr(spec, 'category', 'math') if spec is not None else 'math'
+            cat_n[cat] = cat_n.get(cat, 0.0) + 1.0
 
     variables = None
     if var_allowlist:
         variables = PrimitiveScope({str(v).upper(): 1.0 for v in var_allowlist})
 
-    if func_allowlist or explicit_pool:
-        # ── 扁平式：显式点名 ──
-        from utils.ast.v3 import FUNC_REGISTRY
-        if func_allowlist:
-            allowed = {str(f).lower() for f in func_allowlist}
-            items = {f: w for f, w in items.items() if f in allowed}
-            for f in sorted(allowed):        # 契约7 §8.3：白名单可引入池外函数
-                if f not in items and f in FUNC_REGISTRY:
-                    items[f] = 1.0
-        return ScopeSpec(primitives_flat=PrimitiveScope(items), variables=variables)
-
-    # ── 分层式：分类声明（该分类全部原语等权，非"显式聚焦"）──
-    # [历史包袱] 兜底 category='math' 为旧技术分类名的 fallback；
-    #   2026-09-14 分类换代后注册表已使用 8 场景分类，此 fallback 不可达
-    #   （池内函数均来自注册表，必带合法场景分类）。
-    from utils.ast.v3 import FUNC_REGISTRY
-    cat_sum: Dict[str, float] = {}
-    for f, w in items.items():
-        spec = FUNC_REGISTRY.get(f)
-        cat = getattr(spec, 'category', 'math') if spec is not None else 'math'
-        cat_sum[cat] = cat_sum.get(cat, 0.0) + float(w)
-    categories = {cat: CategoryScope(weight=w) for cat, w in cat_sum.items()}
-    return ScopeSpec(categories=categories, variables=variables)
-
-
-def scope_to_category_pools(resolved) -> Tuple[Dict[str, Dict[str, float]], Dict[str, float]]:
-    """ResolvedScope → (分类池, 分类权重)。
-
-    [已弃用] 2026-09-15 改为一级平铺采样。保留供报告/调试使用。
-    分类池   : {分类: {原语: 分类内归一化权重}}
-    分类权重 : {分类: 归一化权重}（形状层之下、分类之间的分布）
-    """
-    pools: Dict[str, Dict[str, float]] = {}
-    for cat, funcs in resolved.by_category.items():
-        wmap = resolved.primitive_weights.get(cat, {})
-        n = max(len(funcs), 1)
-        pools[cat] = {f: float(wmap.get(f, 1.0 / n)) for f in funcs}
-    return pools, dict(resolved.category_weights)
+    return ScopeSpec(
+        categories={cat: CategoryScope(weight=n) for cat, n in cat_n.items()},
+        variables=variables)
 
 
 def to_flat_pool(resolved) -> Tuple[Dict[str, float], Dict[str, float]]:
     """ResolvedScope → (平铺函数池, 分类权重)。
 
     一级采样：所有函数在一个池里，每个函数的 raw_weight = 分类权重
-    × 组内显式比例（无显式时 = 1）。不做 1/n 稀释。
+    × 组内显式比例（无显式时 = 分类权重本身，不做 1/n 稀释）。
 
     返回:
       flat_pool: {函数名: raw_weight}  —— 直接用于 rng.choices
@@ -135,9 +106,3 @@ def to_flat_pool(resolved) -> Tuple[Dict[str, float], Dict[str, float]]:
                 flat_pool[f] = cat_w
 
     return flat_pool, cat_weights
-
-
-# [删除] 2026-09-14 describe_config / category_pool_weights / pool_of：
-#   三个便捷包装均无调用方（死代码）。替代：
-#     · 范围摘要 → `cfg.resolved_scope.summary()` 或 constraints.describe_scope(...)
-#     · 分类池/权重 → `cfg.category_pools` / `cfg.resolved_category_weights`

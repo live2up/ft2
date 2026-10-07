@@ -116,9 +116,9 @@ class BestTracker:
             self._add_to_pool(ind)
 
     def _add_to_pool(self, ind: Individual):
-        # [修复] 2026-08-25 统一签名体系：优先 _sig → Individual.signature → canonicalize key
-        # 与 _register_to_archive 的签名一致（原 expression_str[:60] 截断与 archive 不一致）
-        sig = getattr(ind, '_sig', '') or getattr(ind, 'signature', '')
+        # [清理] 2026-10-08（包袱清理）：签名直读 `Individual.signature` —— 删掉
+        #   前置的 `_sig` 死兜底（该属性从不被赋值，恒为空串；astv4方案 §2.2 Y5）。
+        sig = getattr(ind, 'signature', '')
         if not sig:
             try:
                 sig = canonical_key(ind.tree.body)
@@ -144,15 +144,12 @@ class BestTracker:
             self.best_pool.sort(key=lambda x: x.fitness or -999.0, reverse=True)
             self.best_pool = self.best_pool[:self.max_pool_size]
         else:
-            # 原行为：签名精确匹配去重
+            # 签名精确匹配去重：同签名个体不再入池（先到先得）。
+            # [清理] 2026-10-08：删除"按 _sig 扫池、更优者替换"的内层分支 ——
+            #   它用 `getattr(existing, '_sig', '') == sig` 比较，而 `_sig` 恒为 '' ⇒
+            #   该分支**永不执行**（重复签名一律走到末尾 return，不更新池内条目）。
+            #   删除后行为逐位不变（v53 侧已用 dict 索引修好语义，本侧保持行为）。
             if sig in self._sig_seen:
-                for existing in self.best_pool:
-                    if getattr(existing, '_sig', '') == sig:
-                        if ind.fitness > (existing.fitness or -999.0):
-                            existing.fitness = ind.fitness
-                            existing.expression_str = ind.expression_str
-                            existing.tree = ind.tree
-                        return
                 return
 
             self._sig_seen.add(sig)

@@ -33,7 +33,9 @@ from utils.gp.v52b.tree_ops import (
 )
 from .config import (
     GP_VARIABLES, GP_CONSTANTS,
-    TreeGenConfig, get_full_default_weights,
+    # [删除] 2026-10-08（包袱清理）：`get_full_default_weights` 已随 legacy 字段
+    #   一并删除；本文件本就只消费 GP_VARIABLES / GP_CONSTANTS。
+    TreeGenConfig,
 )
 
 logger = logging.getLogger(__name__)

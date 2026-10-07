@@ -463,7 +463,10 @@ class GPEngineV52B:
                      metric=metric,
                      source='gp/v52b',
                      meta={'depth': ind.depth,
-                           'sig': getattr(ind, '_sig', ''),
+                           # [删除] 2026-10-08（包袱清理）：`'sig'` 键 —— 它读
+                           #   `Individual._sig`，而该属性从不被赋值（astv4方案 §2.2
+                           #   Y5 点名的死兜底），恒为空串。下方 `'signature'` 键才是
+                           #   有效签名。
                            'generation': ind.generation,
                            'is_seed': ind.is_seed,
                            'signature': getattr(ind, 'signature', ''),
@@ -522,7 +525,10 @@ class GPEngineV52B:
         for ind in population:
             if ind.fitness is None or ind.fitness < -900:
                 continue
-            sig = getattr(ind, '_sig', '') or canonical_key(ind.tree.body)
+            # [清理] 2026-10-08（包袱清理）：`_sig` 死兜底 → `signature`。
+            #   `Individual._sig` 从不被赋值 ⇒ `getattr(ind,'_sig','')` 恒为 ''，
+            #   删掉它后语义不变（个体在 from_expr/生成路径上必带 `signature`）。
+            sig = getattr(ind, 'signature', '') or canonical_key(ind.tree.body)
             record = ExpressionRecord(
                 signature=sig,
                 expression=expr_str(ind.tree),
