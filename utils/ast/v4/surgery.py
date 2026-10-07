@@ -13,9 +13,18 @@ utils/ast/v4/surgery.py — IR 手术原语（纯函数 · 路径寻址 · 全�
   ③ **无函数名位**: Call.name 是 str 字段，v3「Call.func 名称位不可换」
     护栏在 v4 结构性不需要
 
-护栏（继承 v3 语义）: 标量参数位只接受数值 Const（bool 不算）——
-`replace` 命中参数位且 new 非数值 Const 时返回原树（False 语义改为
-返回 None，见各函数 docstring）。
+护栏（**2026-10-08 扩展**，原为"只接受数值 Const"）: 标量参数位只接受
+**该槽声明合法**的 Const —— 数值槽收数值（按 int/float 与值域校验），
+**枚举槽（bool/str）收 choices 成员**。`replace` 命中参数位且 new 不合法时
+返回 None（v3 的 False 语义改为 None，见各函数 docstring）。
+
+  为何扩展：原护栏（继承 v3 "数值 Const（bool 不算）"）使**枚举槽根本无法
+  被写入** —— 造树侧 `SampleSpace` 能产出 `Const(True)`，`replace` 却一律拒绝
+  ⇒ GP 的参数变异**永远改不动 `cs_normalize(x, True/False)` 这类枚举维度**，
+  而 v3 自 2026-10-07 起已把 enum 做成一等槽类型（"让 GP 主动搜枚举维度"）。
+  实测触发者：首个真实消费端 gp/v53 的 `_mutate_param`。
+  收窄侧未变：非 Const（子树/变量）一律拒；值不合法（枚举外成员、int 槽给
+  float、越硬域）同样拒。
 
 Path 寻址约定: 根 = ()；Call 的第 i 个实参 = path + (i,)。
 sites/param_sites 返回 Path 列表（确定性顺序: 左→右 DFS）。
@@ -143,33 +152,70 @@ def param_sites(tree: Node, space=None) -> List[Tuple[Path, int]]:
 # ============================================================
 
 def _is_numeric_const(node: Node) -> bool:
+    """数值常量判定（bool 不算）—— `simplify` 的单位元/自反规则用。"""
     return isinstance(node, Const) and isinstance(node.value, (int, float)) \
         and not isinstance(node.value, bool)
 
 
-def _is_param_position(tree: Node, path: Path) -> bool:
-    """path 是否落在某 Call 的标量槽位（需注册表）。"""
+def _param_slot(tree: Node, path: Path):
+    """path 落点若在某 Call 的标量槽位 → 返回 (parent_call, spec, slot)，
+    否则 None（含根路径 / 数据位 / 非法路径）。"""
     if not path:
-        return False
+        return None
     from .registry import CALLABLES
     parent, idx = _parent_of(tree, path)
     if parent is None:
-        return False
+        return None
     spec = CALLABLES.get(parent.name)
-    return spec is not None and idx >= spec.data_args
+    if spec is None or idx < spec.data_args:
+        return None
+    slot_idx = idx - spec.data_args
+    if slot_idx >= len(spec.slots):
+        return None
+    return parent, spec, spec.slots[slot_idx]
+
+
+def _is_param_position(tree: Node, path: Path) -> bool:
+    """path 是否落在某 Call 的标量槽位（需注册表）。"""
+    return _param_slot(tree, path) is not None
+
+
+def _coerce_param_const(spec, slot, new: Node) -> Optional[Const]:
+    """把候选 new 校准为该标量槽的合法常量。
+
+    [新增] 2026-10-08：替换"只接受数值 Const"的旧护栏（见模块 docstring 的
+    "为何扩展"）。合法 = Const **且**通过 `validate_slot`（类型 + 值域/枚举
+    成员 + 归一化）。返回**归一化后的 Const**（如枚举槽的 `0/1` → `False/True`），
+    非法返回 None。归一化保持树内常量的 canonical 形态（与 parse 期一致）。
+    """
+    if not isinstance(new, Const):
+        return None
+    from .registry import validate_slot
+    try:
+        norm = validate_slot(value=new.value, slot=slot,
+                             func_name=spec.name, param_name=slot.name)
+    except Exception:
+        return None                       # 不合法 → 拒绝（明确，不静默改写）
+    return Const(value=norm)
 
 
 def replace(tree: Node, path: Path, new: Node, *,
             guard: Optional[Guard] = None) -> Optional[Node]:
     """把 path 处子树替换为 new，返回新树；被护栏拒绝返回 None。
 
-    护栏（继承 v3 三道）:
-      ① 标量参数位只接受数值 Const（bool 不算）
+    护栏（v4 口径）:
+      ① 标量参数位只接受**该槽声明合法**的 Const（数值槽收数值、枚举槽收
+         choices 成员）；非 Const 或不合法值 → 返回 None
       ② guard(parent_call, arg_index) 返回 True = 禁止（消费端自定义，
         如「深度已满的位不再加子树」）
     """
-    if _is_param_position(tree, path) and not _is_numeric_const(new):
-        return None
+    hit = _param_slot(tree, path)
+    if hit is not None:
+        _, spec, slot = hit
+        coerced = _coerce_param_const(spec, slot, new)
+        if coerced is None:
+            return None
+        new = coerced
     if guard is not None and path:
         parent, idx = _parent_of(tree, path)
         if parent is not None and guard(parent, idx):
@@ -189,12 +235,18 @@ def prune(tree: Node, path: Path, terminal: Optional[Node] = None) -> Node:
     """剪枝: 把 path 子树替换为终端节点（默认 Var('CLOSE')）。
 
     terminal 为 None 时取 Var('CLOSE')（v4 的 GP 缺省嫁接终端与 v3 造树
-    默认一致）；标量位剪枝请显式给 Const（参数位只收数值 Const）。
+    默认一致）；标量位剪枝请显式给**该槽合法**的 Const（2026-10-08 起枚举槽
+    也接受其 choices 成员常量，见模块 docstring）。
     """
     if terminal is None:
         terminal = Var(name='CLOSE')
-    if _is_param_position(tree, path) and not _is_numeric_const(terminal):
-        raise DSLError("参数位剪枝只接受数值 Const 终端")
+    hit = _param_slot(tree, path)
+    if hit is not None:
+        _, spec, slot = hit
+        coerced = _coerce_param_const(spec, slot, terminal)
+        if coerced is None:
+            raise DSLError("参数位剪枝只接受该槽声明合法的 Const 终端")
+        terminal = coerced
     return _rebuild(tree, path, terminal)
 
 

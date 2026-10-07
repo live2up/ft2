@@ -1,0 +1,302 @@
+# utils/ast/v4 — 消费手册（主线引擎 · frozen IR · 原生采样）
+
+> **版本 v4 | 更新 2026-10-08（gpv53 波一）**
+> 本文是 **v4 的消费面手册**。目录级导航（三轨边界 / surgery.py 缺口 / 版本路由）见
+> `../AI.md`；v2 手册见 `../v2/AI.md`。
+> 行为一律以本目录当前代码为准；**本文不写死计数**（原语数 / 出口名数）——
+> 出口名单由 `__init__.CONTRACT_CALLS` / `CONTRACT_DECLS` 锁定，计数由守卫测试保证。
+
+---
+
+## 1. 定位与版本状态
+
+| | `utils/ast/v2` | `utils/ast/v3` | `utils/ast/v4` |
+|---|---|---|---|
+| 定位 | 冻结保留（parity 红线） | parity 锚（停更转维护） | **主线** |
+| 树类型 | `ast.Expression` | `ast.Expression` | **自有 frozen IR**（`Var/Const/Call/Hole`） |
+| 手术 | `surgery.py` 私有名 | `v3/node_ops.py`（就地改，返回 bool） | **`v4/surgery.py`**（纯函数 + 路径寻址，返回新树） |
+| 声明 | `FunctionSpec` 可变 | frozen dataclass + `SearchSpace` 六出口 | frozen dataclass + `ScopeFacts` + **`SampleSpace`** |
+
+- **新代码一律经顶层**：`from utils.ast.v4 import ...`（`v4/<子模块>` 属内部实现，随版本变动）。
+- **v2 不触碰**（含注释）；**v3 不动**（parity 锚）。
+- `core/`（`utils/ast/core`）是版本中立资产层（numba 内核 + 原语声明数据 + 宏数据）：
+  **引擎可换代，原语不换代**。新增原语改 `core/declarations.py`，对 v3/v4 同时生效。
+- v4 硬边界 **C4 零外依赖**：v4 只 import `utils/ast/core` + 包内，**不 import**
+  `utils/ast/constraints.py` / `signature.py` / `surgery.py`（同级顶层件），
+  也不 import gp/mcts/factor/signals/search。
+
+---
+
+## 2. 契约面（消费端只需要这些）
+
+`utils/ast/v4/__init__.py` 的两张表 + `__all__` 由守卫测试
+（`regression_test.py::test_contract_face_frozen`）**增删皆红**：
+
+| 表 | 语义 | 带宽约束 |
+|---|---|---|
+| `CONTRACT_CALLS` | **调用面**：消费者直接调用的能力 | 26±4（守卫断言） |
+| `CONTRACT_DECLS` | **声明面**：IR 数据类型 + **算子名词汇** + 错误族 + 注册入口 | 随声明/错误/算子词汇演进，不入带宽统计 |
+
+> **两处"首个真实消费端"补入**（2026-10-08，gp/v53 波二 —— 判据 = 方案 §7 R-d
+> "每个能力绑定一个真实消费方才启用"）：
+> · `get`（调用面）：路径寻址是"**取 + 换**"一对，只有 `replace` 无法让消费端
+>   检视/筛选位点（v53 变异要按位点节点的类型与算子名分流）。
+> · **算子名词汇**（声明面）：`BINOP_NAMES` / `UNARY_NAMES` / `CMP_NAMES` /
+>   `BOOL_NAMES` / `IF_NAME`。造树必须知道每类运算符的**名字与元数**；不发布则
+>   引擎只能自己复制一份等价常量表（双源漂移：v4 新增算子时引擎静默失配）。
+
+**被移出 `__all__` 的名字没有删除**，仍在子模块可直接取：
+
+```python
+from utils.ast.v4.ir import Hole, children, is_operator, PRECEDENCE   # IR 内部事实
+from utils.ast.v4.parse import get_variables, get_functions           # 自省工具
+from utils.ast.v4.registry import FUNC_CATEGORIES, FuncSpec, Slot     # 注册表视图/类型
+from utils.ast.v4.compile import cross_sectional_rank, compile_expr   # 编译中间件
+```
+
+> 判据：**"谁会调用它"**。有真实消费方的进契约面；纯实现件留子模块。
+> 新增出口必须先有消费方（避免《astv4方案.md》§7 R-d"为想象中的需求过度建设"）。
+
+---
+
+## 3. 快速上手
+
+```python
+import sys; sys.path.insert(0, r'd:\01-Doc\Quant\ft2')
+from utils.ast.v4 import AstExpression, eval_panel, SampleSpace, make_var
+import random
+
+data = {'CLOSE': ..., 'VOLUME': ...}          # {变量: ndarray}，2D=(T,N) 面板
+
+# ── 求值 ──
+f = AstExpression('cs_rank(ts_roc(CLOSE, 20))')
+panel = f.evaluate_panel(data, ranked=True)    # 2D 面板（cs_* 需 2D）
+series = AstExpression('ts_mean(CLOSE, 20)').evaluate(data)   # 1D 单品种
+
+# ── 造树 / 采样（GP v53 / MCTS v3 共用）──
+sp = SampleSpace({'ts_rank': 3.0, 'ts_mean': 1.0}, variables={'CLOSE', 'VOLUME'})
+rng = random.Random(42)
+call = sp.build_call('ts_rank', rng, subtree=lambda: make_var('VOLUME'))
+print(call)                                    # Call(name='ts_rank', args=(...))
+```
+
+---
+
+## 4. IR 表示
+
+```python
+Var(name: str)                     # 变量（按书写形态存储；大写归一在求值/签名期）
+Const(value: object)               # int | float | bool | str（bool/str 只来自 enum 槽）
+Call(name: str, args: Tuple[Node, ...])
+Hole(hint: str = '')               # D4=① 一期仅预留：parse 不产生、求值遇之即拒
+```
+
+- **全部 `frozen=True`**，构造期预算 `_hash` ⇒ 可哈希、可共享、**手术零深拷贝**。
+- `Call` **没有 func 字段**（函数名是 `name: str`），实参**只有位置形态**
+  （关键字在 lowering 期归位）。
+- **数据位与标量槽都是 `args` 的位置项**，由 `FuncSpec.data_args` 划分
+  （下标 `>= data_args` 即标量槽）。
+- **算子是归约的**：`+ - * / // % **`、比较、`and/or/not`、三元全部 lowering 成
+  `Call('__op_add' …)`（名字见 `ir.BINOP_NAMES/UNARY_NAMES/CMP_NAMES/BOOL_NAMES/IF_NAME`）。
+  `__op_` 前缀使该名字空间**构造上**不与任何原语/宏撞名（注册闸 `is_operator` 双保险）。
+- 遍历/事实：`walk`（DFS 左→右）、`depth`（叶=1）、`node_count`（**口径 ≠ v3 ast.walk**：
+  无 op/ctx 辅助节点，约为其一半）、`same`（结构判等，`1 == 1.0` 判等）。
+
+---
+
+## 5. 手术面（`v4/surgery.py`，纯函数 + 路径寻址）
+
+`Path = Tuple[int, ...]`：根 = `()`，`Call` 的第 i 个实参 = `path + (i,)`。
+
+| 出口 | 语义 |
+|---|---|
+| `get(tree, path)` | 取路径处子树 |
+| `sites(tree, mode='any')` | 可替换位点路径（`any`/`value`/`bool`；**参数位不排除**，由 replace 护栏兜底） |
+| `param_sites(tree, space=None)` | 标量参数位 `(path, 槽序号0基)`；**宏整块不透明** |
+| `replace(tree, path, new, *, guard=None)` | 返回新树；被护栏拒绝返回 **`None`** |
+| `swap / prune / mask / simplify` | 交换 / 剪枝（终端默认 `Var('CLOSE')`）/ 掩码为 `Hole` / 恒等化简 |
+
+护栏（**2026-10-08 扩展**）：**标量参数位只接受"该槽声明合法"的 Const**
+（数值槽收数值、按 int/float 与值域校验；**枚举槽收 `choices` 成员**，如
+`cs_normalize(x, True/False)`；写入时按 `validate_slot` 归一化，`0/1` → `False/True`）。
+非 `Const`（子树/变量）与不合法的值一律拒（`replace` 返回 `None`、`prune` 抛错）；
+`mask` 参数位直接抛错。`guard(parent_call, arg_index)` 供消费端注入"深度已满不加子树"类策略。
+
+> **为何扩展**：原护栏"只接受数值 Const（bool 不算）"使**枚举槽根本无法被写入** ——
+> 造树侧 `SampleSpace` 能产出 `Const(True)`，`replace` 却一律拒绝 ⇒ GP 的参数变异
+> 永远改不动枚举维度，而 v3 自 2026-10-07 起已把 enum 做成一等槽类型
+> （"让 GP 主动搜枚举维度"）。触发者 = 首个真实消费端 gp/v53 的 `_mutate_param`。
+
+> **与 v3 `node_ops` 的三处结构差异**：① 纯函数返回新树（v3 就地改、返回 bool）
+> ② 路径寻址（v3 按对象身份） ③ 无"函数名位不可换"护栏（IR 里函数名是 str 字段，
+> 结构性不需要）。**消费端不需要 `deepcopy`、不需要 `fix_missing_locations`。**
+
+---
+
+## 6. 采样层 `SampleSpace`（v4 内新增，GP v53 / MCTS v3 共用）
+
+```python
+SampleSpace(functions, *, variables=None, facts=None, allow_diagnostics=False)
+#   functions: Mapping[str, float] → 键=函数名、值=**默认采样权重**（范围解析产物可直接用）
+#            | Iterable[str]      → 仅函数名集（等权）
+#            | None              → 全部已注册函数（排除 diagnostic）
+#   facts:     可选的已建 ScopeFacts（复用，避免重复读注册表）；给出时以它为准
+```
+
+出口：
+
+| 出口 | 说明 |
+|---|---|
+| `sample_function(rng, *, weights=None)` | 采一个函数名（权重缺省用构造期 Mapping） |
+| `sample_params(name, rng)` | 采全部标量槽 → **原值**列表（int/float/bool/str 按槽类型） |
+| `resample_slot(name, slot, rng)` | 重采**单个**槽（其他槽不动、不耗 rng） |
+| `sample_call(name, rng, *, subtree=None)` | 实参**元组**（IR 节点）；`subtree` 注入深度策略 |
+| `build_call(name, rng, *, subtree=None)` | 完整 `Call` |
+| `arity / slots / siblings / check_call` | 事实查询，委托 `ScopeFacts` |
+| `slot_const(slot, value)`（模块函数） | 值 → IR 常量；**enum 槽直接 `Const(value)` 保留原值类型** |
+
+**边界（务必按此理解）**：本层只做 "事实 + rng → IR"。**不做**范围解析
+（`ScopeSpec → 函数名+权重` 仍留 `utils/ast/constraints.py`，由引擎侧调用）、
+**不做**形状层权重、**不做**深度预算（深度策略经 `subtree` 回调注入）。
+故它**不含 GP 专有语义**，MCTS v3 可直接复用。
+
+---
+
+## 7. 求值
+
+| 出口 | 说明 |
+|---|---|
+| `eval_panel(tree, data, *, ranked=False, strict=False)` | 面板求值唯一入口（1D/2D 自动分流） |
+| `evaluate(tree, data)` | 1D 直接求值（表达式不得含 `cs_*`） |
+
+- 面板格式 `dict[str, ndarray]`，值按 `np.asarray(float)`（键转大写）；**2D = (T, N)**。
+- `cs_*` 在**编译期**提升（IR 纯函数改写 + 注入解析列），不逐次改写树。
+- `ranked=True`：剥最外层 `cs_rank` 后求值、末尾补截面排名（供「裸因子值 + 引擎统一排名」的调用方）。
+- **数值语义 = `core` 内核**，引擎换代不改任何内核数值（红线 1）。
+
+---
+
+## 8. 签名
+
+- `canonical_key(node) -> str`：宏先展开、`Var` 大写、`Const` 按 float、
+  `Call` 为 `name(k1,k2)`，`COMMUTATIVE_OPS`（add/mul/eq/ne/and/or）先排序。
+- `subtree_keys(tree, *, min_depth=2, max_depth=4) -> Dict[str, int]`：频繁子树监控原料。
+- **键形与 v3 不同**（v4 = `add(k1,k2)`，v3 = `(Add:k1|k2)`）⇒ **不可与 v3 存量键逐字互换**。
+  v4 只出"原料 + 一个默认键"，**去重口径族由消费侧组装**（D8=①）。
+
+---
+
+## 9. 事实面 `ScopeFacts`
+
+```python
+ScopeFacts(functions=None, variables=None, allow_diagnostics=False)
+#   .functions: Dict[str, FuncSpec]      .variables: Optional[frozenset]
+#   arity(name) / slots(name) / siblings(name, *, exclude_self=True)
+#   check_call(name, n) / violations(tree) / check(tree)   ← 有违约抛 ScopeError
+```
+
+- **只有事实，没有采样、没有 rng**（采样见 §6）。
+- `functions=None` ⇒ 全部已注册函数（默认排除 `diagnostic` 类）。
+- `violations` 静态扫树：函数白名单 / 变量闭集 / arity 三类违约一并返回。
+  **[修复] 2026-10-08 波二**：**跳过归约算子**（`__op_add` 等）—— 原实现把算子 Call
+  与注册原语同等对待 ⇒ 任何含运算符的表达式都被误报 `函数 '__op_add' 越界`
+  （实测 `violations(parse_expression('CLOSE + 1'))` 非空），使该闸对 GP 的验证侧
+  **全量误报**（闸不可用 = 与"静默算错"同果）。
+
+---
+
+## 10. 多视图投影（R7）
+
+| 出口 | 产物 |
+|---|---|
+| `expr_str(node)` | DSL 字符串（人 / LLM / 存量资产 / parity 基线） |
+| `to_tokens(node)` | 全括号前缀 token 序列（规范序列化；缓存键载体；无中缀歧义） |
+| `to_ast(node)` | `ast.Expression`（过渡期互操作 / 与 v2·v3 对拍） |
+
+> **[修复] 2026-10-08 波一/波二**：`to_ast` 与 `expr_str` 的**五处**算子投影缺陷已修
+> （同源根因：映射表/判据用**裸名** `'add'/'not'/'pow'`，而 IR 内部名带 `__op_` 前缀）：
+> ① 含算子即 `KeyError`；② `and` 静默变 `or`；③ `not` 投影成内部名 `Call`；
+> ④ `(a ** b) ** c` 丢失括号被打印成右结合（**语义静默改变**）；
+> ⑤ **嵌套比较** `(a < b) < c` 被打印成 `a < b < c`（链式比较），而 parse 明确拒绝
+> ⇒ 产物**不可回收**（GP 造树可产出该形态；落盘/接力/日志全失效）。
+> `to_ast` 另补 `fix_missing_locations`（原产物无 `lineno`，`compile()` 直接报错）。
+> 回归覆盖见 `regression_test.py` 的 **G 组**。
+
+---
+
+## 11. 范围解析不在 v4
+
+`ScopeSpec` / `resolve_scope` / `weights_to_scope_spec` / `ConstraintManager`
+在 `utils/ast/constraints.py`（**跨版本共用件，默认锚仍是 v2 事实源**）。
+新一代引擎按注入缝解析：
+
+```python
+from utils.ast.constraints import resolve_scope, weights_to_scope_spec
+from utils.ast.v4.registry import CALLABLES, FUNC_CATEGORIES
+from utils.ast.core import VALID_FUNC_CATEGORIES
+
+spec = weights_to_scope_spec(weights, variables=var_allowlist)
+resolved = resolve_scope(spec, func_registry=CALLABLES,
+                         func_categories=FUNC_CATEGORIES,
+                         valid_categories=VALID_FUNC_CATEGORIES)
+# → 展平为 {函数名: 权重} 后喂 SampleSpace
+```
+
+> 这样 v4 保持 C4 零外依赖（不 import constraints），而范围语义仍只有一处实现。
+
+---
+
+## 12. 决策偏离登记（原方案 D7=① 被改写）
+
+- **原方案**：D7=① —— 事实留引擎（`ScopeFacts`）、**采样策略逐出引擎**落
+  `utils/search`（配套 Y2：采样器直读 `core` 声明）。
+- **现状（用户 2026-10-08 拍板）**：采样落 **v4 内**（`space.py` / `SampleSpace`）。
+  理由：改动集中、上手快，且 v4 当时**零消费端**，接口可自由塑形。
+- **代价与缓解**：
+  - 代价：v4 的 **C3「引擎零策略」口径要重新表述** —— 见 §6 的"边界"段。
+  - 缓解：接口做成"纯事实 + rng → IR"，**不含 GP 专有语义**；未来 MCTS v3 直接复用。
+- **连带认定**：原方案 **Y4**（rng 顺序逐行对齐 `_build_call_args`）**作废**，
+  改为下面的版本切点声明。
+
+---
+
+## 13. 版本切点声明（采样 rng 顺序 · 断代）
+
+`SampleSpace.sample_call(name, rng, subtree)` 的 **rng 消耗顺序固定为 v4 基线**，
+**改动即破坏性变更**：
+
+1. `data_vars` 固定变量：**不耗 rng**；
+2. 数据位（无 `data_vars` 时）：按位序逐个调 `subtree()`（其内部消耗由回调决定）；
+3. 标量槽：按 `spec.slots` **槽序**每槽一次（enum→`choice` / pool→`choice` /
+   int→`randint` / float→`uniform`）。
+
+`sample_function` 单独消耗一次；`resample_slot` 只消耗该槽的一次。
+
+**验收口径**：v53 自身**同 seed 可复现** + 语义正确（**不与 v52b/v3 同 seed 逐位复现**）。
+
+---
+
+## 14. 回归与验收
+
+```bash
+OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 python -m pytest utils/ast/v4/regression_test.py -q
+OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 python utils/ast/v4/regression_test.py
+```
+
+用例组：A 求值 parity（v3↔v4）· B round-trip + 跨引擎字符串 parity · B2 严格参数/枚举槽 ·
+C 契约闸 · D 事实面 · E 签名 · F 手术冒烟 · **G 投影（printer）** ·
+**H 采样层** · **I 契约面冻结**（末三组为 2026-10-08 波一新增）。
+
+---
+
+## 15. 常见坑
+
+1. **`replace` 被护栏拒绝返回 `None`**（v3 是返回 `False`）—— 别把 `None` 当"原树"用。
+2. **标量位只收数值 `Const`**：想让参数位放枚举/子树，`replace` 会静默拒绝（返回 `None`）；
+   枚举槽必须 `Const(value=...)` 直造，**不能走 `make_const`**（它 `float(value)`，遇 str 抛错）。
+3. **`node_count` 口径 ≠ v3**：IR 无 op/ctx 辅助节点，约为 v3 的一半。跨引擎比结构规模时注意。
+4. **`canonical_key` 键形 ≠ v3**：不能与 v3 存量签名混用同一去重表。
+5. **`Hole` 不可求值**：`compile` 遇之即拒（一期仅预留类型）。
+6. **`expr_str` 失败静默返回 `'<invalid>'`**（与 v3 同口径）—— 需要"必须成功"时用 `to_tokens` 或自查。
+7. **v4 不 import `constraints.py`**：想把 `ScopeSpec` 直接塞给 `SampleSpace` 会被 C4 硬边界挡住；
+   先解析成 `{函数名: 权重}`。

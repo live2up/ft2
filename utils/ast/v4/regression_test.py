@@ -29,6 +29,9 @@
   D. 事实面          arity / siblings / violations（ScopeFacts ↔ SearchSpace）
   E. 签名            交换律稳定 / 非交换律区分 / 宏≡手写展开式键等价
   F. 手术面冒烟      sites / param_sites / replace（路径寻址）/ simplify
+  G. 投影（printer）  to_ast 全算子往返 + 布尔/否定不反转 + 幂结合性（2026-10-08 波一）
+  H. 采样层            SampleSpace 槽类型/枚举原值/同 seed 复现/权重/重采样（2026-10-08 波一）
+  I. 契约面冻结        __all__ ≡ CONTRACT_CALLS ∪ CONTRACT_DECLS，调用面带 26±4 守卫
 """
 import sys
 
@@ -270,6 +273,26 @@ def test_facts_arity_siblings_match_v3():
     assert sf4.siblings('ts_mean') == sp3.siblings('ts_mean')
 
 
+def test_facts_violations_skip_operators():
+    """算子 lowering 成 Call 后**不得**被误判为"函数越界"。
+
+    [新增] 2026-10-08 波一：v4 把 `+ - * / ** / 比较 / and or not / 三元` 全部
+    lowering 成 `Call('__op_*')`，而它们不是注册原语。原 `violations` 不区分
+    算子与原语 ⇒ 任何含运算符的表达式全量误报（实测 `CLOSE + 1` 即报
+    `函数 '__op_add' 越界`），使该闸对 GP v53 验证侧不可用。
+    """
+    sf = v4.ScopeFacts()
+    for e in ('CLOSE + 1', 'CLOSE > 1 and OPEN > 1', 'not (CLOSE > 1)',
+              '-CLOSE * (HIGH - LOW)', 'ts_mean(CLOSE, 20) if CLOSE > 1 else 0',
+              'CLOSE ** 2'):
+        bad = sf.violations(v4.parse_expression(e))
+        assert bad == [], f'{e} 被误报越界: {bad}'
+    # 变量闭集仍要正常报（修复不得削弱真违约的检出）
+    bad2 = v4.ScopeFacts(variables={'VOLUME'}).violations(
+        v4.parse_expression('ts_mean(CLOSE, 20) + 1'))
+    assert bad2, '真违约（CLOSE 越出变量闭集）应被检出'
+
+
 def test_facts_violations_match_v3():
     """变量闭集：ts_mean(CLOSE, 20) 在 variables={'VOLUME'} 下两侧同报越界。"""
     v4.register_variable('ZZTEST', '自定义')
@@ -305,6 +328,32 @@ def test_signature_commutative_and_macro_equivalence():
 # F. 手术面冒烟（v4 路径寻址纯函数手术）
 # ============================================================
 
+def test_surgery_param_guard_accepts_slot_legal_consts():
+    """参数位护栏 = "**该槽声明合法**"（2026-10-08 扩展：枚举槽可写入）。
+
+    原护栏是"只接受数值 `Const`（bool 不算）"—— 后果是**枚举槽根本无法被写入**：
+    造树侧 `SampleSpace` 能产出 `Const(True)`，`replace` 却一律拒绝 ⇒ GP 的参数
+    变异永远改不动 `cs_normalize(x, True/False)` 这类枚举维度，而 v3 自 2026-10-07
+    起已把 enum 做成一等槽类型（"让 GP 主动搜枚举维度"）。
+    """
+    # 注：根路径 = ()，Call 的第 i 个实参 = (i,) ⇒ 平铺调用的标量槽在 (1,)
+    f = v4.AstExpression('cs_normalize(CLOSE, True)')
+    # ① 枚举槽：合法成员可写入（含 0/1 → False/True 归一化）
+    g = f.replace((1,), v4.Const(value=False))
+    assert g is not None and g.expr == 'cs_normalize(CLOSE, False)', g
+    g2 = f.replace((1,), v4.Const(value=0))
+    assert g2 is not None and g2.expr == 'cs_normalize(CLOSE, False)', g2
+    # ② 枚举槽：choices 外成员仍拒
+    assert f.replace((1,), v4.Const(value='bogus')) is None
+    # ③ 数值槽：子树仍拒 / int 槽拒 float / 越界仍拒
+    m = v4.AstExpression('ts_mean(CLOSE, 20)')
+    assert m.replace((1,), v4.make_var('VOLUME')) is None, '参数位不得放子树'
+    assert m.replace((1,), v4.Const(value=2.5)) is None, 'int 槽不得收 float'
+    assert m.replace((1,), v4.Const(value=0)) is None, '窗口 < 1 应拒'
+    ok = m.replace((1,), v4.Const(value=30))
+    assert ok is not None and '30' in ok.expr, ok
+
+
 def test_surgery_sites_param_sites_replace_simplify():
     f = v4.AstExpression('ts_mean(CLOSE, 20) + 1')
     assert len(f.sites()) >= 3
@@ -321,6 +370,164 @@ def test_surgery_sites_param_sites_replace_simplify():
     assert s2.expr == 'CLOSE', s2.expr
     s3 = v4.AstExpression('CLOSE - CLOSE').simplify()
     assert s3.expr == '0', s3.expr
+
+
+# ============================================================
+# G. 投影（printer）—— to_ast / expr_str 的算子还原（2026-10-08 波一新增）
+# ============================================================
+# 背景：printer 的四处算子投影缺陷（裸名 vs `__op_` 前缀漂移）此前**未被任何
+#   用例覆盖**（原 parity 清单不含嵌套 `**`、不调 to_ast），故"存在但坏"。
+#   本组把该投影纳入红线：to_ast 全算子可用 + 布尔/否定不静默反转 + 幂结合性
+#   往返结构等价。
+
+_PRINTER_EXPRS = EXPRS_PANEL + [
+    '(CLOSE ** 2) ** 3', 'CLOSE ** (2 ** 3)', 'CLOSE ** 2 ** 3',
+    '-CLOSE ** 2', 'CLOSE - (OPEN - HIGH)', 'not CLOSE > 1',
+    '(CLOSE + OPEN) * (HIGH - LOW)', 'CLOSE < OPEN or CLOSE > HIGH',
+]
+
+
+def test_printer_to_ast_roundtrip_all_operators():
+    """`to_ast` 必须覆盖全部归约算子（原实现含算子即 KeyError），且可编译。
+
+    判据：to_ast 往返后回到 v4 求值必须同值（算子还原正确）；并显式 `compile()`
+    一次，锁住 `fix_missing_locations` 带来的"投影可用"。
+    """
+    import ast as _ast
+    for e in _PRINTER_EXPRS:
+        tree = v4.parse_expression(e)
+        py = v4.to_ast(tree)                       # 原实现此处对含算子表达式抛 KeyError
+        compile(py, '<v4printer>', 'eval')         # 无 lineno 时编译报错（波一修复点）
+        s = _ast.unparse(py)
+        r_ref = v4.eval_panel(tree, DATA2D, ranked=True)
+        r_rt = v4.eval_panel(v4.parse_expression(s), DATA2D, ranked=True)
+        assert _eq_nan(r_ref, r_rt), f'to_ast 往返不同值: {e} -> {s}'
+
+
+def test_printer_boolean_and_negation_not_reversed():
+    """`and` 不得静默变 `or`；`not` 不得投影成内部名 Call。"""
+    import ast as _ast
+    s_and = _ast.unparse(v4.to_ast(v4.parse_expression('CLOSE > 1 and OPEN > 1')))
+    assert ' and ' in s_and, f'and 被静默改写: {s_and}'
+    s_or = _ast.unparse(v4.to_ast(v4.parse_expression('CLOSE > 1 or OPEN > 1')))
+    assert ' or ' in s_or, s_or
+    s_not = _ast.unparse(v4.to_ast(v4.parse_expression('not (CLOSE > 1)')))
+    assert s_not.strip().startswith('not '), f'not 投影错误: {s_not}'
+    assert '__op_' not in s_not, f'内部算子名泄漏到投影: {s_not}'
+
+
+def test_printer_nested_comparison_parenthesized():
+    """嵌套比较必须加括号 —— 否则打印成 `a < b < c`，被 parse 明确拒绝。
+
+    [新增] 2026-10-08 波二（首个真实消费端暴露的第四类投影缺陷）：GP 造树可产出
+    `__op_lt(__op_lt(a,b), c)` 这类嵌套比较（DSL 表面语法不可写），原 `expr_str`
+    按同优先级不加括号 ⇒ 产物是链式比较、**不可回收**（落盘/接力/日志全失效）。
+    """
+    for e in ('(CLOSE > 1) > 0', '(CLOSE < OPEN) < VOLUME'):
+        n1 = v4.parse_expression(e)
+        s = v4.expr_str(n1)
+        assert v4.same(n1, v4.parse_expression(s)), f'{e} -> {s}'
+    # 直接构造 DSL 不可写的嵌套比较（GP 侧形态），同样必须可回收
+    nested = v4.Call(name='__op_lt', args=(
+        v4.Call(name='__op_lt', args=(v4.make_var('CLOSE'),
+                                      v4.Const(value=1.0))),
+        v4.Const(value=2.0)))
+    s = v4.expr_str(nested)
+    assert v4.same(nested, v4.parse_expression(s)), s
+
+
+def test_printer_pow_associativity_roundtrip():
+    """幂运算结合性：左嵌套 `(a**b)**c` 打印后重解析必须仍为左嵌套。"""
+    for e in ('(CLOSE ** 2) ** 3', 'CLOSE ** (2 ** 3)', 'CLOSE ** 2 ** 3'):
+        n1 = v4.parse_expression(e)
+        s = v4.expr_str(n1)
+        assert v4.same(n1, v4.parse_expression(s)), f'幂结合性丢失: {e} -> {s}'
+
+
+# ============================================================
+# H. 采样层（SampleSpace —— v4 内新增，GP v53 / MCTS v3 共用）
+# ============================================================
+
+def test_sample_space_slot_types_and_facts():
+    """按槽类型产出常量（int/float/enum 原值），且产物过事实面（arity/变量闭集）。"""
+    import random
+    sp = v4.SampleSpace({'ts_rank': 1.0, 'cs_normalize': 1.0,
+                         'cs_quantile': 1.0, 'ts_mean': 1.0},
+                        variables={'CLOSE', 'AMOUNT'})
+    rng = random.Random(0)
+    c = sp.build_call('ts_rank', rng, subtree=lambda: v4.make_var('AMOUNT'))
+    assert isinstance(c, v4.Call) and c.name == 'ts_rank'
+    assert isinstance(c.args[1].value, int), type(c.args[1].value)
+    cb = sp.build_call('cs_normalize', rng)          # enum(bool) 槽
+    assert isinstance(cb.args[1].value, bool), type(cb.args[1].value)
+    cq = sp.build_call('cs_quantile', rng)           # float 槽 + enum(str) 槽
+    assert isinstance(cq.args[1].value, float), type(cq.args[1].value)
+    assert cq.args[2].value in ('linear', 'lower', 'higher', 'nearest',
+                                'midpoint'), cq.args[2]
+    for t in (c, cb, cq):
+        assert sp.facts.violations(t) == [], (v4.expr_str(t),
+                                              sp.facts.violations(t))
+
+
+def test_sample_space_reproducible_same_seed():
+    """同一 seed 两次采样逐位一致（断代后的复现口径：v53 自身可复现）。"""
+    import random
+    sp = v4.SampleSpace({'ts_rank': 1.0, 'cs_quantile': 1.0})
+
+    def run(seed):
+        r = random.Random(seed)
+        return [sp.build_call(n, r) for n in ('ts_rank', 'cs_quantile')]
+
+    assert run(5) == run(5), '同 seed 采样不可复现'
+
+
+def test_sample_space_weights_and_resample():
+    """构造期 Mapping 作为默认权重；`resample_slot` 只动指定槽。"""
+    import random
+    sp = v4.SampleSpace({'ts_rank': 3.0, 'ts_mean': 1.0})
+    assert 'ts_rank' in {sp.sample_function(random.Random(i)) for i in range(40)}
+    v = sp.resample_slot('ts_mean', 0, random.Random(1))
+    assert 1 <= float(v) <= 200, v
+    # 越界槽号必须明确报错（不静默）
+    try:
+        sp.resample_slot('ts_rank', 9, random.Random(1))
+        raise AssertionError('越界槽号未被拒')
+    except AssertionError:
+        raise
+    except Exception:
+        pass
+
+
+# ============================================================
+# I. 契约面冻结（2026-10-08 波一：69 → 收窄，增删皆红）
+# ============================================================
+
+def test_contract_face_frozen():
+    """`__all__` 必须恰为 `CONTRACT_CALLS ∪ CONTRACT_DECLS`，调用面落在 26±4。
+
+    [新增] 2026-10-08 波一的收窄是"零破坏"的（当时全库 `utils.ast.v4` 零消费端），
+    但**零破坏只在收窄那一刻成立** —— 之后任何新增出口都会重新膨胀。本用例把
+    名单固化为红线：增一个、删一个、改名一个都会红（对应 AGENTS.md「契约面
+    守卫测试，增删皆红」）。
+    """
+    calls, decls = v4.CONTRACT_CALLS, v4.CONTRACT_DECLS
+    assert len(set(calls)) == len(calls), 'CONTRACT_CALLS 含重复名'
+    assert len(set(decls)) == len(decls), 'CONTRACT_DECLS 含重复名'
+    assert not (set(calls) & set(decls)), '两张契约面表不得重叠'
+    # ① __all__ 恰为两表之并（增删皆红）
+    # [注] 必须显式括号：集合 `|` 与 `-` 的优先级继承自位运算（`-` 更紧），
+    #   写成 `a | b - c` 会得到 `a | (b - c)` —— 首版即踩此坑。
+    face = set(calls) | set(decls)
+    extra = sorted(set(v4.__all__) - face)
+    missing = sorted(face - set(v4.__all__))
+    assert not extra and not missing, \
+        f'__all__ 与契约面不一致：多={extra} 少={missing}'
+    assert len(v4.__all__) == len(set(v4.__all__)), '__all__ 含重复名'
+    # ② 调用面带宽（《astv4方案.md》§5.6 目标 26±4）
+    assert 22 <= len(calls) <= 30, f'调用面 {len(calls)} 名超出 26±4 带宽'
+    # ③ 每个名字都能从顶层解析（防拼写错误的名混入契约面）
+    for n in v4.__all__:
+        assert hasattr(v4, n), f'契约面名 {n!r} 无法从顶层解析'
 
 
 # ============================================================

@@ -776,6 +776,16 @@ class ScopeFacts:
         for node in walk(tree):
             if isinstance(node, Call):
                 fn = node.name
+                # [修复] 2026-10-08 gpv53 波一（首个消费端暴露）：IR 把算术/比较/
+                #   逻辑/三元**算子 lowering 成 Call**（`__op_add` / `__op_and` /
+                #   `__op_ifelse` …），它们**不是注册原语**。原实现不区分算子与
+                #   原语 ⇒ 任何含运算符的表达式都会被误报 `函数 '__op_add' 越界`
+                #   （实测 `violations(parse_expression('CLOSE + 1'))` 非空），
+                #   使本闸对 GP v53 的验证侧**全量误报**（闸不可用 = 回归到
+                #   "静默算错"的同一后果）。算子自带 arity（二/一元/三元）且不在
+                #   函数白名单内，故此处直接跳过，只校验注册原语/宏。
+                if is_operator(fn):
+                    continue
                 if fn not in self.functions:
                     out.append(f"函数 '{fn}' 越界")
                 else:

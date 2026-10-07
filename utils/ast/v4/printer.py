@@ -35,6 +35,20 @@ _UNARY_WORD = {'__op_neg': '-', '__op_pos': '+', '__op_invert': '~'}
 _CMP_INFIX = {'__op_eq': '==', '__op_ne': '!=', '__op_lt': '<', '__op_le': '<=',
               '__op_gt': '>', '__op_ge': '>='}
 _NOT_NAME = '__op_not'
+# [新增] 2026-10-08 波一：幂算子内部名提到常量（结合性判据与 to_ast 映射共用，
+#   避免"裸名 vs __op_ 前缀"漂移 —— 原先正是这处漂移引出的四个缺陷）。
+_POW_NAME = '__op_pow'
+
+# [新增] 2026-10-08 波一 printer 缺陷②：`to_ast` 的算子还原表**统一以 IR 内部名
+#   为键**（原表键为裸名 'add'/'neg'/'eq'/'and'，而传入的是 '__op_add'…⇒ 全算子
+#   KeyError；`not`/`and` 分支亦用裸名 ⇒ not 投影成内部名 Call、and 恒变 or）。
+_BIN_OP_CLS = {'__op_add': ast.Add, '__op_sub': ast.Sub, '__op_mul': ast.Mult,
+               '__op_div': ast.Div, '__op_floordiv': ast.FloorDiv,
+               '__op_mod': ast.Mod, '__op_pow': ast.Pow}
+_UNARY_OP_CLS = {'__op_neg': ast.USub, '__op_pos': ast.UAdd,
+                 '__op_invert': ast.Invert}
+_CMP_OP_CLS = {'__op_eq': ast.Eq, '__op_ne': ast.NotEq, '__op_lt': ast.Lt,
+               '__op_le': ast.LtE, '__op_gt': ast.Gt, '__op_ge': ast.GtE}
 
 
 def _const_str(v) -> str:
@@ -82,11 +96,17 @@ def _emit(node: Node, parent_prec: int) -> str:
             if isinstance(node.args[1], Call) else 20
         left = _emit(node.args[0], prec)
         right = _emit(node.args[1], prec)
+        # [修复] 2026-10-08 波一 printer 算子缺陷①：结合性判据原写裸名 `'pow'`，
+        #   而 IR 里幂算子的内部名是 `'__op_pow'`（见 ir.BINOP_NAMES）⇒ 判据恒假：
+        #   左嵌套 `(a ** b) ** c` 丢失括号被打印成 `a ** b ** c`，再 parse 后变
+        #   右结合 `a ** (b ** c)`，**语义静默改变**（round-trip 断裂）。
+        #   统一改用 `_POW_NAME`（= ir 内部名），与下方 _BIN_INFIX 的键口径同源。
+        is_pow = (name == _POW_NAME)
         # 左子: 更低必括；同优先级仅 pow 需括（右结合）
-        if lp < prec or (lp == prec and name == 'pow'):
+        if lp < prec or (lp == prec and is_pow):
             left = f'({left})'
         # 右子: 更低必括；同优先级除 pow 外必括（左结合，保 round-trip）
-        if rp < prec or (rp == prec and name != 'pow'):
+        if rp < prec or (rp == prec and not is_pow):
             right = f'({right})'
         out = f'{left} {_BIN_INFIX[name]} {right}'
         return f'({out})' if prec < parent_prec else out
@@ -104,8 +124,14 @@ def _emit(node: Node, parent_prec: int) -> str:
         return f'({out})' if prec < parent_prec else out
 
     if name in _CMP_INFIX:
-        left = _emit(node.args[0], prec)
-        right = _emit(node.args[1], prec)
+        # [修复] 2026-10-08 波二（首个真实消费端暴露的第四类投影缺陷）：比较运算
+        #   的操作数必须按 **prec+1** 发射 —— 否则库内**合法**的比较嵌套
+        #   `__op_lt(__op_lt(a,b), c)`（GP 造树可产出；DSL 里不可写）会被打印成
+        #   `a < b < c`，而 parse 明确拒绝链式比较（`_check_safety` 只支持单一比较）
+        #   ⇒ `expr_str` 的产物**不可回收**（round-trip 断裂，落盘/接力/日志全失效）。
+        #   `prec+1` 使嵌套比较被判为"更低优先级"而加括号 → `(a < b) < c`。
+        left = _emit(node.args[0], prec + 1)
+        right = _emit(node.args[1], prec + 1)
         out = f'{left} {_CMP_INFIX[name]} {right}'
         return f'({out})' if prec < parent_prec else out
 
@@ -142,8 +168,16 @@ def to_tokens(node: Node) -> str:
 # ============================================================
 
 def to_ast(node: Node) -> ast.Expression:
-    """IR → ast.Expression（调试/与 v2·v3 对拍用；宏不展开——宏体在注册表）。"""
-    return ast.Expression(body=_to_ast_node(node))
+    """IR → ast.Expression（调试/与 v2·v3 对拍用；宏不展开——宏体在注册表）。
+
+    [修复] 2026-10-08 波一：返回值补 `ast.fix_missing_locations` —— 原实现产出的
+    树**无 lineno/col_offset**，`ast.unparse` 尚可容忍，但 `compile()` 直接报错，
+    使该投影"存在但不可用"（方案 §2.2 C2 记分的反例）。补上是零语义变更的
+    可互操作性修复（`_attributes` 仅在缺失时填默认值）。
+    """
+    tree = ast.Expression(body=_to_ast_node(node))
+    ast.fix_missing_locations(tree)
+    return tree
 
 
 def _to_ast_node(node: Node) -> ast.AST:
@@ -155,22 +189,23 @@ def _to_ast_node(node: Node) -> ast.AST:
         raise ValueError('Hole 无 ast 投影（一期预留类型，未启用）')
     name = node.name
     args = [_to_ast_node(a) for a in node.args]
-    if name in _BIN_INFIX:
-        op = {'add': ast.Add(), 'sub': ast.Sub(), 'mul': ast.Mult(),
-              'div': ast.Div(), 'floordiv': ast.FloorDiv(), 'mod': ast.Mod(),
-              'pow': ast.Pow()}[name]
-        return ast.BinOp(left=args[0], op=op, right=args[1])
-    if name in _UNARY_WORD:
-        op = {'neg': ast.USub(), 'pos': ast.UAdd(), 'invert': ast.Invert()}[name]
-        return ast.UnaryOp(op=op, operand=args[0])
-    if name == 'not':
+    # [修复] 2026-10-08 波一 printer 缺陷②③④：下方三张映射表原以**裸名**为键
+    #   （'add'/'neg'/'eq'…），而 IR 算子的 name 一律带 `__op_` 前缀 ⇒ 含算子的
+    #   树在此**必然 KeyError**；`not` 判据写 `name == 'not'` 亦永不命中（落到末尾
+    #   的 `ast.Call(id='__op_not')`）；`and/or` 用 `name == 'and'` 判断 ⇒ 恒取 else
+    #   分支，`and` 被**静默打印/投影成 `or`**。现统一改以内部名为键，与
+    #   `ir.BINOP_NAMES/UNARY_NAMES/CMP_NAMES/BOOL_NAMES` 同源（一个语义一个名字）。
+    if name in _BIN_OP_CLS:
+        return ast.BinOp(left=args[0], op=_BIN_OP_CLS[name](), right=args[1])
+    if name in _UNARY_OP_CLS:
+        return ast.UnaryOp(op=_UNARY_OP_CLS[name](), operand=args[0])
+    if name == _NOT_NAME:
         return ast.UnaryOp(op=ast.Not(), operand=args[0])
-    if name in _CMP_INFIX:
-        op = {'eq': ast.Eq(), 'ne': ast.NotEq(), 'lt': ast.Lt(), 'le': ast.LtE(),
-              'gt': ast.Gt(), 'ge': ast.GtE()}[name]
-        return ast.Compare(left=args[0], ops=[op], comparators=[args[1]])
+    if name in _CMP_OP_CLS:
+        return ast.Compare(left=args[0], ops=[_CMP_OP_CLS[name]()],
+                           comparators=[args[1]])
     if name in BOOL_NAMES:
-        op = ast.And() if name == 'and' else ast.Or()
+        op = ast.And() if name == BOOL_NAMES[0] else ast.Or()
         return ast.BoolOp(op=op, values=args)
     if name == IF_NAME:
         return ast.IfExp(test=args[0], body=args[1], orelse=args[2])

@@ -15,7 +15,7 @@
 |---|---|
 | **v2 引擎**（注册表 / 宏 / 求值门面 / 契约面 / 关键语义） | **`v2/AI.md`**（v2 权威规范） |
 | **v3 引擎**（编译式 DSL / 宏展开 / SearchSpace 六出口 / 契约面） | `v3/__init__.py` 头注释 + `v3/regression_test.py` |
-| **v4 引擎（主线）**（自有 IR / 编译式 / ScopeFacts 事实面 / 契约面） | `v4/__init__.py` 头注释 + `tmp/test_v4_parity.py`（**入库回归待补**） |
+| **v4 引擎（主线）**（自有 IR / 编译式 / ScopeFacts 事实面 / SampleSpace 采样 / 契约面） | **`v4/AI.md`**（v4 消费手册）+ `v4/__init__.py`（契约面名单）+ `v4/regression_test.py`（入库回归，2026-10-06 已补） |
 | **v3 内核与声明源**（numba 内核 + 原语声明 + 变量 + 宏数据） | `core/__init__.py`；语义权威 = `core/declarations.py` 的 `description` |
 | **结构签名**（去重键 / 频繁子树监控） | `signature.py` |
 | **搜索范围声明**（契约7 `ScopeSpec` / 分级约束） | `constraints.py` |

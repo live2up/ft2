@@ -31,74 +31,115 @@ utils/ast/v4 — 编译式 DSL 引擎（自有 IR · ast 退化为前端实现�
 
 版本边界: 消费端一律经本文件 import；v4/<子模块> 属内部实现。
 v2 冻结不动；v3 停更转维护（消费端零迁移 ⇒ 无三轨外部负担）。
+
+────────────────────────────────────────────────────────────────────────────
+[新增] 2026-10-08 gpv53 波一（用户拍板）三处改动，详见 `v4/AI.md`：
+
+  1) **采样层落 v4 内**（`space.py` / `SampleSpace`）—— 改写原方案 **D7=①**
+     （原定"采样策略迁 utils/search"）。偏离的代价与缓解（v4 的 C3 口径
+     重新表述为"不做范围解析/形状权重/深度预算，只按给定名集与权重产合法实参"）
+     完整登记在 `space.py` 头部 docstring 与 `AI.md`。
+     `space.py` **不 import `utils/ast/constraints.py`**，守住 C4。
+     采样 rng 消耗顺序在此**重新定义为 v4 基线**（断代，声明版本切点）；
+     不与 v52b/v3 同 seed 逐位复现挂钩（原方案 Y4 作废）。
+
+  2) **契约面收窄** 69 → `CONTRACT_CALLS` + `CONTRACT_DECLS`（下方两个常量）。
+     收窄依据：本包当时**零消费端**（全库 `utils.ast.v4` grep 零命中），
+     收窄零破坏；名单以原方案 §5.6 的 Y1 八件为完备性核对单。
+     被移出 `__all__` 的名字**未删除**，仍在各子模块可直接 import
+     （如 `from utils.ast.v4.ir import Hole`）——「子模块属内部实现」本就如此。
+
+  3) **投影修复**：`printer.to_ast` 全算子 KeyError / and→or 静默反转 /
+     not 投影成内部名 / `**` 结合性丢失 四处已修（同源根因：裸名 vs `__op_`
+     前缀漂移），并补入 `regression_test.py` 的 G 组用例。
+────────────────────────────────────────────────────────────────────────────
 """
 from .errors import (
     DSLError, DSLSyntaxError, DSLSecurityError, DSLParamError, ScopeError,
 )
 from . import registry as _registry_mod
 from .ir import (
-    Node, Var, Const, Call, Hole,
+    Node, Var, Const, Call,
+    # [新增] 2026-10-08 波二补回：**算子名词汇**是表示层的一部分事实，而"造树"
+    #   必须知道每一类运算符的名字与元数（否则引擎要么重复定义一份等价常量表
+    #   ⟶ 双源漂移，要么无法构造 `__op_*`）。首个真实消费端 gp/v53 的 ops.py 即
+    #   消费方（判据 = 方案 §7 R-d"每个能力绑定一个真实消费方才启用"）。
     BINOP_NAMES, UNARY_NAMES, CMP_NAMES, BOOL_NAMES, IF_NAME,
-    COMMUTATIVE_OPS, PRECEDENCE, is_operator,
-    walk, walk_opaque_macros, children, depth, node_count, same,
+    walk, depth, node_count, same,
 )
-from .parse import (
-    parse_expression, get_variables, get_functions, tree_depth, tree_node_count,
-)
+# [调整] 2026-10-08 契约面收窄：原再导出的 `get_variables/get_functions/
+#   tree_depth/tree_node_count`（parse 层）**不再上契约面** —— 前两者是自省工具
+#   （子模块直取），后两者是 `ir.depth`/`ir.node_count` 的**纯别名**（实测
+#   parse.py:463-470 仅转发），属"一个语义两个名字"，收窄即取其正名。
+from .parse import parse_expression
 from .surgery import (
-    Path, get, sites, param_sites, replace, swap, prune, mask, simplify,
+    # [新增] 2026-10-08 波二补回 `get`：路径寻址是"取 + 换"一对（`get(tree, path)`
+    #   取位点子树、`replace` 换），只有 replace 无法让消费端检视/筛选位点
+    #   （v53 变异要按位点节点的类型/算子名分流）。
+    get, sites, param_sites, replace, swap, prune, mask, simplify,
 )
 # parse 已就绪 → 内置宏数据转 IR 模板（beta / ts_var）
 _registry_mod._load_core_macros()
 from .printer import expr_str, to_tokens, to_ast
 from .signature import canonical_key, subtree_keys
-from .compile import (
-    eval_panel, evaluate, compile_expr, cross_sectional_rank,
-    normalize_data_keys,
-)
+from .compile import eval_panel, evaluate
 from .registry import (
-    CALLABLES, FUNC_REGISTRY, FUNC_CATEGORIES, MACROS, FuncSpec, VarSpec, Slot,
-    ScopeFacts, is_valid_variable, get_var_category, valid_var_prefixes,
-    by_category, list_macros, is_cross_sectional,
+    ScopeFacts, is_valid_variable,
     register_function, register_macro, register_variable,
-    unregister_function, unregister_variable, unregister_macro,
-    validate_slot, slots_from_declaration,
+    unregister_function, unregister_macro, unregister_variable,
     make_var, make_const, make_call,
 )
 from .spec import AstExpression, grammar_spec_compact
+# [新增] 2026-10-08 gpv53 波一：采样层（GP v53 与计划的 MCTS v3 共用的消费面）。
+from .space import SampleSpace, slot_const
 
-__all__ = [
-    # ── 求值（阶段 1 逐位镜像 v3）──
-    'eval_panel', 'evaluate', 'normalize_data_keys',
-    # ── 表达式对象 ──
-    'AstExpression',
-    # ── 解析与结构自省 ──
-    'parse_expression', 'get_variables', 'get_functions',
-    'tree_depth', 'tree_node_count', 'compile_expr', 'cross_sectional_rank',
-    # ── IR（新表示层的公共类型/事实）──
-    'Node', 'Var', 'Const', 'Call', 'Hole',
-    'is_operator', 'COMMUTATIVE_OPS', 'PRECEDENCE',
-    'walk', 'walk_opaque_macros', 'children', 'depth', 'node_count', 'same',
-    # ── 多视图投影（R7）──
-    'expr_str', 'to_tokens', 'to_ast',
-    # ── 签名（原料 + 默认键）──
+# ============================================================================
+# 契约面名单（守卫测试 `regression_test.py::test_contract_face_frozen` 固化：
+#   两表增删皆红）。两个常量本身**不属契约面**，故不进 __all__。
+#
+#   · CONTRACT_CALLS = **调用面**（消费者直接调用的能力），目标带 26±4；
+#     完备性核对单 = 原方案 §5.6 的 Y1 八件
+#     （parse/unparse、depth+node_count、walk/sites/replace/simplify、
+#      canonical_key+subtree_hash、build_call+sample_*+siblings、scope check、
+#      eval_panel 面板求值）。
+#   · CONTRACT_DECLS = **声明面**（IR 数据类型 + 算子名词汇 + 错误族 + 注册），
+#     条目随声明/错误/算子词汇演进，**不参与 26±4 的带宽统计**（不可压缩：
+#     消费者要做 isinstance / 构造 `__op_*` / except，缺一即无法消费）。
+#     算子名词汇（`BINOP_NAMES` 等）**必须随表示层一起发布** —— 否则造树侧
+#     只能自己复制一份等价常量表（双源漂移，v4 新增算子时静默失配）。
+# ============================================================================
+
+CONTRACT_CALLS = (
+    # ── 解析与多视图投影（R7）──
+    'parse_expression', 'expr_str', 'to_tokens', 'to_ast',
+    # ── 结构事实 ──
+    'walk', 'depth', 'node_count', 'same',
+    # ── 手术（路径寻址 · 纯函数返回新树）──
+    'get', 'sites', 'param_sites', 'replace', 'swap', 'prune', 'mask', 'simplify',
+    # ── 签名（原料 + 默认键；口径族在消费侧）──
     'canonical_key', 'subtree_keys',
-    # ── 手术（路径寻址 · 纯函数）──
-    'Path', 'get', 'sites', 'param_sites',
-    'replace', 'swap', 'prune', 'mask', 'simplify',
-    # ── 注册与范围事实（D7=①：无采样）──
+    # ── 求值（2D 面板 + 1D 单品种）──
+    'eval_panel', 'evaluate',
+    # ── 造树与采样（D7 偏离后采样落 v4；MCTS v3 复用）──
+    'make_var', 'make_const', 'make_call', 'SampleSpace', 'slot_const',
+    # ── 范围事实（无采样：arity/slots/siblings/check/violations）──
+    'ScopeFacts',
+    # ── 门面与 LLM 语法出口 ──
+    'AstExpression', 'grammar_spec_compact',
+)
+
+CONTRACT_DECLS = (
+    # ── 注册与注册表事实 ──
     'register_function', 'register_macro', 'register_variable',
-    'unregister_function', 'unregister_variable', 'unregister_macro',
-    'FUNC_REGISTRY', 'FUNC_CATEGORIES', 'MACROS',
-    'FuncSpec', 'VarSpec', 'Slot', 'ScopeFacts',
-    'is_valid_variable', 'get_var_category', 'valid_var_prefixes',
-    'by_category', 'list_macros', 'is_cross_sectional',
-    'validate_slot', 'slots_from_declaration',
-    # ── 造树（GP）──
-    'make_var', 'make_const', 'make_call',
-    # ── LLM 语法出口 ──
-    'grammar_spec_compact',
-    # ── 错误族（单一基类）──
+    'unregister_function', 'unregister_macro', 'unregister_variable',
+    'is_valid_variable',
+    # ── IR 数据类型（消费者 isinstance 分发）──
+    'Node', 'Var', 'Const', 'Call',
+    # ── 算子名词汇（归约算子的内部名；造树侧必须知道名字与元数）──
+    'BINOP_NAMES', 'UNARY_NAMES', 'CMP_NAMES', 'BOOL_NAMES', 'IF_NAME',
+    # ── 错误族（单一基类 + 四个子类；红线2：失败必须明确报错）──
     'DSLError', 'DSLSyntaxError', 'DSLSecurityError', 'DSLParamError',
     'ScopeError',
-]
+)
+
+__all__ = list(CONTRACT_CALLS) + list(CONTRACT_DECLS)
