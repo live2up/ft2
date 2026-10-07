@@ -2,7 +2,7 @@
 
 > AI 助手自动加载。**根据任务领域，按需读取对应模块的 AI.md 以获取最新 API 速查、架构图和参数说明。**
 >
-> **版本：v6 | 更新日期：2026-10-04**
+> **版本：v7 | 更新日期：2026-10-08**
 
 ## 按需读取规则
 
@@ -12,17 +12,33 @@
 | Notebook 可视化报告 / 图表 / 表格 / HTML 模板 | `notebook/AI.md` |
 | 因子挖掘 / 因子轮动 / 因子检验 / 适应度计算 | `factor/AI.md` |
 | 择时信号 / 表达式引擎 / Walk-Forward / 市场宽度 | `signals/AI.md` |
-| GP 遗传编程（v51 组件化引擎） | `utils/gp/AI.md` |
+| GP 遗传编程（**主力 v52b**；v53 推进中，基于 AST v4） | `utils/gp/v52b/__init__.py`（**v52b 无 AI.md**，暂以「引擎版本状态」为准）+ `utils/gp/AI.md`（止于 v5，待同步） |
 | MCTS 蒙特卡洛树搜索（v2 统一架构） | `utils/mcts/mcts架构.md` |
 | 搜索契约 / orchestrator 编排 / 因子归档 | `utils/search/__init__.py` + `utils/search/规范架构.md` |
-| DSL 原语 / AST 解析 / 变量注册 / **AST 引擎（主线 v4）** | `utils/ast/AI.md`（顶层导航：共享件/v3/v4/冻结边界）+ `utils/ast/v2/AI.md`（**v2 手册**）+ `utils/ast/v4/__init__.py` |
+| DSL 原语 / AST 解析 / 变量注册 / **AST 引擎（主力 v3；v4 推进中）** | `utils/ast/AI.md`（顶层导航：共享件/v3/v4/冻结边界）+ `utils/ast/v2/AI.md`（**v2 手册**）+ `utils/ast/v3/__init__.py`（**主力契约面**）+ `utils/ast/v4/__init__.py`（推进中） |
 | 原语声明数据 / numba 内核（**v3/v4 及未来引擎**；v2 自 2026-10-06 起自带 `v2/functions.py`） | `utils/ast/core/declarations.py` + `utils/ast/core/__init__.py` |
 | 多模块交叉（如 信号回测→报告输出） | 按依赖顺序读取多个 AI.md |
 
 > `utils/` 各子模块（gp/mcts/search/ast）均有独立文档。
-> **新探索统一走 v6 评估硬件 + v51 GP / v2 MCTS + AST v4**；GP v5 与 MCTS v1 冻结仅维护兼容，**GP v6（AURORA）是另一种 GP 算法、非冻结**，GP v4 已归档、GP v3 已删除（此处版本号均指 GP/MCTS 家族，与 AST v4 无关）。
+> **新探索统一走 v6 评估硬件 + v52b GP / v2 MCTS + AST v3**；GP v5 与 MCTS v1 冻结仅维护兼容，**GP v6（AURORA）是另一种 GP 算法、非冻结**，GP v4 已归档、GP v3 已删除（此处版本号均指 GP/MCTS 家族，与 AST v4 无关）。
 
-### AST 引擎三轨状态（2026-10-06 更新）
+> **⚠ 文档同步状态（2026-10-08）**：本文件为**当前权威口径**。`utils/ast/AI.md`（仍写"v4 已转主线、v3 让位为 parity 锚"，且 v4 行写"入库回归待补"）与 `utils/gp/AI.md`（仍写"主版本 v51、新探索一律走 v51"，目录树只列 `v5/`）**自 2026-10-08 起已过时**，暂以本文件为准（同步排期另立待办，不在本次范围）。
+
+### 引擎版本状态（2026-10-08 定）
+
+**AST**：**主力 `utils/ast/v3`**（消费端 8 个模块，实测 2026-10-08）；**`utils/ast/v4` 推进中** —— 阶段 1 已建成但**零消费端**，前置未完成项见下方「AST 引擎状态」。
+
+**GP**：
+
+| | 版本 | 说明 |
+|---|---|---|
+| **主力** | `utils/gp/v52b` | `GPEngineV52B`；AST v3 原生（波二 2026-10-07 建），声明解读经 `SearchSpace` 单出口 |
+| **推进中** | `utils/gp/v53` | **规划中，目录尚不存在**；目标 = 直接适配 AST v4 消费接口。三个阻塞项见下方 |
+| 其他 | `v5` 冻结只读 · `v51` 旧引擎（仍绑 AST v2） · `v6`（AURORA）另一种算法、非冻结 · `v4` 已归档 · `v3` 已删除 | 此行版本号指 GP 家族，与 AST v4 无关 |
+
+> `utils/gp/` 目前只有一份描述 v5 的 `AI.md`；**v52b 与 v53 均无独立 `AI.md`** —— 该文件待同步，期间以本文件为准。
+
+### AST 引擎状态（2026-10-08 更新）
 
 > **版本号语义（2026-10-06 定）**：**表示换代 ⇒ 主版本号；能力/口径演进 ⇒ 次版本号**。
 > v3 → v4 换的是"树是什么、怎么被寻址"（表示层）⇒ 故为主版本；v4 内部的
@@ -30,7 +46,7 @@
 
 | | `utils/ast/v2` | `utils/ast/v3` | `utils/ast/v4` |
 |---|---|---|---|
-| 定位 | **冻结保留**（求值逐位一致，parity 红线锁定） | **parity 锚**（v4 的对照基准；无消费端迁移，待日落） | **主线**（2026-10-06 由 v31 更名；阶段 1 已建成） |
+| 定位 | **冻结保留**（求值逐位一致，parity 红线锁定） | **主力**（消费端 8 个模块；2026-10-08 实测 —— 原记"parity 锚"已订正） | **推进中（前置未完成）**（2026-10-06 由 v31 更名；阶段 1 已建成，但**零消费端**） |
 | 树类型 | `ast.Expression` | `ast.Expression` | **自有 frozen IR**（`Var/Const/Call/Hole`） |
 | 求值模型 | 每列一次 AST 递归解释 | 每表达式编译一次闭包链，N 列共享 | 同 v3（IR 闭包；阶段 1 逐位镜像） |
 | cs_* 机制 | 求值期树改写（deepcopy + NodeTransformer） | 编译期提升（`_CSHoister`） | 阶段 1 镜像 v3；阶段 2 E-c 改面板原生 |
@@ -38,15 +54,31 @@
 | 声明 | `FunctionSpec` 可变、9 处解读点 | frozen dataclass + `SearchSpace` 六出口（含 rng） | frozen dataclass + **`ScopeFacts` 只出事实**（采样迁 `utils/search`，阶段 3） |
 | 错误 | 三足鼎立 | 单一基类 `DSLError` | 同 v3（搬用） |
 | 手术面 | 无（消费端直取 `surgery.py` 私有名） | `v3/node_ops.py`（就地改，返回 bool） | `v4/surgery.py`（纯函数 + 路径寻址，返回新树） |
-| 入库回归 | `v2/regression_test.py`（44 项） | `v3/regression_test.py`（48 项，含 v2↔v3 tobytes） | ⚠️ **暂无**（仅 `tmp/test_v4_parity.py` 探针，待转正） |
+| 入库回归 | `v2/regression_test.py`（44 项） | `v3/regression_test.py`（48 项，含 v2↔v3 tobytes） | `v4/regression_test.py`（11 项）—— 原记"⚠️ **暂无**（仅 `tmp/test_v4_parity.py` 探针）"，**2026-10-08 实测订正**：`python utils/ast/v4/regression_test.py` → **11/11 PASS** |
 
-- **新代码 / 新探索一律写 v4**：`from utils.ast.v4 import ...`（经顶层契约面；`v4/<子模块>` 属内部实现，随版本变动）。**v3 不再接收新代码**（保留为 parity 锚）。
-- **消费端尚未迁移，属已知待办**：`gp/v51` · `mcts/v2` · `factor/v6` · `signals/v5` 仍 import v2 —— 迁移刻意后置。**v3 的消费端迁移（U2）已随 v4 立项作废**，将来直迁 v4。**不要在它们仍连 v2 时替它们改**。
-- **v4 前置未完成（迁移前必修）**：① `printer` 的 `to_ast`/算子名表缺陷（含算子即 `KeyError`；`and`→`or` 静默反转；`not x` 投影成 `__op_not(x)`；`**` 左结合丢失）② 入库回归缺失 ③ `ScopeFacts` 零消费者（采样器未落 `utils/search`）④ 契约面未冻结、无 `v4/AI.md`。
+- **新代码 / 新探索一律写 v3**：`from utils.ast.v3 import ...`（经顶层契约面；`v3/<子模块>` 属内部实现，随版本变动）。**v4 待前置补齐后再切换**。
+  〔原记"一律写 v4、**v3 不再接收新代码**"，随 2026-10-08 主力定位翻转一并订正。〕
+- **消费端现状（2026-10-08 实测订正）**：AST **v3 消费端 8 个** —— `factor/v6` · `signals/v5` · `utils/llm` · `utils/search/seeds` · `gp/v52` · `gp/v52b`（等）。**仍绑 v2 的是**：`gp/v5` · `gp/v51` · `gp/v6` · `mcts/v1` · `mcts/v2` · `factor/v5`。
+  - 〔原记"`gp/v51` · `mcts/v2` · `factor/v6` · `signals/v5` 仍 import v2、迁移刻意后置"已过时 —— **`factor/v6` 与 `signals/v5` 于 2026-10-07 波一切至 v3**。复现：`git grep -l "utils.ast.v2" -- "*.py"`。〕
+  - `mcts/v2` 除 v2 外还直取 `utils/ast/surgery.py` 私有名（历史缺口 P2-20，未清偿）；**不要在它仍连 v2 时替它改**。
+- **v4 前置未完成（切换前必修）**：① **仅剩** `printer` 的 `to_ast` / 算子名表缺陷（含算子即 `KeyError`，如 `to_ast(parse_expression('CLOSE + 1'))` → `KeyError: '__op_add'`）② ~~入库回归缺失~~（**已入库**，见上表）③ `ScopeFacts` 零消费者（采样器未落 `utils/search`）④ 契约面未冻结（`__all__` 69 名 vs 目标 26±4）、无 `v4/AI.md`。
+  - 〔原记 ① 列的四条中，`and`→`or` 静默反转 / `not x` 投影成 `__op_not(x)` / `**` 左结合丢失 **三条已于 2026-10-08 实测确认修复**（round-trip 正确；`**` 打印显式括号，语义等价）。复现：`tmp/probe_v4_eval.py`。〕
 - **版本中立资产在 `utils/ast/core`**（numba 内核 + 原语声明 + 变量 + 宏数据）—— **引擎可换代，原语不换代**。新增原语改 `core/declarations.py`，**只对 v3/v4 及未来引擎生效**；**v2 自 2026-10-06 起自我封闭**：用自带的 `utils/ast/v2/functions.py`（分家时代码区与 core 逐字节一致），不再共享内核，要同步须显式决策。
-- **求值逐位一致由回归锁定**：`utils/ast/v3/regression_test.py`（含 v2↔v3 `tobytes` 对比）。改 v3 求值语义必须先跑它；**v4 尚无入库回归**（见上方前置清单 ②）。
+- **求值逐位一致由回归锁定**：`utils/ast/v3/regression_test.py`（含 v2↔v3 `tobytes` 对比）。改 v3 求值语义必须先跑它。**v4 已入库回归（11 项）**，但 parity 闸为**值级** `np.array_equal(..., equal_nan=True)`，v3 为 `tobytes()` **位级** —— **差一档**，记为待补（2026-10-08 实测订正，原记"v4 尚无入库回归"已不成立）。
 - **v2 独立性（2026-10-06 定）**：`utils/ast/v2` 生产代码**零包外依赖** —— 内核自带（`v2/functions.py`），`utils/ast/__init__.py` 的 `.signature` 再导出已删（零消费的死条目）。**判据**：`import utils.ast.v2` 不应连带任何包外 ft2 模块。**不要**为"方便"把共享件再导出回顶层、或让 v2 生产代码 import 包外；v2 回归另有 **2 处已登记**的跨模块依赖（`utils.ast.constraints` / `utils.gp.v51`，见 `v2/regression_test.py` 文件头登记块），那是刻意保留、不是可顺手补的缺口。
 - **⛔ v2 冻结口径（2026-10-06 用户明确）**：**astv2 处于冻结阶段，不接受任何改动** —— **含注释与文档级**（此前对 v2 的改动被用户点名为"太激进"）。新需求一律落 **v3 / `core/` / 顶层文档**；确需动 v2 时**必须先获得用户明确指示**，并在提交信息里登记"改了什么、为什么非改不可"。2026-10-06 的两批 v2 触碰（内核回迁 `9402410`、依赖登记）是**冻结口径确立前的最后一批**。
+
+### v4 现状与 v53 阻塞项（2026-10-08 实测）
+
+**AST v4 现状**（复现 `tmp/probe_v4_eval.py`）：2505 行 / 11 模块；消费端 **0**（`git grep -l "utils.ast.v4" -- "*.py"` 零命中）；契约面 `__all__` **69 名**（v3 = 57）；**无 `v4/AI.md`**；`ScopeFacts` 零消费者（只有 `arity` / `slots` / `siblings` / `check` / `check_call` / `violations`，**无采样**）。
+
+**gp/v53（规划中）三个阻塞项** —— 来源：`gp/v52b` 的只读消费面映射（v52b 已 100% 绑 v3 公共面，是一条干净的迁移基线）：
+
+1. **采样器未落位** —— v4 按拍板 D7=① 把采样逐出引擎，承接方 `utils/search` **尚未建**。v52b 现用 `SearchSpace.sample_call`（`gp/v52b/tree_gen.py:138`）与 `SearchSpace.resample_slot`（同文件 :360），v4 无对应。**不解决则 v53 无法造树 / 变异。**
+2. **无 `parent_map` 出口** —— v3 `node_ops` 与 v4 `surgery` 均无（`gp/v52b/tree_ops.py:32` 自造 46 行）。v4 的 `Path` 可覆盖大部分场景，但"子节点 → 父节点"仍缺一个出口。
+3. **语义层校验无出口** —— `utils/ast/constraints.py` 的约束器族（`BaseConstraint` :107 · `SyntaxConstraint` :125 · `SemanticConstraint` :177 · `TypeConstraint` :290 · `ConstraintManager` :429）约 519 行**绑 Python `ast`**（实测 `ast_module` 出现在行 0–599 共 43 处，600 行后零命中）；行 595–1381 的范围链（`ScopeSpec` / `resolve_scope` / `weights_to_scope_spec`）**零 ast 依赖，可原样复用**。喂 v4 IR 的失败形态是**静默判非法**（`gp/v52b/population.py:310` 已记录同族事故：`ast.walk(str)` 抛 `TypeError` 被 `try/except` 吞 ⇒ 全体个体 `fitness=-999`），撞红线 2「禁止静默算错」。
+
+> 另两处需先定口径（非阻塞）：`canonical_key` 键形变化（v3 `(Add:k1|k2)` → v4 `add(k1,k2)`）⇒ 跨代缓存 / 去重键**不兼容**；motif 库键从 `ast.unparse` 改为 `expr_str` ⇒ 已存库需重键或清库。
 
 ## 技能入口（工作流路由，与 AI.md 互补）
 
@@ -56,7 +88,7 @@
 |---|---|
 | `skills/ft2/` | **导航层，优先**：判断该用哪个子技能 / 读哪份 AI.md |
 | `skills/ft2-backtest/` | 回测/账户分析/Walk-Forward，含三条路径选型 + 19 指标表 |
-| `skills/ft2-factor/` | 因子探索/GP v51/MCTS v2，含契约3 两段式与实测坑 |
+| `skills/ft2-factor/` | 因子探索/GP v52b/MCTS v2，含契约3 两段式与实测坑 |
 | `skills/notebook-report/` | HTML 报告生成，含三类章节模板 |
 
 **双份结构**：`ft2/skills/` 是**维护源**（随本仓库提交），`~/.workbuddy/skills/ft2*` 是**生效副本**（WorkBuddy 只从这里加载）。改完维护源需同步到用户级，命令见 `skills/README.md`。
@@ -79,8 +111,8 @@ from factor.v6 import make_evaluator, IndustryFitness, FacEngine, FactorExpressi
 # ── 择时信号（v5 主线） ──
 from signals.v5 import Expression, SigEngine, stateful_signal
 
-# ── 搜索算法（v51 GP + v2 MCTS） ──
-from utils.gp.v51 import GPEngineV51
+# ── 搜索算法（v52b GP 主力 + v2 MCTS） ──
+from utils.gp.v52b import GPEngineV52B
 from utils.mcts.v2 import MCTSEngine
 
 # ── 搜索契约与编排 ──
@@ -91,8 +123,8 @@ from utils.search import (
 )
 from utils.search import orchestrator  # relay() GP↔MCTS 互喂种子
 
-# ── DSL 基础设施（消费端一律经 utils.ast.v4 顶层 — 版本契约面） ──
-from utils.ast.v4 import (
+# ── DSL 基础设施（消费端一律经 utils.ast.v3 顶层 — 主力版本契约面） ──
+from utils.ast.v3 import (
     parse_expression, eval_panel, register_function, register_variable,
     register_macro, AstExpression, SearchSpace,
 )
@@ -100,6 +132,8 @@ from utils.ast.v4 import (
 # ── Notebook 报告 ──
 from notebook import Notebook
 ```
+
+> **v4 契约面差异（2026-10-08 实测）**：`utils/ast/v4` **不导出 `SearchSpace`** —— 采样已按拍板 D7=① 逐出引擎，事实面为 `ScopeFacts`（只有 `arity` / `slots` / `siblings` / `check` / `check_call` / `violations`）。因此照上例写 `from utils.ast.v4 import ... SearchSpace` 会 `ImportError`（`hasattr(v4, 'SearchSpace') == False`）。**原快速导入块即为此误写，已随本次 AST 契约面切换为 v3 一并修正**。
 
 ## 数据约定
 
@@ -113,7 +147,8 @@ from notebook import Notebook
 - 临时脚本/测试文件放 `tmp/` 目录，根目录保持整洁
 - 修改引擎核心/公契约前，先与用户讨论方案（用户红线：未明确要求修改时不得直接改代码）
 - **核心模块改动：先过兼容性闸门**（2026-09-17）
-  - **范围**：`core/` · `utils/ast`（含契约7 ScopeSpec）· `utils/search` 契约与 Protocol · `signals/v5` · `factor/v6` · `utils/gp/v51` · `utils/mcts/v2` —— 凡会被外部脚本 / 技能 / 其他模块 import 的对外 API 都算
+  - **范围**：`core/` · `utils/ast`（含契约7 ScopeSpec）· `utils/search` 契约与 Protocol · `signals/v5` · `factor/v6` · `utils/gp/v52b` · `utils/mcts/v2` —— 凡会被外部脚本 / 技能 / 其他模块 import 的对外 API 都算
+    〔2026-10-08 调整：原列 `utils/gp/v51`；GP 主力已为 `v52b`。`v53`（规划中，基于 AST v4）建成后一并纳入。〕
   - **破兼容前必查 4 项**：① grep 全库调用点，分清「主线业务代码 / 冻结层 v4·v5 / `skills/` / 文档示例 / 用户脚本」② 是否影响**回测结果可比性**（会让历史 SR 与既有结论作废吗）③ 失败形态是**明确报错**还是**静默算错**（后者必须先消除）④ 回退成本
   - **优先不破**：能加尾部可选参数就不动位置；能加开关就不改默认值；纯元数据字段（不参与计算）宁留不删
   - **必须破时**：旧名/旧语义 **硬删除 + 注释留痕 + 迁移表**（不留别名，同"一个语义一个名字"）；并在回复中**显式列出需用户自查的外部调用**
@@ -185,7 +220,8 @@ def stateful_engine(data, buy, sell):
 
 ### 4. 能主线就用主线
 
-ft2 已有功能的不要手写。主线版本：`core`（v3）、`signals.v5`、`factor.v6`、`utils.gp.v51`、`utils.mcts.v2`、`utils.ast.v4`。
+ft2 已有功能的不要手写。主力版本：`core`（v3）、`signals.v5`、`factor.v6`、`utils.gp.v52b`、`utils.mcts.v2`、`utils.ast.v3`（AST v4 推进中，见上方「引擎版本状态」）。
+〔2026-10-08 订正：原列 `utils.gp.v51` 与 `utils.ast.v4`。〕
 
 ```python
 # 好 — 用现成函数
@@ -209,29 +245,31 @@ def my_momentum(data):
 # 好 — 直接从顶层导入
 from signals.v5 import stateful_signal, SigEngine
 from factor.v6 import FacEngine, FactorExpression
-from utils.gp.v51 import GPEngineV51
+from utils.gp.v52b import GPEngineV52B
 from utils.mcts.v2 import MCTSEngine
-from utils.ast.v4 import parse_expression, eval_panel, AstExpression
+from utils.ast.v3 import parse_expression, eval_panel, AstExpression
 from utils.search import SeedSpec, SearchReport, ExpressionRecord, InMemoryArchive
 
 # 坏 — 多层 import 跳转
 from signals.v5.expression import stateful_signal
 from signals.v5.engine import SigEngine
 from factor.v6.expression import FactorExpression
-from utils.gp.v51.engine import GPEngineV51
-from utils.ast.v4.parse import parse_expression
+from utils.gp.v52b.engine import GPEngineV52B
+from utils.ast.v3.parse import parse_expression
 ```
 
-**AST 版本边界（2026-10-06 更新）**：AST 引擎消费端**一律经 `utils.ast.v4` 顶层**导入——`v4/__init__.py` 是版本契约面，`v4/<子模块>`（parse / compile / registry / printer / surgery / signature / spec）属内部实现，随版本变动。**v3 为 parity 锚，新代码不写 v3**。
+**AST 版本边界（2026-10-08 更新）**：AST 引擎消费端**一律经 `utils.ast.v3` 顶层**导入——`v3/__init__.py` 是**主力版本契约面**，`v3/<子模块>`（parse / compiler / registry / node_ops / signature / spec）属内部实现，随版本变动。**v4 推进中**：其契约面已建（`v4/__init__.py`）但**零消费端**、前置未完成，待补齐后再切换（见上方「AST 引擎状态」与「v4 现状与 v53 阻塞项」）。
 唯一例外：需触碰**私有件**的内部测试，可走子模块路径。
-**新代码不得再 import v2**；`v2` 已冻结，其顶层路径仅供尚未迁移的旧消费端（`gp/v51`·`mcts/v2`·`factor`·`signals`）继续使用。
+〔原记"一律经 `utils.ast.v4` 顶层、**v3 为 parity 锚，新代码不写 v3**"，随 2026-10-08 主力定位翻转一并订正。〕
+**新代码不得再 import v2**；`v2` 已冻结，其顶层路径仅供尚未迁移的旧消费端（`gp/v5`·`gp/v51`·`gp/v6`·`mcts/v1`·`mcts/v2`·`factor/v5`）继续使用。
+〔2026-10-08 订正：原列 `gp/v51`·`mcts/v2`·`factor`·`signals` —— `factor/v6` 与 `signals/v5` 已于 2026-10-07 波一切至 v3。〕
 
 ```python
 # 好 — 顶层版本契约面（切下一代只改此处一处）
-from utils.ast.v4 import parse_expression, eval_panel, ScopeFacts
+from utils.ast.v3 import parse_expression, eval_panel, SearchSpace
 
 # 坏 — 子模块深路径（内部实现的物理布局）
-from utils.ast.v4.parse import parse_expression
+from utils.ast.v3.parse import parse_expression
 
 # 坏 — 新代码 import 冻结的 v2
 from utils.ast.v2 import parse_expression
@@ -252,15 +290,16 @@ from utils.ast.v2 import parse_expression
 
 手术面同理：改树用 `v3/node_ops`（`sites` / `param_sites` / `replace` / `simplify`），**不要** import `utils/ast/surgery.py` 的私有名（那是旧消费端过渡件，见 `utils/ast/AI.md`）。
 
-> **v4 对应面（2026-10-06）**：v4 的手术面是 `v4/surgery.py`（`sites` / `param_sites` / `replace` / `swap` / `prune` / `mask` / `simplify`）——**纯函数 + 路径寻址，返回新树**（v3 是就地改、返回 bool）；事实面由 `ScopeFacts` 出（**无采样、无 rng**），采样器落 `utils/search`（阶段 3）。上面的 `SearchSpace` 六出口是 **v3 专属**。
+> **v4 对应面（2026-10-06 记，2026-10-08 补注）**：v4 的手术面是 `v4/surgery.py`（`sites` / `param_sites` / `replace` / `swap` / `prune` / `mask` / `simplify`）——**纯函数 + 路径寻址，返回新树**（v3 是就地改、返回 bool）；事实面由 `ScopeFacts` 出（**无采样、无 rng**），采样器落 `utils/search`（阶段 3）。上面的 `SearchSpace` 六出口是 **v3 专属**。
+> **本节上表（`SearchSpace` 六出口 + `v3/node_ops`）仍是当前主力 v3 的有效口径**；v4 为推进中，其对应面待前置补齐后才切换（阻塞项见「v4 现状与 v53 阻塞项」）。
 
-**`sample_call` 的 rng 消耗顺序是兼容基线**（`data_vars`不耗rng → 数据子树 → 标量槽），与旧 `gp/v51/tree_gen.py:_build_call_args` 逐行一致 —— 改它等同破坏同 seed 复现，属破坏性变更。
+**`sample_call` 的 rng 消耗顺序是兼容基线**（`data_vars`不耗rng → 数据子树 → 标量槽），与旧 `gp/v51/tree_gen.py:_build_call_args` 逐行一致 —— 改它等同破坏同 seed 复现，属破坏性变更。（该逻辑现由主力 `gp/v52b/tree_gen.py` 经 `SearchSpace.sample_call` 承接，基线随之延续。）
 
 ### 6. 调用链不超过 2 层
 
 ```
   模板 -> signals.v5            ✓ 好
   模板 -> factor.v6             ✓ 好
-  模板 -> utils.gp.v51          ✓ 好（搜索直接注入评估硬件，不经 v5 包装层）
-  模板 -> 自封装层 -> v4        ✗ 中间层无新增价值
+  模板 -> utils.gp.v52b         ✓ 好（搜索直接注入评估硬件，不经 v5 包装层）
+  模板 -> 自封装层 -> v3        ✗ 中间层无新增价值（v4 推进中，同理）
 ```
