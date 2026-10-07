@@ -504,13 +504,19 @@ def test_macro_is_primitive_like_for_mutation():
     s1 = [space.sample_params('ts_mean', rng1) for _ in range(20)]
     s2 = [space.sample_params('ts_mean', rng2) for _ in range(20)]
     assert s1 == s2, '同 seed 采样必须可复现'
+    # [2026-10-07] 原断言硬编码 (5, 10, 20, 60) —— "骨架补 40 档"（用户拍板：
+    #   池从 {5,10,20,60} 扩为 {5,10,20,40,60}）时立即变红，属 B2 类
+    #   「锁当前行为」的断言。此处真正要保的**不变量**是"采样值来自声明池"，
+    #   故改为从声明动态取 —— 日后再调池不会再假红。
+    mean_pool = CALLABLES['ts_mean'].slots[0].pool
     for win in s1:
-        assert win[0] in (5, 10, 20, 60), f'窗口采样出池: {win}'
+        assert win[0] in mean_pool, f'窗口采样出池: {win}'
     pq = [space.sample_params('ts_quantile', random.Random(1))
           for _ in range(50)]
     # ts_quantile 槽序: [窗口 d(池采样), p(硬域 [0,1] 均匀采样)]
     assert all(0.0 <= p[1] <= 1.0 for p in pq), 'p 采样越硬域'
-    assert all(p[0] in (5, 10, 20, 60) for p in pq), 'd 采样出池'
+    assert all(p[0] in CALLABLES['ts_quantile'].slots[0].pool
+               for p in pq), 'd 采样出池'
 
 
 def test_searchspace_scope_gates():
@@ -1103,7 +1109,9 @@ def test_strict_audit_ledger_and_domain():
     viol = {n: check_impl_default_in_domain(n) for n, s in CALLABLES.items()
             if not s.is_macro and check_impl_default_in_domain(n)}
     assert not viol, f'内核默认值越域: {viol}'
-    assert CALLABLES['tsf'].slots[0].pool == (10, 20, 60)
+    # [2026-10-07] 骨架补 40 档（用户拍板）：{5,10,20,60} → {5,10,20,40,60}。
+    #   本条是**故意的哨兵**（钉住一个样本池，池被改动即红），故更新值而非动态化。
+    assert CALLABLES['tsf'].slots[0].pool == (10, 20, 40, 60)
     # ④ 声明比实现多 → 仍要报（既有上界检查）
     bad2 = [{'name': 'q', 'kind': 'float', 'min': 0.0, 'max': 1.0, 'hard': True},
             {'name': 'nope', 'kind': 'int', 'pool': (1,)}]
