@@ -742,10 +742,28 @@ register('ts_argmax', ts_argmax, 'location', param_pool=[10, 20, 60])
 register('ts_argmin', ts_argmin, 'location', param_pool=[10, 20, 60])
 register('ts_roc', ts_roc, 'momentum', param_pool=[5, 10, 20, 60])
 register('ts_cov', ts_cov, 'relation', data_args=2, param_pool=[5, 10, 20, 60])
+# [新增] 2026-10-07 已知语义分叉登记（用户授权的冻结层注释补充；v2 冻结不修，
+#   正式使用走 v3）：本 lambda 内 `**` 是**裸 numpy 幂**，而手写 DSL
+#   `ts_std(x, d) ** 2` 走算子表 Pow（clip(a,±1e6) ** clip(b,±10)，见
+#   dsl.BINOP_MAP）—— 大量纲输入（如 AMOUNT，|ts_std| 可达 1.8e11 >> 1e6）
+#   下两者结果不同（AI_tez 真实数据实测 maxdiff 3.26e22），违反
+#   「具名式 ≡ 手写展开式」契约。属 v2 方案C（2026-09-30）修宏 exec 时
+#   定性的「静默算错家族」在 lambda 原语路径的漏网：触发需 |ts_std|>1e6
+#   （CLOSE 尺度永不触发，故 44 项回归未暴露）。v3 已将 ts_var 转宏
+#   （core TS_VAR_MACRO，展开走 DSL 算子表 = 手写语义），**以 v3 为准**；
+#   且 DSL 语义下该特征在未归一化输入上正确地饱和为常数（被 fitness 淘汰），
+#   v2 lambda 的大数值反而可能伪装虚假 IC。同族潜伏点见下方 logret。
+#   审计全文：ft2 根目录《v2v3完整比较.md》§8.1。
 register('ts_var', lambda x, d: ts_std(x, d) ** 2, 'volatility', param_pool=[10, 20, 60])
 # [修正] 2026-09-14 分类归属: math → ts（实现含 ts_delay，属时序变换；
 #   原归 math 使"math 类=逐元素无状态"的假设失真，也让 category_weights
 #   的 math 类意外带上一个需要历史窗口的函数）
+# [新增] 2026-10-07 同类潜伏分叉登记（冻结不修，仅知会）：lambda 内 `/` 是
+#   裸除法，手写 DSL `log(CLOSE / ts_delay(CLOSE, 1))` 走 _safe_div
+#   （|分母|<=1e-10 或 NaN 分母 → NaN；lambda → ±inf）。eval_panel 的
+#   inf→NaN 政策在面板路径掩盖，1D evaluate 路径可见（实测确认）。
+#   v2/v3 的 logret 逐字节同款（core 物化）⇒ 跨引擎一致，不构成替代障碍；
+#   U0 已拍板 logret 保留原语位，故仅登记不处置。同族主案见上方 ts_var。
 register('logret', lambda x: safe_log(x / ts_delay(x, 1)), 'momentum')
 register('ts_zscore', ts_zscore, 'location', param_pool=[10, 20, 60])
 register('ts_autocorr', ts_autocorr, 'relation', param_pool=[(1, 10), (5, 20), (10, 60)])
