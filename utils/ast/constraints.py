@@ -21,7 +21,7 @@ utils/ast/constraints.py — 分级约束系统（版本无关的树合法性检
 
 归属原则:
   约束器纯逻辑版本无关（只依赖 AST 结构），放本文件；
-  依赖注册表的（TypeConstraint 的类型签名）通过 get_spec 注入，不内置 import v2。
+  依赖注册表的（TypeConstraint 的 arity 推导）通过 get_spec 注入，不内置 import v2。
 
 范围语义（[新增] 2026-09-14，契约7 — 见 utils/search/规范架构.md §8）:
   本文件同时承载"搜索边界的声明与解析"（文件末尾「范围语义」段）：
@@ -295,11 +295,18 @@ class TypeConstraint(BaseConstraint):
       - 签名数据源 get_spec(func_name) -> spec 由应用侧注入
         （通常传 utils.ast.v2.registry.FUNC_REGISTRY.get；None 表示未启用类型检查）
 
-    检查逻辑（两级）:
-      1. arity（确定性）: Call 参数个数 == data_args + 窗口参数数（param_pool 推导）
-      2. 类型（签名就绪时）: 若 spec 提供 input_types，逐参数匹配
+    检查逻辑: arity（确定性）: Call 参数个数 == data_args + 窗口参数数
+      （param_pool + param_ranges 推导，见 `_n_window`）。
 
     [新增] 2026-08-08 类型层约束框架。默认 soft（应用侧决定硬/软）。
+    [删除] 2026-10-08 v9：`input_types` 逐参类型匹配分支整段移除（含
+      `_infer_type` 启发式）—— 评估结论：结构性的"数据位=向量 / 槽位=标量(带域)"
+      已由声明的 `data_args` + `Slot.kind` 完整承载（隐式类型系统，单一来源，
+      无需第二套注解）；语义类型（价格/量/布尔）刻意留白 —— 布尔→数值（0/1
+      面板）是**合法的语义自由度**（指标代数根基，如 `ts_mean(CLOSE > OPEN, 20)`
+      = 20 日上涨占比），严格类型会剪掉此类合法 alpha（重蹈 constraints.py
+      既有警告"避免剪掉意外 alpha"的覆辙）。结构性错误由内核参数校验以
+      `DSLParamError` 拦截（不静默、已计数）。登记：`astv4方案.md` §9.5。
     """
 
     level = ConstraintLevel.TYPED
@@ -308,8 +315,9 @@ class TypeConstraint(BaseConstraint):
     def __init__(self, get_spec: Optional[Callable] = None):
         """
         Args:
-          get_spec: func_name(str) -> spec，提供函数规格（data_args/param_pool/input_types）。
-                    None 时 arity 检查跳过（约束退化为空操作）。
+          get_spec: func_name(str) -> spec，提供函数规格（data_args/param_pool/
+                    param_ranges，供 arity 推导）。None 时 arity 检查跳过
+                    （约束退化为空操作）。
         """
         self._get_spec = get_spec
 
@@ -328,14 +336,8 @@ class TypeConstraint(BaseConstraint):
             if n_data is not None and len(node.args) != n_data + n_window:
                 return False, (f"参数个数不符: {node.func.id}({len(node.args)} 个, "
                                f"期望 {n_data}+{n_window})")
-            # 2. 类型检查：仅当 spec 提供 input_types 时启用
-            input_types = getattr(spec, 'input_types', None)
-            if input_types and len(input_types) == len(node.args):
-                for i, (arg, want) in enumerate(zip(node.args, input_types)):
-                    got = self._infer_type(arg)
-                    if want is not None and got is not None and got != want:
-                        return False, (f"参数类型不符: {node.func.id} 第{i+1}个参数 "
-                                       f"{got} != {want}")
+            # 2. 类型检查：[删除] 2026-10-08 v9 —— input_types 分支整段移除，
+            #    理由与登记见类 docstring（结构性类型已由声明承载；语义类型留白）。
         return True, ""
 
     @staticmethod
@@ -364,28 +366,6 @@ class TypeConstraint(BaseConstraint):
         """
         _n_data, n_pool, n_ranges = _spec_param_layout(spec)
         return n_pool + n_ranges
-
-    def _infer_type(self, node: ast_module.AST) -> Optional[str]:
-        """推断节点输出类型（vector/scalar/boolean），None 表示未知（不判错）
-
-        [标注] 2026-08-09 本方法为**启发式推断**，依赖项目命名约定，不可用于严格验证：
-          - ast.Constant  → scalar（常数）
-          - ast.Name 且全大写 → vector（项目约定全大写=数据列如 CLOSE/AMOUNT；
-            注意 PI/EPSILON 这类全大写常量在本项目因子 DSL 中不出现）
-          - ast.Call → 查 spec.output_type（有字段才用，宽松处理）
-          未知一律返回 None（不判错）——"探索自由"哲学下宁可放行不可误杀。
-        """
-        if isinstance(node, ast_module.Constant):
-            return 'scalar'
-        if isinstance(node, ast_module.Name):
-            # 启发式：全大写约定 → 数据列 → vector（见 docstring 说明）
-            return 'vector' if node.id.isupper() else None
-        if isinstance(node, ast_module.Call) and isinstance(node.func, ast_module.Name):
-            spec = self._get_spec(node.func.id.lower()) if self._get_spec else None
-            if spec is not None and hasattr(spec, 'output_type'):
-                return getattr(spec, 'output_type')
-            return None  # 无 output_type 字段时宽松处理
-        return None
 
 
 # ============================================================
@@ -535,7 +515,7 @@ def default_manager(
       level: 初始级别（默认 SYNTAX）
       allowed_functions: 语法层白名单（None = 不限制）
       max_depth / min_variables: 语义层参数
-      get_spec: 类型层签名数据源（None = 不启用类型约束）
+      get_spec: arity 推导的签名数据源（None = 不启用类型约束）
       strict_rules: 金融语义层规则（None = 不启用 STRICT）
 
     示例:

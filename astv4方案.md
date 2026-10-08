@@ -104,7 +104,7 @@ astv4 的"独立完整"必须改写为四条：
 - 实参三段布局**已收敛**到 `spec_param_layout`（4 消费点：GP tree_gen ×2、MCTS actions ×2、constraints ×1）；
 - **值域采样仍是鸭子读欠账**：MCTS 6 个 spec 辅助函数（~130 行）自读 `param_pool`/`param_ranges`，其中"元组池解包"**3 处各自实现**——astv4 声明出口必须覆盖值域采样，否则这批无法退役；
 - `param_pool[0] is tuple` 形态假设 3 处——v3 显式 `Slot` 可整类退役之；
-- `TypeConstraint` 已预留 `input_types`/`output_type` 宽松通道（现网未声明）——与论文证据 R11（输出类型）呼应，轴 4 的 `out_kind` 有现成落点。
+- ~~`TypeConstraint` 已预留 `input_types`/`output_type` 宽松通道（现网未声明）~~ **〔2026-10-08 v9：`input_types` 通道已删除（评估不做，见 §9.5——结构性类型已由 `data_args`+`Slot.kind` 承载，语义类型刻意留白）；`out_kind` 事实保留在 v4 `FuncSpec`〕**——与论文证据 R11（输出类型）呼应，轴 4 的 `out_kind` 有现成落点。
 
 **rng / 可复现性**：
 - GP **双流**（numpy 选择/交叉 + random.Random 造树），`run()` 开头重种两条流；MCTS 单流 random.Random，集合顺序 `sorted` 固定化根治 PYTHONHASHSEED；
@@ -586,4 +586,10 @@ v52b 侧池超界 0，v53 侧池出现 **2 条 depth=5**（配置 `max_depth=4`�
 同 seed 复现 / 每岛覆盖。回归总数：v53 **35**、v52b **25**、v4 **23**（合计 83 passed）。
 
 **显式不做**：变量侧自适应（6 变量收益小，挂账）；验证侧插点/软惩罚（`quick_filter` /
-`Fitness.compute` 已覆盖）；运行期改边界。
+`Fitness.compute` 已覆盖）；运行期改边界；**`input_types` 逐参类型匹配评估为不做**
+（2026-10-08 实测 `tmp/probe_type_check.py`：结构性类型错误——换位/向量进标量槽/布尔进
+int 槽——生成侧不可能产出、外部输入由内核参数校验以 `DSLParamError` 拦截（不静默、
+失败计数器已分类）；且**布尔→数值（0/1 面板）是刻意的合法语义自由度**，指标代数的根基
+（如 `ts_mean(CLOSE > OPEN, 20)` = 20 日上涨占比）——严格类型会剪掉此类合法 alpha，
+重蹈"高级别约束剪掉意外 alpha"的覆辙；唯一的实际价值（LLM 反馈的错误细分类）由
+`failure_counter` 分类 + `DSLParamError` message 承载即可）。登记此条以避免将来重复讨论。
