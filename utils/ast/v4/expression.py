@@ -1,7 +1,11 @@
 # -*- coding: utf-8 -*-
 """
-utils/ast/v4/spec.py — 表达式门面对象 + LLM 语法出口
+utils/ast/v4/expression.py — 表达式门面对象 + LLM 语法出口
 =============================================================================
+[重命名] 2026-10-08 spec.py → expression.py：v4 抛历史包袱（用户拍板）——
+  原名是 v3 版图遗产（v3 spec.py 装"规格对象"），本模块实际装的是
+  AstExpression 门面，改名表意化并对齐 factor 系 expression.py 门面模块
+  惯例；唯一 import 方是 __init__.py，子模块层零外部消费。
 [新增] 2026-10-06 astv4 阶段 1。AstExpression 与 v3 同名同核心方法
 （evaluate / evaluate_ranked），差异:
 
@@ -17,9 +21,11 @@ import numpy as np
 
 from . import surgery as _surg
 from .compile import eval_panel, evaluate
-from .ir import Node, Var, Const, Call
-from .parse import get_functions, get_variables, parse_expression, tree_depth, \
-    tree_node_count
+# [调整] 2026-10-08 v4 独立命名：parse 层的 tree_depth / tree_node_count
+#   别名已删，深度 / 节点数直用正名 ir.depth / ir.node_count
+from .ir import (Node, Var, Const, Call,
+                 depth as _depth, node_count as _node_count)
+from .parse import get_functions, get_variables, parse_expression
 from .printer import expr_str as _expr_str
 from .signature import canonical_key, subtree_keys
 from .registry import FUNC_CATEGORIES, CALLABLES, MACROS, \
@@ -75,11 +81,11 @@ class AstExpression:
 
     @property
     def depth(self) -> int:
-        return tree_depth(self.tree)
+        return _depth(self.tree)
 
     @property
     def node_count(self) -> int:
-        return tree_node_count(self.tree)
+        return _node_count(self.tree)
 
     @property
     def functions(self) -> List[str]:

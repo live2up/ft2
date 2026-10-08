@@ -46,7 +46,7 @@ utils/ast/v4/space.py — 通用采样层 SampleSpace（事实 + rng → IR）
   |---|---|---|
   | `sample_function(rng, weights=)` | 同名 | 支持构造期给 Mapping 作默认权重 |
   | `sample_params(name, rng)` | 同名 | 返回**原值**（enum 出 bool/str），不改 |
-  | `resample_slot(name, slot, rng)` | 同名 | 不改 |
+  | `resample_slot(name, slot, rng)` | `resample_slot(name, slot_idx, rng)` | 形参差异化（v4 命名独立于 v3，2026-10-08 拍板） |
   | `slots` / `arity` / `siblings` / `check_call` | 同名 | 委托 `ScopeFacts`（事实半边） |
   | `sample_call(name, rng, subtree=)` | 同名 | 标量常量改经 `slot_const`（enum 直造 Const） |
   | `build_call(name, rng, subtree=)` | 同名 | 产出 `ir.Call`（v3 产 ast.Call） |
@@ -212,14 +212,19 @@ class SampleSpace:
         spec = self._spec(name)
         return [self._sample_slot(spec, i, rng) for i in range(len(spec.slots))]
 
-    def resample_slot(self, name: str, slot: int, rng):
-        """重采样**单个**标量槽（参数变异用）：其他槽不动、不耗 rng。"""
+    def resample_slot(self, name: str, slot_idx: int, rng):
+        """重采样**单个**标量槽（参数变异用）：其他槽不动、不耗 rng。
+
+        [调整] 2026-10-08 形参 slot→slot_idx：v4 命名独立于 v3（用户拍板），
+        与 `_sample_slot(spec, slot_idx, rng)` 及消费端（gp/v53）的局部名对齐；
+        全库调用点均位置传参（v4 回归 + gp/v53 tree_gen），零破坏。
+        """
         spec = self._spec(name)
-        if not 0 <= slot < len(spec.slots):
+        if not 0 <= slot_idx < len(spec.slots):
             raise ScopeError(
-                f"函数 '{name}' 无标量槽 {slot}（共 {len(spec.slots)} 个: "
+                f"函数 '{name}' 无标量槽 {slot_idx}（共 {len(spec.slots)} 个: "
                 f"{list(spec.slot_names)}）")
-        return self._sample_slot(spec, slot, rng)
+        return self._sample_slot(spec, slot_idx, rng)
 
     def sample_function(self, rng, *, weights: Optional[Mapping] = None) -> str:
         """按权重采一个函数名。

@@ -252,7 +252,10 @@ class VarSpec:
 # 标量槽校验（parse 期字面量闸 + 运行期动态实参闸共用，与 v3 逐行同）
 # ============================================================
 
-def validate_slot(value, slot: Slot, func_name: str, param_name: str) -> Any:
+# [调整] 2026-10-08 参数序 (value, slot) → (slot, value)：与 slot_const(slot, value)
+#   同序（v4 内唯一"槽+值"反序残留）；v4 命名独立于 v3（用户拍板）。全库 5 个
+#   调用点（parse ×3 / surgery ×1 / compile ×1）均为关键字传参，零调用点改动。
+def validate_slot(slot: Slot, value, func_name: str, param_name: str) -> Any:
     """类型 + 值域校验（口径与 v3 一致：pool 只作采样偏好不作硬闸）。
 
     [变更] 2026-10-07（与 v3 同步）：新增 `enum` 槽分支（只收 choices 成员，

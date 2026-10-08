@@ -67,10 +67,11 @@ from .ir import (
     BINOP_NAMES, UNARY_NAMES, CMP_NAMES, BOOL_NAMES, IF_NAME,
     walk, depth, node_count, same,
 )
-# [调整] 2026-10-08 契约面收窄：原再导出的 `get_variables/get_functions/
-#   tree_depth/tree_node_count`（parse 层）**不再上契约面** —— 前两者是自省工具
-#   （子模块直取），后两者是 `ir.depth`/`ir.node_count` 的**纯别名**（实测
-#   parse.py:463-470 仅转发），属"一个语义两个名字"，收窄即取其正名。
+# [调整] 2026-10-08 契约面收窄：原再导出的 `get_variables/get_functions`
+#   （parse 层）**不再上契约面** —— 自省工具子模块直取。
+#   [删除] 2026-10-08（同日后续）：`tree_depth`/`tree_node_count` 是
+#   `ir.depth`/`ir.node_count` 的纯别名，按"v4 命名独立于 v3"（用户拍板）已从
+#   parse.py 删除 —— 收窄即取正名，一个语义一个名字。
 from .parse import parse_expression
 from .surgery import (
     # [新增] 2026-10-08 波二补回 `get`：路径寻址是"取 + 换"一对（`get(tree, path)`
@@ -89,7 +90,9 @@ from .registry import (
     unregister_function, unregister_macro, unregister_variable,
     make_var, make_const, make_call,
 )
-from .spec import AstExpression, grammar_spec_compact
+# [重命名] 2026-10-08 spec.py → expression.py（v4 抛历史包袱：模块名表意化，
+#   原名系 v3 版图遗产；唯一 import 方即此行，子模块层零外部消费）
+from .expression import AstExpression, grammar_spec_compact
 # [新增] 2026-10-08 gpv53 波一：采样层（GP v53 与计划的 MCTS v3 共用的消费面）。
 from .space import SampleSpace, slot_const
 

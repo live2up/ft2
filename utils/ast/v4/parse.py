@@ -33,15 +33,17 @@ from .errors import DSLSecurityError, DSLSyntaxError
 from .ir import (
     Node, Var, Const, Call,
     BINOP_NAMES, UNARY_NAMES, CMP_NAMES, BOOL_NAMES, IF_NAME,
-    depth as _ir_depth, node_count as _ir_node_count,
 )
 from .registry import (
     CALLABLES, SAFE_CONSTANTS, is_valid_variable, validate_slot,
 )
 
+# [删除] 2026-10-08 tree_depth / tree_node_count：v3 同名别名（纯转发
+#   ir.depth / ir.node_count），v4 命名独立于 v3（用户拍板）⇒ 一个语义一个
+#   名字；唯一消费者 spec.py 改直用 ir.depth / ir.node_count，外部引用这两个
+#   名的模块全部走 v3（gp/v52·v52b·utils/llm·AI_tez），互不影响。
 __all__ = ['parse_expression', 'get_variables', 'get_functions',
-           'tree_depth', 'tree_node_count', '_substitute', '_expand_macro',
-           '_static_numeric_ir']
+           '_substitute', '_expand_macro', '_static_numeric_ir']
 
 DEFAULT_MAX_DEPTH = 30
 DEFAULT_MAX_NODES = 500
@@ -81,11 +83,14 @@ _AST_CMP = {ast.Eq: '__op_eq', ast.NotEq: '__op_ne', ast.Lt: '__op_lt',
 # 静态字面量求值（ast 口径；与 v3 _static_numeric 同语义）
 # ============================================================
 
-def _static_numeric(node: ast.AST) -> Optional[float]:
+# [调整] 2026-10-08 改名 _static_numeric → _static_numeric_ast：与
+#   _static_numeric_ir 对称（口径后缀成对；同文件 _ast_depth/_ast_node_count
+#   已带 ast 前缀）。v4 命名独立于 v3（用户拍板）。私有名，仅本文件 3 处。
+def _static_numeric_ast(node: ast.AST) -> Optional[float]:
     if isinstance(node, ast.Constant):
         return node.value if isinstance(node.value, (int, float)) else None
     if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
-        v = _static_numeric(node.operand)
+        v = _static_numeric_ast(node.operand)
         if v is None:
             return None
         return (+v) if isinstance(node.op, ast.UAdd) else (-v)
@@ -108,7 +113,7 @@ def _static_literal(node: ast.AST):
     if isinstance(node, ast.Constant):
         return node.value if isinstance(node.value, (int, float, bool, str)) else None
     if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
-        v = _static_numeric(node.operand)
+        v = _static_numeric_ast(node.operand)
         if v is None or isinstance(v, bool):
             return None
         return (+v) if isinstance(node.op, ast.UAdd) else (-v)
@@ -455,10 +460,13 @@ def _expand_macro(node: Call) -> Node:
 # 主入口 + 结构自省
 # ============================================================
 
-def parse_expression(expr_str: str, *, max_depth: int = DEFAULT_MAX_DEPTH,
+def parse_expression(expr_text: str, *, max_depth: int = DEFAULT_MAX_DEPTH,
                      max_nodes: int = DEFAULT_MAX_NODES,
                      _macro_params: Optional[Tuple[str, ...]] = None) -> Node:
     """解析 DSL 表达式 → 已过闸的 IR（astv4 编译管线入口）。
+
+    [调整] 2026-10-08 形参 expr_str→expr_text：v4 独立命名（用户拍板），消除
+    与 printer 导出函数 `expr_str` 的同名遮蔽；全库调用点均位置传参，零破坏。
 
     流程: ast.parse → 安全闸（白名单/常量/变量/Call 契约）→ 复杂度闸
           → lowering（算子归约 + 关键字归位）→ IR。
@@ -467,7 +475,7 @@ def parse_expression(expr_str: str, *, max_depth: int = DEFAULT_MAX_DEPTH,
     展开推迟到 compile/签名期，三层同源）。树形 = v3 lowering 后形态。
     """
     try:
-        tree = ast.parse(expr_str.strip(), mode='eval')
+        tree = ast.parse(expr_text.strip(), mode='eval')
     except SyntaxError as e:
         raise DSLSyntaxError(f"语法错误: {e.msg}（位置 {e.offset}）") from e
     _check_safety(tree.body, _macro_params)
@@ -477,16 +485,6 @@ def parse_expression(expr_str: str, *, max_depth: int = DEFAULT_MAX_DEPTH,
     _normalize_call_form(tree.body)
     _check_complexity(tree.body, max_depth, max_nodes)
     return _lower(tree.body)
-
-
-def tree_depth(node: Node) -> int:
-    """IR 真深度（与 v3 同名出口；口径 = ir.depth，层级与 v3 ast 同构）。"""
-    return _ir_depth(node)
-
-
-def tree_node_count(node: Node) -> int:
-    """IR 节点数（口径 ≠ v3 ast.walk；见 ir.node_count 说明）。"""
-    return _ir_node_count(node)
 
 
 def get_variables(node: Node) -> List[str]:

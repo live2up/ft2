@@ -6,7 +6,8 @@ utils/ast/v4/ir.py — 自有 frozen IR（astv4 的表示层核心）
 
 设计要点（对照 Python ast 的结构性差距，探针实测 §2.3）:
   · 全部 frozen dataclass —— 可哈希（构造期缓存 _hash，大树反复哈希不退化）、
-    可共享（子树 interning 天然可做；一期为显式工具 `intern`，见下）
+    可共享（子树 interning 天然可做——_hash 使整树哈希 O(1)；显式 `intern`
+    工具属二期预留，一期未实现）
   · 无 ctx / lineno / 辅助节点 —— 节点数约为 ast 的一半，遍历/签名更快
   · **无函数名字段以外的"名称位"** —— Call.name 是 str，手术/签名零分支
   · **关键字实参在 parse lowering 期归位为位置实参**（D2-b 推广到全体）——

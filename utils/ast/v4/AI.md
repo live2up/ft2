@@ -149,7 +149,7 @@ SampleSpace(functions, *, variables=None, facts=None, allow_diagnostics=False)
 |---|---|
 | `sample_function(rng, *, weights=None)` | 采一个函数名（权重缺省用构造期 Mapping） |
 | `sample_params(name, rng)` | 采全部标量槽 → **原值**列表（int/float/bool/str 按槽类型） |
-| `resample_slot(name, slot, rng)` | 重采**单个**槽（其他槽不动、不耗 rng） |
+| `resample_slot(name, slot_idx, rng)` | 重采**单个**槽（其他槽不动、不耗 rng） |
 | `sample_call(name, rng, *, subtree=None)` | 实参**元组**（IR 节点）；`subtree` 注入深度策略 |
 | `build_call(name, rng, *, subtree=None)` | 完整 `Call` |
 | `arity / slots / siblings / check_call` | 事实查询，委托 `ScopeFacts` |
