@@ -105,6 +105,34 @@ Call(name: str, args: Tuple[Node, ...])
 Hole(hint: str = '')               # D4=① 一期仅预留：parse 不产生、求值遇之即拒
 ```
 
+**参数命名规范（2026-10-08 定，跨模块/跨引擎一致，读一侧可迁移到另一侧）**：
+
+> **适用范围（用户划界）**：本表**只约束 ast v4 及其消费端（gp/v53）**——
+> 命名以 v4 的 IR 体系自身为准，**v3 不是参照系、不是兼容对象、更不在统一范围**。
+> v3/v2 是维护/冻结版（各有 8 个消费端与 rng 兼容基线），其命名一律不动；
+> v4 代码中保留的"与 v3 同/异"字样仅为历史出处标注，不构成命名义务。
+
+| 语义 | 规范名 | 说明 |
+|---|---|---|
+| **整棵树**（函数入口收全树） | `tree` | `evaluate` / `eval_panel` / `surgery.replace` / `sites` 全家 |
+| **任意节点/子树**（递归辅助、单点操作） | `node` | `ir.walk/depth/node_count`、`printer.expr_str`、`signature.canonical_key` |
+| 表达式**文本**参数 | `expr_text` | `parse_expression(expr_text)`；仅指字符串 |
+| 表达式**文本**（存档/属性） | `expr_str` | `printer.expr_str(node)` 打印函数；`Expression.expr` 属性 |
+| 门面构造（串**或**树） | `expr` | `Expression(expr)` —— 语义比 `expr_text` 宽，2026-10-08 拍板保持 |
+| **槽对象**（`Slot` 类型） | `slot` | `slot_const(slot, value)`、`validate_slot(slot, value)` |
+| **槽索引**（int） | `slot_idx` | `resample_slot(name, slot_idx, rng)`、compile 的 `dyn_pos` |
+| 数据字典/面板 | `data` | 公开签名与 compile 闭包内部一律 `data`，不用单字母简写 |
+
+**`tree` 命名定案（2026-10-08 讨论，用户确认）**：IR 是**角色**、tree 是**形态**——
+v4 是**树形 IR**，两词不冲突（需要放弃 tree 词汇的是 SSA/DAG 那类结构）。
+frozen 子树共享只发生在**对象层面** ⇒ 内存可 DAG、**值层面从根往下严格无环仍是
+树**——共享是"可安全共享的树"，不是 tree 名不副实。`tree`/`node` 两名承载真实
+契约：**`tree` 形参的 path 以该参数为根**（surgery 全家 / `evaluate` / `eval_panel` /
+`compile_expr`），`node` 形参 = 任意子树、无 path 语义（ir / printer / signature 的
+递归辅助）。若统一成单一 `node` 会丢路径参照系信息（收益为负），故保留两分法。
+契约同时写进 `ir.Node` docstring。词汇与 GP 生态（v53 `Individual.tree` / `tree_gen` /
+`TreeGenConfig`）及 GP 文献（program tree）一致。
+
 - **全部 `frozen=True`**，构造期预算 `_hash` ⇒ 可哈希、可共享、**手术零深拷贝**。
 - `Call` **没有 func 字段**（函数名是 `name: str`），实参**只有位置形态**
   （关键字在 lowering 期归位）。

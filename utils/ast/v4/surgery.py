@@ -201,7 +201,8 @@ def _coerce_param_const(spec, slot, new: Node) -> Optional[Const]:
         return None
     from .registry import validate_slot
     try:
-        norm = validate_slot(value=new.value, slot=slot,
+        # [调整] 2026-10-08 关键字书写序统一为 (slot=, value=)，对齐定义位置序
+        norm = validate_slot(slot=slot, value=new.value,
                              func_name=spec.name, param_name=slot.name)
     except Exception:
         return None                       # 不合法 → 拒绝（明确，不静默改写）

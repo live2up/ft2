@@ -74,7 +74,16 @@ def is_operator(name: str) -> bool:
 # ============================================================
 
 class Node:
-    """IR 节点基类（类型标记；所有操作按 isinstance 分发）。"""
+    """IR 节点基类（类型标记；所有操作按 isinstance 分发）。
+
+    [记录] 2026-10-08 `tree` 命名契约（讨论定案）：IR 是角色、tree 是形态，
+    v4 = **树形 IR**，两词不冲突。类型系统只有 Node 一种 ⇒ 由参数名承载约定：
+    `tree` 形参 = **整树入口、path 以该参数为根**（surgery 全家 / evaluate /
+    eval_panel / compile_expr）；`node` 形参 = 任意节点/子树、无 path 语义
+    （ir.walk/depth/node_count、expr_str、canonical_key 等递归辅助）。
+    frozen 子树共享只是**对象层面**复用——值层面从根往下严格无环仍是树，
+    共享是"可安全共享的树"，不构成放弃 tree 命名的理由。
+    """
 
     __slots__ = ()
 

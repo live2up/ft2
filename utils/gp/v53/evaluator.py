@@ -156,7 +156,10 @@ class Fitness(Protocol):
 def evaluate_individual(evaluator, fitness, individual,
                         parsimony_penalty: float = 0.001,
                         failure_counter: Optional[FailureCounter] = None,
-                        _expr_str_fn=expr_str) -> float:
+                        # [重命名] 2026-10-08 _expr_str_fn → expr_str_fn：带"私有
+                        #   下划线"却是公开可注入参数，名实矛盾；实测 v53 唯一调用方
+                        #   （population）不传此参 ⇒ 改名零破坏
+                        expr_str_fn=expr_str) -> float:
     """两段式评估编排（对齐 v5 _evaluate_individual 的完整链路）。
 
     [重构] 2026-08-17 从 DefaultGPFEvaluator 的残缺单段式迁移而来，补齐 v5 的
@@ -183,7 +186,7 @@ def evaluate_individual(evaluator, fitness, individual,
         #   （默认参数已给 `expr_str`，不再惰性 import v3、不再兜底成
         #   `lambda t: None` —— 那会把"打印失败"静默变成"样本缺失"）。
         try:
-            expr = _expr_str_fn(individual.tree)
+            expr = expr_str_fn(individual.tree)
         except Exception:
             expr = None
 

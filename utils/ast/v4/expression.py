@@ -56,7 +56,12 @@ class Expression:
     """
 
     def __init__(self, expr):
-        """expr: 表达式字符串 | IR Node（造树产出/手术产出）。"""
+        """expr: 表达式字符串 | IR Node（造树产出/手术产出）。
+
+        [拍板] 2026-10-08 构造参数保持 `expr`（用户）：其语义是"表达式，串或树"，
+        比 `expr_text` 宽；`parse_expression(expr_text)` 的形参仅指字符串文本，
+        两者分工不同，不属同一语义、不需要同名统一。
+        """
         self._expr = expr if isinstance(expr, str) else None
         self.tree: Node = parse_expression(expr) if isinstance(expr, str) \
             else expr

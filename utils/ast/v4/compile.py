@@ -108,16 +108,16 @@ def compile_expr(tree: Node,
     return _build(tree)
 
 
-def _name_lookup(name: str, d: Dict[str, Array]) -> Array:
+def _name_lookup(name: str, data: Dict[str, Array]) -> Array:
     if name in SAFE_CONSTANTS:
         return np.array([SAFE_CONSTANTS[name]])
     upper = name.upper()
-    if upper in d:
-        return np.asarray(d[upper], dtype=float)
-    for key in d:  # 大小写容错（与 v2/v3 同）
+    if upper in data:
+        return np.asarray(data[upper], dtype=float)
+    for key in data:  # 大小写容错（与 v2/v3 同）
         if key.upper() == upper:
-            return np.asarray(d[key], dtype=float)
-    raise KeyError(f"变量 '{name}' 不在数据字典中。可用: {sorted(d.keys())}")
+            return np.asarray(data[key], dtype=float)
+    raise KeyError(f"变量 '{name}' 不在数据字典中。可用: {sorted(data.keys())}")
 
 
 def _build(node: Node) -> Closure:
@@ -125,11 +125,11 @@ def _build(node: Node) -> Closure:
     if isinstance(node, Const):
         v = node.value
         val = (1.0 if v else 0.0) if isinstance(v, bool) else float(v)
-        return lambda d: np.array([val])
+        return lambda data: np.array([val])
 
     if isinstance(node, Var):
         name = node.name
-        return lambda d: np.asarray(_name_lookup(name, d), dtype=float)
+        return lambda data: np.asarray(_name_lookup(name, data), dtype=float)
 
     if isinstance(node, Hole):
         raise DSLSecurityError(
@@ -144,39 +144,39 @@ def _build(node: Node) -> Closure:
     if name in _BINOP_EVAL:
         lf, rf = _build(node.args[0]), _build(node.args[1])
         op = _BINOP_EVAL[name]
-        return lambda d: op(lf(d), rf(d))
+        return lambda data: op(lf(data), rf(data))
 
     if name in _UNARY_EVAL:
         xf = _build(node.args[0])
         op = _UNARY_EVAL[name]
-        return lambda d: op(xf(d))
+        return lambda data: op(xf(data))
 
     if name in _CMP_EVAL:
         lf, rf = _build(node.args[0]), _build(node.args[1])
         op = _CMP_EVAL[name]
-        return lambda d: op(lf(d), rf(d))
+        return lambda data: op(lf(data), rf(data))
 
     if name in BOOL_NAMES:
         fns = [_build(v) for v in node.args]
         if name == BOOL_NAMES[0]:
-            def _and(d, _fns=tuple(fns)):
-                result = np.ones_like(_fns[0](d))
+            def _and(data, _fns=tuple(fns)):
+                result = np.ones_like(_fns[0](data))
                 for f in _fns:
-                    result = np.minimum(result, f(d))
+                    result = np.minimum(result, f(data))
                 return result
             return _and
 
-        def _or(d, _fns=tuple(fns)):
-            result = np.zeros_like(_fns[0](d))
+        def _or(data, _fns=tuple(fns)):
+            result = np.zeros_like(_fns[0](data))
             for f in _fns:
-                result = np.maximum(result, f(d))
+                result = np.maximum(result, f(data))
             return result
         return _or
 
     if name == IF_NAME:
         cf, af, bf = (_build(node.args[0]), _build(node.args[1]),
                       _build(node.args[2]))
-        return lambda d: np.where(cf(d) > 0, af(d), bf(d))
+        return lambda data: np.where(cf(data) > 0, af(data), bf(data))
 
     return _build_call(node)
 
@@ -206,12 +206,16 @@ def _build_call(node: Call) -> Closure:
                 slot = spec.slots[i - spec.data_args]
                 dyn_pos.append((i - spec.data_args, slot, slot.name))
 
-    def _call(d):
-        args = [_unwrap(f(d)) for f in arg_fns]
+    def _call(data):
+        args = [_unwrap(f(data)) for f in arg_fns]
         for slot_idx, slot, pname in dyn_pos:
             arg_i = spec.data_args + slot_idx
             if arg_i < len(args):
-                args[arg_i] = validate_slot(value=args[arg_i], slot=slot,
+                # [调整] 2026-10-08 关键字书写序统一为 (slot=, value=)：
+                #   与 validate_slot 新定义位置序 (slot, value)（bf0d621 拍板，
+                #   与 slot_const 同序）一致。语义不变——关键字绑定与书写序无关；
+                #   同批统一 parse.py ×3 / surgery.py ×1 共 5 处。
+                args[arg_i] = validate_slot(slot=slot, value=args[arg_i],
                                             func_name=fname, param_name=pname)
         return fn(*args)
 

@@ -45,6 +45,17 @@ utils/gp/v53/__init__.py — GP v53 公开 API（**ast v4 原生**；**2026-10-0
   ①②皆**纯重命名 / 死码清理，行为零变化**（v53 回归 35 项锁定；v53 断代后
   "同 seed 可复现"基线不受影响）。
 
+── 参数命名规范（2026-10-08，用户口径："同语义同名，方便上下文理解"）──
+  **参数名跟类型走** —— 一个名字在 v53 全引擎只有一种类型含义：
+  · `cfg`   = TreeGenConfig（tree_gen 全家 + operators 协议，2026-10-08 统一；
+              原 operators 用 `config` 造成"同名不同型"）
+  · `config` = EvolutionConfig（population / selection_for_config）
+  · engine 注入槽/属性保持全称 `tree_config` / `evo_config`（公开 API）
+  · 签名与协议参数一律 `individual`（全称）；循环/局部简写 `ind` 仅限函数体
+  · `expr_text` = 表达式文本参数；`expression_str` = Individual 存档字段
+  · 树/槽/数据字典的命名与 ast v4 同表 —— 见 `utils/ast/v4/AI.md` §4
+    （`tree`=整树入口 / `node`=任意节点；`slot`=槽对象 / `slot_idx`=索引）
+
 ── 模块分工 ──────────────────────────────────────────────────────────
   config          个体（IR 树）/ 树生成配置（范围声明 + 解析缓存）/ 进化参数
   ops             IR 算子构造器 + 位点筛选（取代 v52b tree_ops 的父指针映射）

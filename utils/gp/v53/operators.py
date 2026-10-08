@@ -44,7 +44,7 @@ class CrossoverOperator(Protocol):
     """交叉算子协议。"""
 
     def crossover(self, parent1: Individual, parent2: Individual,
-                  config: TreeGenConfig, rng: np.random.Generator,
+                  cfg: TreeGenConfig, rng: np.random.Generator,
                   gen: int) -> Tuple[Optional[Individual], Optional[Individual]]:
         """返回 (child1, child2)。可能返回 (None, None) 表示跳过交叉。"""
         ...
@@ -56,9 +56,16 @@ class CrossoverOperator(Protocol):
 
 @runtime_checkable
 class MutationOperator(Protocol):
-    """变异算子协议。"""
+    """变异算子协议。
 
-    def mutate(self, individual: Individual, config: TreeGenConfig,
+    [调整] 2026-10-08 参数命名统一（用户口径："同语义同名，方便上下文理解"）：
+    本模块原用 `config: TreeGenConfig`，而 tree_gen 全家用 `cfg`、population/
+    selection 的 `config` 却是 EvolutionConfig —— 同名不同型、同型不同名。
+    统一规则（v53 全引擎）：**参数名跟类型走** —— `TreeGenConfig → cfg`、
+    `EvolutionConfig → config`。调用方（population）位置传参 ⇒ 改名零破坏。
+    """
+
+    def mutate(self, individual: Individual, cfg: TreeGenConfig,
                rng: np.random.Generator, gen: int) -> Individual:
         ...
 
@@ -84,7 +91,7 @@ class DefaultCrossoverOperator:
         self.max_tries = max_tries
 
     def crossover(self, parent1: Individual, parent2: Individual,
-                  config: TreeGenConfig, rng: np.random.Generator,
+                  cfg: TreeGenConfig, rng: np.random.Generator,
                   gen: int) -> Tuple[Optional[Individual], Optional[Individual]]:
         gen_new = max(parent1.generation, parent2.generation) + 1
         donor_paths = sites(parent2.tree)
@@ -119,7 +126,7 @@ class NoCrossover:
 
     name: str = 'none'
 
-    def crossover(self, parent1, parent2, config, rng, gen):
+    def crossover(self, parent1, parent2, cfg, rng, gen):
         return None, None
 
 
@@ -174,7 +181,7 @@ class MutationPipeline:
             return min(self.max_depth, cap)
         return cap
 
-    def mutate(self, individual: Individual, config: TreeGenConfig,
+    def mutate(self, individual: Individual, cfg: TreeGenConfig,
                rng: np.random.Generator, gen: int) -> Individual:
         from .tree_gen import (_mutate_subtree, _mutate_param,
                                _mutate_logic, _mutate_insert_condition)
@@ -183,19 +190,19 @@ class MutationPipeline:
         try:
             if op == 0:
                 new_tree = _mutate_subtree(
-                    config, individual.tree,
+                    cfg, individual.tree,
                     max_depth=self._budget(self.subtree_kwargs, 4))
             elif op == 1:
                 new_tree = _mutate_param(
-                    config, individual.tree,
+                    cfg, individual.tree,
                     max_depth=self._budget(self.param_kwargs, 4))
             elif op == 2:
                 new_tree = _mutate_logic(
-                    config, individual.tree,
+                    cfg, individual.tree,
                     max_depth=self._budget(self.logic_kwargs, 4))
             else:
                 new_tree = _mutate_insert_condition(
-                    config, individual.tree,
+                    cfg, individual.tree,
                     max_depth=self._budget(self.insert_cond_kwargs, 3))
         except Exception:
             return self._clone_parent(individual)

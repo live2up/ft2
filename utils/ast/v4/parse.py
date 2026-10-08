@@ -163,7 +163,8 @@ def _check_call_contract(node: ast.Call, spec) -> None:
                     f"字符串字面量 {lit!r} 只能出现在声明了 choices 的枚举槽位"
                     f"（函数 '{spec.name}' 的槽 '{slot.name}' 不是枚举槽）")
             try:
-                validate_slot(value=lit, slot=slot, func_name=spec.name,
+                # [调整] 2026-10-08 关键字书写序统一为 (slot=, value=)，对齐定义位置序
+                validate_slot(slot=slot, value=lit, func_name=spec.name,
                               param_name=slot.name)
             except Exception as e:  # DSLParamError → 解析期 DSLSecurityError
                 raise DSLSecurityError(str(e)) from e
@@ -184,7 +185,8 @@ def _check_call_contract(node: ast.Call, spec) -> None:
                     f"字符串字面量 {lit!r} 只能出现在声明了 choices 的枚举槽位"
                     f"（函数 '{spec.name}' 的槽 '{slot.name}' 不是枚举槽）")
             try:
-                validate_slot(value=lit, slot=slot,
+                # [调整] 2026-10-08 关键字书写序统一为 (slot=, value=)，对齐定义位置序
+                validate_slot(slot=slot, value=lit,
                               func_name=spec.name, param_name=kw.arg)
             except Exception as e:
                 raise DSLSecurityError(str(e)) from e
@@ -231,7 +233,8 @@ def _canonical_arg(arg: ast.AST, spec, i: int) -> ast.AST:
         lit = _static_literal(arg)
         if lit is not None:
             slot = spec.slots[idx]
-            norm = validate_slot(value=lit, slot=slot,
+            # [调整] 2026-10-08 关键字书写序统一为 (slot=, value=)，对齐定义位置序
+            norm = validate_slot(slot=slot, value=lit,
                                  func_name=spec.name, param_name=slot.name)
             return ast.Constant(value=norm)
     return arg
