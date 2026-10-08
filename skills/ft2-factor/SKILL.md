@@ -1,15 +1,16 @@
 ---
 name: ft2-factor
-description: ft2 因子/特征探索——用 GP 遗传编程与 MCTS 搜索特征表达式。当用户要"挖因子""特征探索""跑 GP""MCTS 搜索""构造适应度函数""评估硬件""表达式搜索""搜索空间声明""结论严谨性检验"，或涉及 factor.v6 / utils.gp.v53（v52b 转维护）/ utils.mcts.v2 / utils.validate / DescriptiveFitness / make_evaluator_ir 时使用。覆盖契约3 两段式、契约7 搜索空间（weights 声明）、v6 评估硬件四件套（含 IR 入口）、GP v53 全 DI 构造（ast v4 原生）、MCTS v2、utils/validate 严谨性检验。
+description: ft2 因子/特征探索——用 GP 遗传编程与 MCTS 搜索特征表达式。当用户要"挖因子""特征探索""跑 GP""MCTS 搜索""构造适应度函数""评估硬件""表达式搜索""搜索空间声明""结论严谨性检验"，或涉及 factor.v6 / utils.gp.v53（v52b 转维护）/ utils.mcts.v3（v2 转维护）/ utils.validate / DescriptiveFitness / make_evaluator_ir 时使用。覆盖契约3 两段式、契约7 搜索空间（weights 声明）、v6 评估硬件四件套（含 IR 入口）、GP v53 全 DI 构造（ast v4 原生）、MCTS v3（ast v4 原生、组件可替换）、utils/validate 严谨性检验。
 agent_created: true
 ---
 
 # ft2-factor — 因子 / 特征探索
 
-用 GP / MCTS 在表达式空间里搜索特征。主线组合：**factor.v6 评估硬件（v3 路径 `make_evaluator` / IR 路径 `make_evaluator_ir`）+ `utils/gp/v53`（主力，ast v4 原生）+ `utils/mcts/v2`**。
+用 GP / MCTS 在表达式空间里搜索特征。主线组合：**factor.v6 评估硬件（IR 路径 `make_evaluator_ir`）+ `utils/gp/v53` + `utils/mcts/v3`（三者 ast v4 原生同代）**。
 
-> **两代并存**：`utils/gp/v53` 是**主力**（消费 ast v4 frozen IR）；`utils/gp/v52b` **转维护**
-> （消费 ast v3），保留作对照基线与回退路径。**新探索一律用 v53**。
+> **版本状态**：`utils/gp/v53` 与 `utils/mcts/v3` 是**主力**（消费 ast v4 frozen IR）；
+> `utils/gp/v52b` 与 `utils/mcts/v2` **转维护**（分别消费 ast v3 / ast v2），
+> 保留作对照基线与回退路径。**新探索一律用 v53 / mcts v3**。
 
 **前置**：通用铁律（防前视 / 费率 / WF / 命名）与版本状态见 **`ft2`** 导航技能。
 **下游**：搜到的特征要回测出报告 → **`ft2-backtest`** + **`notebook-report`**。
@@ -18,15 +19,15 @@ agent_created: true
 
 ## 一、核心架构：契约3 两段式（理解一切的前提）
 
-v6 / gp.v53 / mcts.v2 三者共用同一范式——**搜索算法不碰数据，数据由调用方闭包进 evaluator**：
+v6 / gp.v53 / mcts.v3 三者共用同一范式——**搜索算法不碰数据，数据由调用方闭包进 evaluator**：
 
 ```
-make_evaluator(data)     →  evaluator(v3 ast.Expression)  →  面板 (T,N)   # v52b 路径
-make_evaluator_ir(data)  →  evaluator(v4 IR Node)         →  面板 (T,N)   # v53 路径
+make_evaluator_ir(data)  →  evaluator(v4 IR Node)         →  面板 (T,N)   # v53 / mcts v3 路径
+make_evaluator(data)     →  evaluator(v3 ast.Expression)  →  面板 (T,N)   # v52b / mcts v2 路径
                                                   ↓
                               fitness.compute(面板)  →  float
                                                   ↓
-                            GPEngineV53 / MCTSEngine（只做搜索调度）
+                            GPEngineV53 / MCTSEngineV3（只做搜索调度）
 ```
 
 ```python
@@ -216,35 +217,44 @@ engine.run(verbose=True)      # 也支持 callback：run(verbose=True, callback=
 
 ---
 
-## 四、MCTS v2（与 GP 对称；★ 仍是 ast v2 一代）
+## 四、MCTS v3（主力，ast v4 原生；与 GP 对称）
 
 ```python
-from utils.mcts.v2 import MCTSEngine
-MCTSEngine(
-    evaluator=evaluator,              # evaluator(tree) → evaluated
-    fitness=fitness,                  # .compute(evaluated) → score
-    action_config=ActionConfig(...),  # ★ MCTS 专属：搜索空间边界
-    selection=None,                   # 默认 BayesianUCB
-    validator=None, constraint_manager=None, subtree_monitor=None, cache=None,
+from utils.mcts.v3 import MCTSEngineV3, ActionConfig, EngineConfig
+MCTSEngineV3(
+    evaluator=evaluator,              # evaluator(v4 IR Node) → 面板（配 make_evaluator_ir）
+    fitness=fitness,                  # .compute(面板) → score
+    action_config=ActionConfig(...),  # ★ MCTS 专属：搜索空间边界（顶层直接导出）
+    selection=None,                   # 默认 BayesianUCB；prior_fn= 接线先验（AlphaCFG/AlphaPROBE 位）
+    action_space=None,                # 动作空间整体可替换（默认 7 动作注册表）
+    scope_facts=None,                 # 验证闸（默认 action_config.facts；False=关闭）
+    subtree_monitor=None, cache=None, signature_fn=None,
     best_tracker=None, archive=None, diversity=None,
+    partial_scorer=None,              # 含洞树（部分表达式）先验分；None=跳过
+    forest_policy=None,               # 树间选树可替换点（默认出度感知）
     config=EngineConfig(...), seeds=[SeedSpec(...)], metric='', random_seed=42,
 )
+# forest_policy / partial_scorer 也可构造后换：engine.forest_policy = policy
 ```
 
-> ⚠️ **代际差异（先看这条）**：GP 已换代到 **v53（ast v4 IR）**，而 **MCTS 仍是 v2、绑 ast v2**
-> （`mcts/v2` 还直取 `utils/ast/surgery.py` 私有名，历史缺口未清偿；**MCTS v3 尚未建**）。
-> ⇒ 与 MCTS 配对的 evaluator 走 **v2/v3 路径的 `make_evaluator`**，**不是** `make_evaluator_ir`。
-> （`utils/ast/v4` 的 `SampleSpace` 已为 MCTS v3 预留接口，但那是待建工作，不是现状。）
-
-> ⚠️ `ActionConfig` **未导出到 `utils.mcts.v2` 顶层**（与 v52b 的 `TreeGenConfig` 同类坑）：
-> 必须 `from utils.mcts.v2.config import ActionConfig`，写 `from utils.mcts.v2 import ActionConfig` 会 ImportError。
-> [契约7] 它也支持与 GP **同源**的范围声明：`ActionConfig(weights={...})`（MCTS 只消费集合档——
-> 展平为 `allowed_functions`，权重忽略、方向交给 UCB）或 `ActionConfig.from_scope(resolved)`。
+> **版本状态**：`utils/mcts/v3` 是**主力**（ast v4 原生：frozen IR + 路径寻址手术 +
+> `SampleSpace` 采样 + `ScopeFacts.violations` 验证闸）；`utils/mcts/v2` **转维护**
+> （绑 ast v2 + surgery 私有名，配 `make_evaluator`——新代码勿用）。
+> v3 **断代**：不与 v2 同 seed 复现（键形/rng/手术三处切点）；对照走分布对照。
+> `ActionConfig` 在 v3 **顶层直接导出**（v2 的"不在顶层"坑已修复）；
+> [契约7] 支持 `ActionConfig(weights={...})`（集合档——权重忽略、方向交给 UCB）
+> 或 `ActionConfig.from_scope(resolved)`；`facts` / `space` 出口与 GP 的 TreeGenConfig 同形。
+>
+> **组件可替换**（v3 核心诉求）：动作（Action 组件）、选择（UCB 族）、签名
+> （signature_fn）、多样性（diversity）、监控、缓存、最优追踪全部 Protocol 化；
+> 论文方法→组件映射：LLM 变异=自定义 Action 组件、PUCT+价值网络=selection+prior_fn、
+> 部分表达式=partial_scorer+mask 造洞、GT-Score/EFS=fitness 替换。
 
 与 GP **架构对称**（同遵 utils/search 契约），差异只在 `action_config`（MCTS 需要显式的动作空间定义）。
 
-**选型**：表达式空间大、要全局搜索 → GP（v53）；有强先验、要在窄空间精搜 → MCTS（v2）。
-两者可通过 `utils.search.orchestrator.relay()` 互喂种子（**注意两代树类型不同，接力走字符串 `SeedSpec`**）。
+**选型**：表达式空间大、要全局搜索 → GP（v53）；有强先验、要在窄空间精搜 → MCTS（v3）。
+两者可通过 `utils.search.orchestrator.relay()` 互喂种子（**v53 与 v3 同为 v4 键形，谱系可直接接力**；
+与 v52b/v2 混跑时键形不互通——断代口径）。
 
 ---
 
@@ -263,7 +273,7 @@ from utils.search import SeedSpec, SearchReport, EvaluatorSpec, FitnessSpec, \
 | 契约4 LLM 接口 | 引擎不感知，接力在编排层 |
 | 契约5 `DiversitySpec` | 多样性折扣 |
 | 契约6 `ExpressionArchive` | 表达式归档（`ExpressionRecord` + `InMemoryArchive`，DAG 谱系） |
-| 契约7 搜索空间 | **一份声明、两档表达、双道闸**：`weights`（首推）/ `scope=ScopeSpec`；GP 取概率档、MCTS 取集合档（同源合法集）；原则 V（变量闭集自动剔原语）；验证侧：**v53 走 v4 `ScopeFacts.violations`**（IR 原生），v52b / MCTS 走 `to_syntax_constraint()`。详见 `utils/search/规范架构.md` §8 |
+| 契约7 搜索空间 | **一份声明、两档表达、双道闸**：`weights`（首推）/ `scope=ScopeSpec`；GP 取概率档、MCTS 取集合档（同源合法集）；原则 V（变量闭集自动剔原语）；验证侧：**v53 与 mcts v3 走 v4 `ScopeFacts.violations`**（IR 原生），v52b / mcts v2 走 `to_syntax_constraint()`。详见 `utils/search/规范架构.md` §8 |
 
 > 契约7 出口：`tree_config.flat_pool`（一级平铺采样池）/ `resolved_scope`（剔除原因 + 警告）/ **`allowed_variables`（生效变量集）/ `facts`（`ScopeFacts` 事实面）/ `space`（`SampleSpace` 采样面，v53 独有）** / `describe()`（一行摘要）。
 > 种子与 motif **豁免验证侧闸门但记录**。新增范围/聚焦能力前先读契约7，别另造字段。

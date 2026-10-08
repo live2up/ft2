@@ -18,8 +18,8 @@ py 不固化「评分设计」: 目标函数是任务变量，每个探索必须
 #   评分属任务方法论，归 SKILL.md §六文字描述；可复用目标函数的归宿是
 #   factor 库（参照 IndustryFitness 的库内地位），勿堆进本模板。
 
-MCTS v2 与 GP 架构对称（同遵契约3，差异仅 action_config），接线见 SKILL.md §四；
-注意 MCTS **仍是 ast v2 一代**（配 make_evaluator，不是 make_evaluator_ir）。
+MCTS v3 与 GP 架构对称（同遵契约3，差异仅 action_config），接线见 SKILL.md §四；
+MCTS v3 同为 **ast v4 原生**（配 make_evaluator_ir）；mcts v2 转维护（配 make_evaluator，勿用）。
 
 铁律:
   1. evaluator 签名是 evaluator(tree)，data 由 make_evaluator_ir 闭包 —— 不是 (data, tree)；

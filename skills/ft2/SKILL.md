@@ -20,7 +20,7 @@ agent_created: true
 | 回测 / 账户分析 / 基准对比 / Walk-Forward | **`ft2-backtest`** | `core/AI.md` |
 | 出 HTML 报告 / 图表 / 表格美化 | **`notebook-report`** | `notebook/AI.md` |
 | 因子挖掘 / 特征探索 / 适应度 | **`ft2-factor`** | `factor/AI.md` |
-| **GP v53 搜索（主力）** / MCTS v2 | **`ft2-factor`** | `utils/gp/v53/__init__.py`（v53 头注释即手册）· `utils/mcts/mcts架构.md` |
+| **GP v53 / MCTS v3 搜索（主力，均 ast v4 原生）** | **`ft2-factor`** | `utils/gp/v53/__init__.py` · `utils/mcts/v3/__init__.py`（头注释即手册）· `utils/mcts/mcts架构.md` |
 | 择时信号 / 表达式 DSL / 市场宽度 | **`ft2-backtest`**（§三·路径 D 回测入口） | `signals/AI.md`（**v5 主线**，v4 已冻结） |
 | 搜索契约（1-7）/ 接力 / 归档 / 搜索空间声明 | **`ft2-factor`** §五 | `utils/search/规范架构.md` |
 | DSL 原语 / 变量注册 / IR | —（直接查源码） | **`utils/ast/v4/AI.md`**（v4 消费手册）· `utils/ast/core/declarations.py`（版本中立声明源） |
@@ -33,7 +33,7 @@ agent_created: true
 utils/ast(IR + 原语) → core(引擎·账户) → factor·signals(评估硬件) → notebook(渲染)
                           ↑                    ↑
                     utils/gp·v53         utils/search(契约)
-                    utils/mcts·v2
+                    utils/mcts·v3
 ```
 
 ---
@@ -48,10 +48,10 @@ utils/ast(IR + 原语) → core(引擎·账户) → factor·signals(评估硬件
 | notebook | **v2.3** | — | — | — |
 | **utils/ast** | **v4** | v3 | v2（**含注释，勿动**） | — |
 | **utils/gp** | **v53** | v52b | v51（绑 ast v2）、v5、v6(AURORA，另一种算法) | — |
-| utils/mcts | **v2** | — | v1 | — |
+| utils/mcts | **v3** | v2 | v1 | — |
 
-> **新探索一律走 v6 评估硬件 + `utils/gp/v53`（主力，ast v4 原生）+ MCTS v2**。
-> v52b 转维护（对照基线 / 回退路径，绑 ast v3）；v51 及以下仅供复现历史成果。
+> **新探索一律走 v6 评估硬件 + `utils/gp/v53` + `utils/mcts/v3`（主力，均 ast v4 原生）**。
+> v52b / mcts v2 转维护（对照基线 / 回退路径）；v51 及以下仅供复现历史成果。
 
 ---
 
@@ -120,6 +120,6 @@ utils/ast(IR + 原语) → core(引擎·账户) → factor·signals(评估硬件
 | `ft2` | ✅ | 本文件（导航 + 通用约定） |
 | `ft2-backtest` | ✅ | 四条回测路径（含 SigEngine）+ AccountAnalyzer + to_notebook |
 | `notebook-report` | ✅ | Notebook v2.3 API + 章节模板 + 图表索引 |
-| `ft2-factor` | ✅ | v6 评估硬件 + GP v53（ast v4 原生）/ MCTS v2 + 契约3/7 + 严谨性检验 |
+| `ft2-factor` | ✅ | v6 评估硬件 + GP v53 / MCTS v3（均 ast v4 原生）+ 契约3/7 + 严谨性检验 |
 | `ft2-signals` | 待建 | 择时信号 DSL（**signals.v5 已是实际主力**；当前回测入口挂在 `ft2-backtest` §三·路径 D） |
 | `ft2-pms` | 待建 | 组合管理（暂不在主线） |
