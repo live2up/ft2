@@ -1,5 +1,11 @@
 # -*- coding: utf-8 -*-
-"""utils/ast/v4 回归测试 — v3↔v4 逐位 parity 是阶段 1 验收红线
+"""utils/ast/v4 回归测试 — 差分 oracle（v3 作参照实现）+ v4 自身行为面
+
+[重定性] 2026-10-08 v4 独立化（用户拍板：v4 不考虑兼容 v3，后续消费端是
+独立的 gp/mcts 适配层）：跨引擎对拍组（A/B/C/D）**不是接口兼容义务**，
+定性为**差分 oracle** —— core 的 numba 内核两家共享，而 v4 的闭包编译层是
+独立重写（compile.py 三处"逐位一致红线"），对拍是这层唯一的逐位回归网；
+任何 diff = v4 编译层缺陷信号。v3 本体与其 8 个消费端不受影响。
 
 [新增] 2026-10-06：tmp/test_v4_parity.py 探针转正入库（AGENTS.md「v4 前置
 未完成」②）。为什么必须入库：v3/v4 共用 core（numba 内核 + 声明 + 宏数据），
@@ -40,6 +46,8 @@ import numpy as np
 sys.path.insert(0, r'd:\01-Doc\Quant\ft2')
 
 from utils.ast import v3, v4
+# [调整] 2026-10-08 to_ast 出契约面（零生产消费端），G 组改从 printer 子模块直取
+from utils.ast.v4.printer import to_ast
 
 
 def _eq_nan(a, b) -> bool:
@@ -432,7 +440,7 @@ def test_printer_to_ast_roundtrip_all_operators():
     import ast as _ast
     for e in _PRINTER_EXPRS:
         tree = v4.parse_expression(e)
-        py = v4.to_ast(tree)                       # 原实现此处对含算子表达式抛 KeyError
+        py = to_ast(tree)                       # 原实现此处对含算子表达式抛 KeyError
         compile(py, '<v4printer>', 'eval')         # 无 lineno 时编译报错（波一修复点）
         s = _ast.unparse(py)
         r_ref = v4.eval_panel(tree, DATA2D, ranked=True)
@@ -443,11 +451,11 @@ def test_printer_to_ast_roundtrip_all_operators():
 def test_printer_boolean_and_negation_not_reversed():
     """`and` 不得静默变 `or`；`not` 不得投影成内部名 Call。"""
     import ast as _ast
-    s_and = _ast.unparse(v4.to_ast(v4.parse_expression('CLOSE > 1 and OPEN > 1')))
+    s_and = _ast.unparse(to_ast(v4.parse_expression('CLOSE > 1 and OPEN > 1')))
     assert ' and ' in s_and, f'and 被静默改写: {s_and}'
-    s_or = _ast.unparse(v4.to_ast(v4.parse_expression('CLOSE > 1 or OPEN > 1')))
+    s_or = _ast.unparse(to_ast(v4.parse_expression('CLOSE > 1 or OPEN > 1')))
     assert ' or ' in s_or, s_or
-    s_not = _ast.unparse(v4.to_ast(v4.parse_expression('not (CLOSE > 1)')))
+    s_not = _ast.unparse(to_ast(v4.parse_expression('not (CLOSE > 1)')))
     assert s_not.strip().startswith('not '), f'not 投影错误: {s_not}'
     assert '__op_' not in s_not, f'内部算子名泄漏到投影: {s_not}'
 

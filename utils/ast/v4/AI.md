@@ -45,6 +45,10 @@
 >   `BOOL_NAMES` / `IF_NAME`。造树必须知道每类运算符的**名字与元数**；不发布则
 >   引擎只能自己复制一份等价常量表（双源漂移：v4 新增算子时引擎静默失配）。
 
+> **[调整] 2026-10-08 v4 独立化**：`to_tokens` / `to_ast` **出契约面**（28→26）——
+> 前者 R-d 零消费方（未来 MCTS 缓存启用再加回，守卫变红 = 强制登记消费方），
+> 后者定位"与 v2·v3 对拍互操作"随独立化使命结束；本体保留 `printer` 子模块（§10）。
+
 **被移出 `__all__` 的名字没有删除**，仍在子模块可直接取：
 
 ```python
@@ -209,9 +213,16 @@ ScopeFacts(functions=None, variables=None, allow_diagnostics=False)
 
 | 出口 | 产物 |
 |---|---|
-| `expr_str(node)` | DSL 字符串（人 / LLM / 存量资产 / parity 基线） |
+| `expr_str(node)` | DSL 字符串（人 / LLM / 存量资产；**契约面**） |
+
+> [调整] 2026-10-08 v4 独立化：以下两个**出契约面**（28→26），本体保留本目录
+> `printer.py`——`to_tokens` 按 R-d 零消费方（未来 MCTS 缓存启用再加回）；
+> `to_ast` 的"与 v2·v3 对拍互操作"定位随独立化结束（v4 自身回归 G 组仍直取）：
+
+| 出口（`utils.ast.v4.printer` 子模块级） | 产物 |
+|---|---|
 | `to_tokens(node)` | 全括号前缀 token 序列（规范序列化；缓存键载体；无中缀歧义） |
-| `to_ast(node)` | `ast.Expression`（过渡期互操作 / 与 v2·v3 对拍） |
+| `to_ast(node)` | `ast.Expression`（调试投影） |
 
 > **[修复] 2026-10-08 波一 / 波二**（投影缺陷 **5 处**）
 > `to_ast` 与 `expr_str` 的算子投影错误（同源根因：映射表/判据用**裸名**

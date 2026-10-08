@@ -65,7 +65,7 @@
 - **消费端现状（2026-10-08 实测订正）**：AST **v3 消费端 8 个** —— `factor/v6` · `signals/v5` · `utils/llm` · `utils/search/seeds` · `gp/v52` · `gp/v52b`（等）。**仍绑 v2 的是**：`gp/v5` · `gp/v51` · `gp/v6` · `mcts/v1` · `mcts/v2` · `factor/v5`。
   - 〔原记"`gp/v51` · `mcts/v2` · `factor/v6` · `signals/v5` 仍 import v2、迁移刻意后置"已过时 —— **`factor/v6` 与 `signals/v5` 于 2026-10-07 波一切至 v3**。复现：`git grep -l "utils.ast.v2" -- "*.py"`。〕
   - `mcts/v2` 除 v2 外还直取 `utils/ast/surgery.py` 私有名（历史缺口 P2-20，未清偿）；**不要在它仍连 v2 时替它改**。
-- **v4 前置清单（2026-10-08 波一/波二/波三后）**：① ~~`printer` 的 `to_ast` / 算子名表缺陷~~ ✅ **已修**（投影 5 处：KeyError / `and`→`or` / `not` 投影 / `**` 结合性 / **嵌套比较**；另修"打印→回收结构无损" 3 处：**带符号字面量** `parse` 折叠 / **三元嵌套** 条件位与 body 位加括号 / **同名布尔嵌套** `simplify` 展平 —— 后 3 处由真实链路对照暴露；回归 G 组锁定）② ~~入库回归缺失~~ ✅ **已入库**并扩至 23 项（波三时 22；v9 新增幂等嵌套用例） ③ `ScopeFacts` 消费：**采样器已落 `v4/space.py`（`SampleSpace`）** —— 用户拍板对原 **D7=①** 的改写，偏离登记见 `v4/AI.md` §12 与 `astv4方案.md` §9.1；**语义层校验仍未出口**（`utils/ast/constraints.py` 约束器族约 519 行绑 Python `ast`，喂 v4 IR 的失败形态是**静默判非法**；**v53 已绕过** —— 范围校验改走 `ScopeFacts.violations`，IR 原生）④ ~~契约面未冻结、无 `v4/AI.md`~~ ✅ **已完成**（69 → `CONTRACT_CALLS` 28 ∈ 26±4 + `CONTRACT_DECLS` 21 = 49；守卫测试增删皆红；`v4/AI.md` 已建）。
+- **v4 前置清单（2026-10-08 波一/波二/波三后）**：① ~~`printer` 的 `to_ast` / 算子名表缺陷~~ ✅ **已修**（投影 5 处：KeyError / `and`→`or` / `not` 投影 / `**` 结合性 / **嵌套比较**；另修"打印→回收结构无损" 3 处：**带符号字面量** `parse` 折叠 / **三元嵌套** 条件位与 body 位加括号 / **同名布尔嵌套** `simplify` 展平 —— 后 3 处由真实链路对照暴露；回归 G 组锁定）② ~~入库回归缺失~~ ✅ **已入库**并扩至 23 项（波三时 22；v9 新增幂等嵌套用例） ③ `ScopeFacts` 消费：**采样器已落 `v4/space.py`（`SampleSpace`）** —— 用户拍板对原 **D7=①** 的改写，偏离登记见 `v4/AI.md` §12 与 `astv4方案.md` §9.1；**语义层校验仍未出口**（`utils/ast/constraints.py` 约束器族约 519 行绑 Python `ast`，喂 v4 IR 的失败形态是**静默判非法**；**v53 已绕过** —— 范围校验改走 `ScopeFacts.violations`，IR 原生）④ ~~契约面未冻结、无 `v4/AI.md`~~ ✅ **已完成**（69 → `CONTRACT_CALLS` 28 ∈ 26±4 + `CONTRACT_DECLS` 21 = 49；守卫测试增删皆红；`v4/AI.md` 已建；〔2026-10-08 v4 独立化：`to_tokens`/`to_ast` 出契约面 ⇒ 26+21=47〕）。
   - 〔订正 2026-10-08（波一/波二实测）：原记"`and`→`or` / `not` 投影 / `**` 左结合 **三条已修复**"**不准确** —— 那三条只对 `expr_str` 成立（它一直用 `_NOT_NAME` / `BOOL_NAMES`）；`to_ast` 的三条路径**当时全坏**（无消费端故无人测），`expr_str` 的 `**` 判据也仍写裸名 `'pow'` ⇒ `(a**b)**c` 打印丢括号、重解析成右结合（**语义静默改变**）。此外**首个消费端又暴露三类**：嵌套比较打印成链式比较（产物不可回收）、`ScopeFacts.violations` 误报算子越界（验证闸全量误报）、参数位护栏拒枚举常量（枚举槽不可写）。全部已修并补入回归。〕
 - **版本中立资产在 `utils/ast/core`**（numba 内核 + 原语声明 + 变量 + 宏数据）—— **引擎可换代，原语不换代**。新增原语改 `core/declarations.py`，**只对 v3/v4 及未来引擎生效**；**v2 自 2026-10-06 起自我封闭**：用自带的 `utils/ast/v2/functions.py`（分家时代码区与 core 逐字节一致），不再共享内核，要同步须显式决策。
 - **求值逐位一致由回归锁定**：`utils/ast/v3/regression_test.py`（含 v2↔v3 `tobytes` 对比）。改 v3 求值语义必须先跑它。**v4 已入库回归（23 项）**，但 parity 闸为**值级** `np.array_equal(..., equal_nan=True)`，v3 为 `tobytes()` **位级** —— **差一档**，记为待补（2026-10-08 实测订正，原记"v4 尚无入库回归"已不成立）。
@@ -74,7 +74,7 @@
 
 ### v4 建设与 v53 接入记录（2026-10-08 波一 + 波二 + 波三；v8/v9 起 v4 与 v53 均为主力）
 
-**AST v4 现状（波三后）**：新增 `space.py`（`SampleSpace` 采样层）与 `AI.md`（消费手册）；消费端 **1**（`utils/gp/v53`，波二建成并跑通真实面板；波三由它**在真实链路上又暴露 3 类缺陷**并修复）；契约面 `__all__` = `CONTRACT_CALLS`(28 ∈ 26±4) + `CONTRACT_DECLS`(21) = **49 名**（守卫测试锁定，原 69）；事实面 `ScopeFacts` + **采样面 `SampleSpace`**；入库回归 **23 项**全绿（v9 新增 `simplify` 幂等嵌套用例）。
+**AST v4 现状（波三后）**：新增 `space.py`（`SampleSpace` 采样层）与 `AI.md`（消费手册）；消费端 **1**（`utils/gp/v53`，波二建成并跑通真实面板；波三由它**在真实链路上又暴露 3 类缺陷**并修复）；契约面 `__all__` = `CONTRACT_CALLS`(26 ∈ 26±4) + `CONTRACT_DECLS`(21) = **47 名**（守卫测试锁定，原 69→28→26；2026-10-08 独立化把 `to_tokens`/`to_ast` 移出契约面，本体留 printer 子模块）；事实面 `ScopeFacts` + **采样面 `SampleSpace`**；入库回归 **23 项**全绿（v9 新增 `simplify` 幂等嵌套用例）。
 
 **gp/v53 状态**：**主力**（2026-10-08 v9 转正；`utils/gp/v53/`，回归 **35 项**全绿；同 seed 可复现；真实 31 行业面板端到端 + **5 seed 分布对照**见 `astv4方案.md` §9.1/§9.4；P2-36 收口、自适应聚焦与分布证据见 §9.5）。
 
@@ -282,7 +282,7 @@ from utils.gp.v53.engine import GPEngineV53
 from utils.ast.v4.parse import parse_expression
 ```
 
-**AST 版本边界（2026-10-08 v8 更新）**：AST 引擎消费端**一律经 `utils.ast.v4` 顶层**导入——`v4/__init__.py` 是**主力版本契约面**（`CONTRACT_CALLS`/`CONTRACT_DECLS` 共 49 名，守卫测试锁定，增删皆红），`v4/<子模块>`（ir / parse / printer / surgery / registry / signature / compile / spec / space）属内部实现，随版本变动。**v3 转入维护**：`v3/__init__.py` 作为**维护版契约面**仅供既有消费端继续使用（见上方「AST 引擎状态」）。
+**AST 版本边界（2026-10-08 v8 更新）**：AST 引擎消费端**一律经 `utils.ast.v4` 顶层**导入——`v4/__init__.py` 是**主力版本契约面**（`CONTRACT_CALLS`/`CONTRACT_DECLS` 共 47 名，守卫测试锁定，增删皆红），`v4/<子模块>`（ir / parse / printer / surgery / registry / signature / compile / expression / space）属内部实现，随版本变动。**v3 转入维护**：`v3/__init__.py` 作为**维护版契约面**仅供既有消费端继续使用（见上方「AST 引擎状态」）。
 唯一例外：需触碰**私有件**的内部测试，可走子模块路径。
 〔2026-10-08 v8 用户拍板翻回"v4 主力 / v3 维护"——同日早些曾因 v4 零消费端翻转为 v3 主力；现前置（消费面 + 首个消费端 gp/v53）已全部就位。〕
 **新代码不得再 import v2**；`v2` 已冻结，其顶层路径仅供尚未迁移的旧消费端（`gp/v5`·`gp/v51`·`gp/v6`·`mcts/v1`·`mcts/v2`·`factor/v5`）继续使用。

@@ -81,7 +81,14 @@ from .surgery import (
 )
 # parse 已就绪 → 内置宏数据转 IR 模板（beta / ts_var）
 _registry_mod._load_core_macros()
-from .printer import expr_str, to_tokens, to_ast
+# [调整] 2026-10-08 v4 独立化（用户拍板：v4 不考虑兼容 v3，消费端为独立的
+#   gp/mcts 适配层）：to_tokens / to_ast **出契约面**（28→26）——
+#   · to_ast 定位是"过渡期适配/与 v2·v3 对拍互操作"，兼容使命随独立化结束；
+#   · to_tokens 按 R-d 判据零消费方，不占契约面（未来 MCTS 缓存启用再加回，
+#     守卫变红 = 强制登记消费方）。
+#   两者本体保留 printer 子模块（v4 回归 G 组改从 printer 直取）；expr_str
+#   仍是契约面（gp/v53 消费）。
+from .printer import expr_str
 from .signature import canonical_key, subtree_keys
 from .compile import eval_panel, evaluate
 from .registry import (
@@ -114,7 +121,8 @@ from .space import SampleSpace, slot_const
 
 CONTRACT_CALLS = (
     # ── 解析与多视图投影（R7）──
-    'parse_expression', 'expr_str', 'to_tokens', 'to_ast',
+    #   [调整] 2026-10-08：to_tokens/to_ast 出契约面（28→26）——登记见 import 处
+    'parse_expression', 'expr_str',
     # ── 结构事实 ──
     'walk', 'depth', 'node_count', 'same',
     # ── 手术（路径寻址 · 纯函数返回新树）──

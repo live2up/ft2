@@ -7,7 +7,9 @@ utils/ast/v4/printer.py — IR 的多视图投影（D2-b=① 中缀还原 + R7 �
 投影一览（IR 是枢纽，字符串/token/ast 都是投影）:
   expr_str(node)  → DSL 字符串（人/LLM/存量资产/parity 基线）
   to_tokens(node) → 全括号前缀 token 序列（规范序列化；RL 系/缓存键载体）
-  to_ast(node)    → Python ast.Expression（过渡期适配/与 v2/v3 对拍互操作）
+                    〔2026-10-08 出契约面：R-d 零消费方；未来 MCTS 缓存启用再加回〕
+  to_ast(node)    → Python ast.Expression（调试投影；v4 回归 G 组在用）
+                    〔2026-10-08 出契约面："与 v2/v3 对拍互操作"使命随 v4 独立化结束〕
 
 中缀还原的括号纪律（保证 `parse(expr_str(t))` 结构等价，round-trip 由
 parity 脚本实测锁定）:
