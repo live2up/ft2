@@ -372,6 +372,42 @@ def test_surgery_sites_param_sites_replace_simplify():
     assert s3.expr == '0', s3.expr
 
 
+def test_simplify_idempotent_nesting_and_log_excluded():
+    """幂等原语嵌套 `f(f(x)) → f(x)`；**`log` 必须被排除**（它不是幂等）。
+
+    [新增] 2026-10-08 v9。准入判据 = **数值实测恒等**，而非照搬 v3
+    `constraints.SemanticConstraint._REDUNDANT_NESTING` —— 后者是**搜索空间启发式**
+    （剪"无意义"），不保证数学恒等。实测（`eval_panel`，2D 合成面板）：
+      `cs_rank(cs_rank(x)) ≡ cs_rank(x)` ✅（三重亦塌缩到一层）
+      `abs(abs(x)) ≡ abs(x)` ✅ ；`sign(sign(x)) ≡ sign(x)` ✅
+      **`log(log(x)) ≠ log(x)` ❌ ⇒ 明确排除**（照搬会让 `simplify` 静默改数值语义，
+        撞《astv4方案.md》§7 红线 2「失败必须明确报错，禁静默算错」）。
+    为何要锁：冗余嵌套是"同一语义两个 `canonical_key`"的制造者（去重失效 / 接力漂移），
+    与布尔展平同源；且它属"改"而非"判"，放 `surgery.simplify` 正合"先简化后验证"约定。
+    """
+    for fn in ('cs_rank', 'abs', 'sign'):
+        inner = v4.parse_expression(f'{fn}(CLOSE)')
+        nested = v4.parse_expression(f'{fn}({fn}(CLOSE))')
+        triple = v4.parse_expression(f'{fn}({fn}({fn}(CLOSE)))')
+        assert v4.same(v4.simplify(nested), inner), f'{fn} 二元嵌套未化简'
+        assert v4.same(v4.simplify(triple), inner), f'{fn} 三重嵌套未塌缩到一层'
+        assert v4.same(v4.simplify(inner), inner), f'{fn}(x) 单层被误改'
+        # 化简不改数值语义
+        assert _eq_nan(v4.eval_panel(v4.simplify(nested), DATA2D, ranked=True),
+                       v4.eval_panel(inner, DATA2D, ranked=True)), fn
+
+    # 排除项守卫：log 非幂等 ⇒ 必须原样返回
+    log2 = v4.parse_expression('log(log(CLOSE))')
+    assert v4.same(v4.simplify(log2), log2), \
+        'log(log(x)) 被误简化（会静默改变数值语义）'
+
+    # 非嵌套 / 异名嵌套不受影响
+    for e in ('ts_mean(CLOSE, 20)', 'cs_rank(ts_mean(CLOSE, 20))',
+              'abs(ts_mean(CLOSE, 20))', 'abs(sign(CLOSE))'):
+        t = v4.parse_expression(e)
+        assert v4.same(v4.simplify(t), t), e
+
+
 # ============================================================
 # G. 投影（printer）—— to_ast / expr_str 的算子还原（2026-10-08 波一新增）
 # ============================================================

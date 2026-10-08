@@ -7,10 +7,15 @@
   钉住（《astv4方案.md》C2「完善性以真实消费端为准」）。
 
 验收口径（断代后，用户 2026-10-08 拍板）：
-  ① 造树/变异/交叉的产物**合法**（过 v4 `ScopeFacts.violations`）且深度受控；
-  ② `expr_str` 产物**可被 v4 parse 回收**且求值同值（种子接力的前提）；
-  ③ **同 seed 可复现**（不做跨引擎对拍）；
-  ④ 引擎装配面：协议闸显式报错、`SearchReport` 字段齐、去重池正确。
+ ① 造树/变异/交叉的产物**合法**（过 v4 `ScopeFacts.violations`）且深度受控；
+ ② `expr_str` 产物**可被 v4 parse 回收**且求值同值（种子接力的前提）；
+ ③ **同 seed 可复现**（不做跨引擎对拍）；
+ ④ 引擎装配面：协议闸显式报错、`SearchReport` 字段齐、去重池正确。
+
+[补充] 2026-10-08 v9：v53 转主力后，**装配面覆盖补齐到不低于维护版 v52b** ——
+  E 段 12 个 `test_replaceable_*`（逐槽注入 + 断言自定义实现**真被调用**）与
+  F 段 S1 守卫 + 深度端到端，均自 `gp/v52b/regression_test.py` 移植
+  （口径理由：主力引擎不应比维护版更少被钉住）。
 
 运行: OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
       python -m pytest utils/gp/v53/regression_test.py -q
@@ -18,6 +23,7 @@
 """
 from __future__ import annotations
 
+import inspect
 import random
 import sys
 import traceback
@@ -26,10 +32,16 @@ import numpy as np
 
 sys.path.insert(0, r'd:\01-Doc\Quant\ft2')
 
-from utils.ast.v4 import (Call, depth, eval_panel, expr_str,  # noqa: E402
-                         parse_expression, same)
-from utils.gp.v53 import (EvolutionConfig, GPEngineV53, Individual,  # noqa: E402
-                         TreeGenConfig)
+from utils.ast.v4 import (Call, Var, depth, eval_panel, expr_str,  # noqa: E402
+                         parse_expression, same, walk)
+from utils.gp.v53 import (BestTrackerProtocol, CrossoverOperator,  # noqa: E402
+                         DirectionTrackerProtocol, Evaluator,
+                         EvolutionConfig, Fitness, GPEngineV53, Individual,
+                         IslandManager, IslandStrategy, MotifLibrary,
+                         MotifStrategy, MutationOperator, PopulationManager,
+                         PopulationStrategy, QuickFilter, SelectionStrategy,
+                         StagnationStrategy, TreeGenConfig,
+                         evaluate_individual)
 from utils.gp.v53.operators import (DefaultCrossoverOperator,  # noqa: E402
                                     MutationPipeline)
 from utils.gp.v53.tracking import BestTracker  # noqa: E402
@@ -219,14 +231,23 @@ def _mk_engine(seed=42, **kw):
 
 
 def test_protocol_gate_raises_at_construction():
-    """不符协议的注入组件必须在**构造期**显式 `TypeError`（不静默回退）。"""
+    """不符协议的注入组件必须在**构造期**显式 `TypeError`（不静默回退）。
+
+    [强化] 2026-10-08 v9（移植 v52b 的 S1-4 断言段）：不只要求"抛了 TypeError"，
+    还要求**报文点名槽位与缺失成员** —— 否则用户拿到一句无信息量的 TypeError，
+    仍需自行猜测哪个组件不合规（v52b 侧同款守卫见其 S1-4 用例）。
+    """
+    class NotSelection:
+        pass
+
     try:
-        _mk_engine(selection=object())
+        _mk_engine(selection=NotSelection())
         raise AssertionError('协议闸未拦下不合法 selection')
     except AssertionError:
         raise
-    except TypeError:
-        pass
+    except TypeError as exc:
+        msg = str(exc)
+        assert 'selection' in msg and 'select' in msg, msg
 
 
 def test_engine_smoke_and_report_fields():
@@ -248,6 +269,581 @@ def test_engine_reproducible_same_seed():
     assert r1['best_fitness'] == r2['best_fitness'], (
         r1['best_fitness'], r2['best_fitness'])
     assert r1['best_expression'] == r2['best_expression']
+
+
+# ============================================================
+# D2. P2-36 收口：软偏置路径的变量闭集（2026-10-08 v9）
+# ============================================================
+
+def _vars_of(tree) -> set:
+    """IR 树中的数据变量名（大写）。"""
+    return {n.name.upper() for n in walk(tree) if isinstance(n, Var)}
+
+
+def test_unbiased_cfg_respects_variable_fallback():
+    """P2-36 收口（生成侧）：软偏置路径下**探索通道**产物变量 ⊆ 声明集。
+
+    [修复] 2026-10-08 v9：`_unbiased_cfg` 原读 `resolved_scope.variables`
+    —— 软偏置路径（只给 `var_weights`、不设 `var_allowlist`）下为空 ⇒ 回落
+    **默认变量池**，探索/变异通道越界（实测 5/6；该洞自 v51 起三代同构复制，
+    `tmp/probe_p236_v53_vs_v52b.py`）。改读 `cfg.allowed_variables`（带
+    var_weights 兜底）＝与主通道**同一出口**（gp升级方案 §5.3 修法一）。
+    本用例是 P2-36 自 v51 立项以来的**第一条定向用例**。
+    """
+    cfg = _cfg(21, weights={'ts_mean': 1, 'ts_std': 1, 'ts_rank': 1},
+               var_weights={'CLOSE': 1.0})
+    for _ in range(12):
+        t = _random_tree_explore(cfg, max_depth=3)
+        bad = _vars_of(t) - {'CLOSE'}
+        assert not bad, (expr_str(t), bad)
+
+
+def test_engine_softbias_scope_closed_end_to_end():
+    """P2-36 收口（端到端）：软偏置配置跑一轮，**进入评估**的个体 ⊆ 声明集。
+
+    判据 = "进入评估"（记录型 evaluator）：任何个体到达评估前必已通过
+    `population._constraint_check`（验证侧）——本用例同时锁生成侧与验证侧。
+    """
+    seen = []
+
+    def rec_eval(tree):
+        seen.append(tree)
+        return eval_panel(tree, DATA, ranked=True)
+
+    cfg = TreeGenConfig(rng=random.Random(3),
+                        weights={'ts_mean': 1, 'ts_std': 1, 'ts_rank': 1},
+                        var_weights={'CLOSE': 1.0})
+    eng = GPEngineV53(evaluator=rec_eval, fitness=_Fitness(), tree_config=cfg,
+                      evo_config=EvolutionConfig(population_size=24,
+                                                 generations=2, max_depth=3),
+                      random_seed=1, metric='probe')
+    eng.run(verbose=False)
+    assert seen, '没有任何个体进入评估'
+    bad = sorted({v for t in seen for v in _vars_of(t)} - {'CLOSE'})
+    assert not bad, f'越界变量进入评估: {bad}'
+
+
+# ============================================================
+# D3. 自适应聚焦（weight_provider）：分布可动、边界不可动（2026-10-08 v9）
+# ============================================================
+
+def test_apply_focus_swaps_space_not_facts():
+    """自适应聚焦的结构不变量：**分布（space）可换、边界（facts）不可换**。
+
+    [新增] 2026-10-08 v9。"灵活性加在分布层，刚性留在边界层"的用例化：
+    provider 重建 SampleSpace 后，候选集（`function_names`）与 `facts` 对象
+    恒等；越界键由 SampleSpace 构造闸以 `ScopeError` 拒绝（不静默裁剪，红线 2）；
+    plan 为 None ⇒ 还原静态。`facts` 本身无 setter（结构性只读）。
+    """
+    from utils.ast.v4 import ScopeError
+    eng = _mk_engine(seed=5)
+    static = eng.tree_config.space
+    eng.evo_config.weight_provider = lambda gen, i, rep: {'ts_mean': 1.0}
+    eng._apply_focus(0, 0, static)
+    assert eng.tree_config.space is not static, 'space 应被重建'
+    assert eng.tree_config.space.function_names == static.function_names, \
+        '候选集不得变（边界层刚性）'
+    assert eng.tree_config.facts is static.facts, 'facts 不得换'
+    eng.tree_config.space = static                       # 还原
+    # provider 返回 None ⇒ 还原静态
+    eng.evo_config.weight_provider = lambda gen, i, rep: None
+    eng._apply_focus(1, 0, static)
+    assert eng.tree_config.space is static
+    # 越界键 ⇒ ScopeError（不静默裁剪）
+    eng.evo_config.weight_provider = lambda gen, i, rep: {'nope': 1.0}
+    try:
+        eng._apply_focus(2, 0, static)
+        raise AssertionError('越界键应被 ScopeError 拒绝')
+    except ScopeError:
+        pass
+    finally:
+        eng.tree_config.space = static
+        eng.evo_config.weight_provider = None
+
+
+def test_weight_provider_deterministic_and_per_island():
+    """provider 生效时：① 同 seed 仍可复现；② 每代每岛都被调用（island_idx 可用）。
+
+    [新增] 2026-10-08 v9。确定性口径：provider 必须是 `(gen, island_idx, report)`
+    的**纯函数**（不得内部持随机源）——这是 provider 契约的一部分，本用例以
+    "同 seed 两次 run 逐位一致"锁死。
+    """
+    calls = []
+
+    def provider(gen, island_idx, report):
+        calls.append((gen, island_idx))
+        return {'ts_mean': 3.0, 'ts_std': 1.0} if gen >= 1 else None
+
+    def build():
+        return GPEngineV53(
+            evaluator=_evaluator, fitness=_Fitness(),
+            tree_config=TreeGenConfig(rng=random.Random(9)),
+            evo_config=EvolutionConfig(population_size=24, generations=2,
+                                       max_depth=3, num_islands=2,
+                                       weight_provider=provider),
+            random_seed=13, metric='probe')
+
+    r1 = build().run(verbose=False)
+    calls.clear()
+    r2 = build().run(verbose=False)
+    assert r1['best_fitness'] == r2['best_fitness'], (
+        r1['best_fitness'], r2['best_fitness'])
+    assert r1['best_expression'] == r2['best_expression']
+    assert {(0, 0), (0, 1), (1, 0), (1, 1)} <= set(calls), sorted(set(calls))
+
+
+# ============================================================
+# E. 注入面可替换性 12/12（S1-7：逐槽注入 + 断言"真被调用"）
+# ============================================================
+#
+# [新增] 2026-10-08 v9（v53 转主力后与 v52b 对齐）。自 `gp/v52b/regression_test.py`
+#   同段移植，方法论要点原样保留：
+#     · 探针**只实现协议声明的成员**（不 import 任何默认实现）；
+#     · 断言**自定义方法真被调用** —— 否则"注入了没被用"会假阳性通过。
+#   v53 侧的适配只有一处：树是 v4 **IR（不可变）** ⇒ 探针的"克隆"直接**共享子树**，
+#   不再需要 `copy.deepcopy`（v52b 侧必须深拷贝防就地污染）。
+
+def _engine_any(**kw) -> GPEngineV53:
+    """setdefault 形态的引擎构造（避免与 `_mk_engine` 的显式实参撞名）。"""
+    kw.setdefault('evaluator', _SpyEvaluator())
+    kw.setdefault('fitness', _SpyFitness())
+    kw.setdefault('evo_config', EvolutionConfig(population_size=12,
+                                                generations=2, max_depth=3))
+    kw.setdefault('random_seed', 1)
+    kw.setdefault('metric', 'regression')
+    return GPEngineV53(**kw)
+
+
+def _run_with(slot, spy, **kw):
+    """注入指定槽位跑一轮，返回 (engine, spy)。"""
+    engine = _engine_any(**{slot: spy}, **kw)
+    engine.run(verbose=False)
+    return engine, spy
+
+
+class _SpyEvaluator:
+    def __init__(self):
+        self.calls = 0
+
+    def __call__(self, tree):
+        self.calls += 1
+        return eval_panel(tree, DATA, ranked=True)
+
+
+class _SpyFitness:
+    def __init__(self):
+        self.calls = 0
+
+    def compute(self, factor_values):
+        self.calls += 1
+        fv = np.asarray(factor_values, dtype=float)
+        v = fv[np.isfinite(fv)]
+        return float(np.std(v)) if v.size else -999.0
+
+
+class _SpyQuickFilter:
+    def __init__(self):
+        self.calls = 0
+
+    @property
+    def name(self):
+        return 'spy-filter'
+
+    def accept(self, individual):
+        self.calls += 1
+        return True          # 必须放行，否则 fill_population 会空转
+
+
+class _SpySelection:
+    def __init__(self):
+        self.calls = 0
+
+    @property
+    def name(self):
+        return 'spy-selection'
+
+    def select(self, population, fitnesses, rng):
+        self.calls += 1
+        idx = int(np.argmax(fitnesses))
+        return idx, population[idx]
+
+
+class _SpyCrossover:
+    """最小合法交叉：IR 不可变 ⇒ 直接共享两个亲本的树（零深拷贝）。"""
+
+    def __init__(self):
+        self.calls = 0
+
+    @property
+    def name(self):
+        return 'spy-crossover'
+
+    def crossover(self, parent1, parent2, config, rng, gen):
+        self.calls += 1
+        return Individual(tree=parent1.tree), Individual(tree=parent2.tree)
+
+
+class _SpyMutation:
+    def __init__(self):
+        self.calls = 0
+
+    @property
+    def name(self):
+        return 'spy-mutation'
+
+    def mutate(self, individual, config, rng, gen):
+        self.calls += 1
+        return Individual(tree=individual.tree)
+
+
+class _SpyIsland:
+    def __init__(self):
+        self.calls = []
+
+    def split(self, population):
+        self.calls.append('split')
+        return [list(population)]
+
+    def migrate(self, current_gen, islands):
+        self.calls.append('migrate')
+        return islands
+
+
+class _SpyMotif:
+    def __init__(self):
+        self.calls = []
+
+    def update(self, population, current_gen):
+        self.calls.append('update')
+
+    def get_seeds(self, count, max_depth=6):
+        self.calls.append('get_seeds')
+        return []
+
+
+class _SpyStagnation:
+    def __init__(self):
+        self.calls = 0
+        self._g = 0
+
+    def update(self, gen_best_fitness):
+        self.calls += 1
+        self._g += 1
+        return {'mutation_prob': 0.3, 'crossover_prob': 0.5}
+
+    @property
+    def stagnant_gens(self):
+        return self._g
+
+    def reset(self):
+        self._g = 0
+
+
+class _SpyDirectionTracker:
+    def __init__(self):
+        self.calls = []
+
+    def classify(self, individual):
+        self.calls.append('classify')
+        return 'other'
+
+    def update_generation(self, gen, population):
+        self.calls.append('update_generation')
+
+    def direction_report(self):
+        self.calls.append('direction_report')
+        return {}
+
+
+class _SpyBestTracker:
+    """签名去重 + 全局最优（成员与 `BestTrackerProtocol` 一致，不得多不得少）。"""
+
+    def __init__(self):
+        self.calls = []
+        self._pool = []
+        self.global_best = None
+        self._by_sig = {}
+
+    @property
+    def best_fitness(self):
+        return self.global_best.fitness if self.global_best else -999.0
+
+    @property
+    def best_pool(self):
+        return self._pool
+
+    def update(self, population):
+        self.calls.append('update')
+        for ind in population:
+            if ind.fitness is None or ind.fitness <= -900:
+                continue
+            sig = ind.signature or ind.expression_str
+            prev = self._by_sig.get(sig)
+            if prev is None:
+                self._by_sig[sig] = ind
+                self._pool.append(ind)
+            elif ind.fitness > prev.fitness:      # 同签名 → 更优者胜
+                self._pool[self._pool.index(prev)] = ind
+                self._by_sig[sig] = ind
+            if self.global_best is None or ind.fitness > self.global_best.fitness:
+                self.global_best = ind
+
+    def top(self, k=5):
+        self.calls.append('top')
+        return sorted(self._pool, key=lambda x: x.fitness or -999.0,
+                      reverse=True)[:k]
+
+
+class _SpyPopulation:
+    """最简种群管理：精英保留 + 变异填充（自带 evaluator / fitness）。
+
+    只调用注入进来的 selection / mutation，不 import 任何默认实现。
+    """
+
+    def __init__(self, tree_config, evaluator, fitness, quick_filter,
+                 parsimony_penalty=0.001, max_depth=3):
+        self.tree_config = tree_config
+        self.evaluator = evaluator
+        self.fitness = fitness
+        self.quick_filter = quick_filter
+        self.parsimony_penalty = parsimony_penalty
+        self.max_depth = max_depth
+        self.rng = np.random.default_rng(0)
+        self.evaluation_count = 0
+        self.calls = []
+
+    def _evaluate(self, ind):
+        self.evaluation_count += 1
+        return evaluate_individual(self.evaluator, self.fitness, ind,
+                                   self.parsimony_penalty)
+
+    def fill_population(self, target_size, seed_ratio=0.1, seeds=None,
+                        motif_seeds=None):
+        self.calls.append('fill_population')
+        out = []
+        for _ in range(target_size):
+            ind = Individual(tree=_random_tree_explore(self.tree_config,
+                                                       self.max_depth))
+            ind.fitness = self._evaluate(ind)
+            out.append(ind)
+        return out
+
+    def next_generation(self, population, config, selection, crossover,
+                        mutation, explore_ratio=0.15, elite_ratio=0.1,
+                        random_inject_ratio=0.03, gen=0,
+                        op_probs=None, target_size=None):
+        self.calls.append('next_generation')
+        n = target_size if target_size else config.population_size
+        farr = np.array([i.fitness or -999.0 for i in population])
+        sorted_pop = sorted(population, key=lambda x: x.fitness or -999.0,
+                            reverse=True)
+        out = [Individual(tree=i.tree) for i in
+               sorted_pop[:max(1, int(n * elite_ratio))]]
+        while len(out) < n:
+            _, parent = selection.select(sorted_pop, farr, self.rng)
+            child = mutation.mutate(parent, self.tree_config, self.rng, gen)
+            child.fitness = self._evaluate(child)
+            out.append(child)
+        return out[:n]
+
+
+def test_replaceable_evaluator():
+    _, s = _run_with('evaluator', _SpyEvaluator())
+    assert s.calls > 0, '自定义 evaluator 未被调用（注入了没被用）'
+
+
+def test_replaceable_fitness():
+    _, s = _run_with('fitness', _SpyFitness())
+    assert s.calls > 0, '自定义 fitness 未被调用'
+
+
+def test_replaceable_quick_filter():
+    _, s = _run_with('quick_filter', _SpyQuickFilter())
+    assert s.calls > 0, '自定义 quick_filter 未被调用'
+
+
+def test_replaceable_selection():
+    _, s = _run_with('selection', _SpySelection())
+    assert s.calls > 0, '自定义 selection 未被调用'
+
+
+def test_replaceable_crossover():
+    _, s = _run_with('crossover', _SpyCrossover())
+    assert s.calls > 0, '自定义 crossover 未被调用'
+
+
+def test_replaceable_mutation():
+    _, s = _run_with('mutation', _SpyMutation())
+    assert s.calls > 0, '自定义 mutation 未被调用'
+
+
+def test_replaceable_island():
+    _, s = _run_with('island_manager', _SpyIsland())
+    assert 'split' in s.calls and 'migrate' in s.calls, s.calls
+
+
+def test_replaceable_motif():
+    e, s = _run_with('motif_library', _SpyMotif())
+    # get_seeds 只在种群初始化时被调用（fill_population 的 motif 配额）
+    assert 'get_seeds' in s.calls and 'update' in s.calls, s.calls
+    assert e.best() is not None
+
+
+def test_replaceable_stagnation():
+    _, s = _run_with('stagnation_detector', _SpyStagnation())
+    assert s.calls > 0, '自定义 stagnation 未被调用'
+
+
+def test_replaceable_direction_tracker():
+    _, s = _run_with('direction_tracker', _SpyDirectionTracker())
+    assert 'update_generation' in s.calls and 'direction_report' in s.calls, s.calls
+
+
+def test_replaceable_best_tracker():
+    e, s = _run_with('best_tracker', _SpyBestTracker())
+    assert 'update' in s.calls, s.calls
+    assert s.global_best is not None, 'global_best 未被填充'
+    # top() 由引擎**公开 API** 消费（报告 / 接力），run() 内不直接调用 ——
+    # 故单独走一次 engine.top() 才能证明该成员真的被引擎使用。
+    assert e.top(3) is not None
+    assert 'top' in s.calls, s.calls
+
+
+def test_replaceable_population_manager():
+    pop = _SpyPopulation(TreeGenConfig(), _SpyEvaluator(), _SpyFitness(),
+                         _SpyQuickFilter(), 0.001, 3)
+    engine = _engine_any(population_manager=pop, quick_filter=pop.quick_filter)
+    engine.run(verbose=False)
+    assert pop.calls.count('fill_population') == 1, pop.calls
+    assert pop.calls.count('next_generation') >= 1, pop.calls
+
+
+# ============================================================
+# F. 深度端到端 + S1 协议面守卫（自 v52b 移植，逐条核对过 v53 现状）
+# ============================================================
+
+def test_max_depth_not_enforced_when_disabled():
+    """`max_depth=None` 保持旧行为（不设硬边界）—— 兼容直接构造方。
+
+    引擎路径**总是**显式传入 `evo_config.max_depth`（见 engine 构造），
+    故"默认修好"由引擎保证；本条只锁"显式关闭时不误伤"。
+    """
+    pipe = MutationPipeline(max_depth=None)
+    rng = np.random.default_rng(3)
+    cfg = _cfg(5)
+    ind = Individual(tree=parse_expression('ts_mean(CLOSE, 10)'))
+    for _ in range(50):                       # 只要求不抛异常
+        pipe.mutate(ind, cfg, rng, 0)
+
+
+def test_engine_run_respects_max_depth():
+    """端到端：一次真实 run 后，最优池个体深度不得超 `evo_config.max_depth`。
+
+    [依据] v52b 2026-10-07 的实测教训（`max_depth=4` 却出 depth=6，见
+      `memory/2026-10-07`）：`insert_cond` 每代包一层 IfExp，缺后置校验则单调增深。
+      v53 首日即带后置校验，本条把它锁在**引擎**层面（不只流水线层面）。
+    """
+    MAXD = 3
+    engine = _engine_any(evo_config=EvolutionConfig(population_size=24,
+                                                    generations=3,
+                                                    max_depth=MAXD))
+    engine.run(verbose=False)
+    pool = engine.top(200)
+    bad = [(i.depth, i.expression_str) for i in pool if i.depth > MAXD]
+    assert not bad, 'run 后仍有越界个体 %d 例，例如 depth=%d: %s' % (
+        len(bad), bad[0][0], bad[0][1])
+    # 顺带：`Individual.depth` 字段与现场复算一致（防字段与树脱节）
+    for i in pool:
+        assert i.depth == depth(i.tree), i.expression_str
+
+
+def _code_only(src: str) -> str:
+    """剔除注释后的源码 —— 源码级守卫的判据面。
+
+    为什么不能直接对 `inspect.getsource` 做字符串断言：改造注释里常"引述"被
+    修掉的旧写法，直接断言会把自己的说明文字判成回归。故先按行切掉 `#` 之后内容。
+    """
+    return '\n'.join(line.split('#', 1)[0] for line in src.splitlines())
+
+
+def test_s1_1_best_tracker_protocol_declares_engine_used_members():
+    attrs = set(getattr(BestTrackerProtocol, '__protocol_attrs__', ()))
+    assert {'global_best', 'best_pool'} <= attrs, attrs
+
+    class Bad:                      # 缺 global_best / best_pool
+        def update(self, population):
+            ...
+
+        def top(self, k=5):
+            return []
+
+        @property
+        def best_fitness(self):
+            return -999.0
+
+    try:
+        _engine_any(best_tracker=Bad())
+    except TypeError as exc:
+        msg = str(exc)
+        assert 'global_best' in msg or 'best_pool' in msg, msg
+    else:
+        raise AssertionError('缺 global_best/best_pool 的实现应被构造期拦截')
+
+
+def test_s1_2_engine_reads_public_stagnant_gens():
+    code = _code_only(inspect.getsource(GPEngineV53))
+    assert '_stagnant_gens' not in code, '引擎仍读私有名 _stagnant_gens'
+    assert 'stagnation_detector.stagnant_gens' in code
+
+
+def test_s1_3_all_twelve_protocols_are_runtime_checkable():
+    protos = [Evaluator, Fitness, QuickFilter, SelectionStrategy,
+              CrossoverOperator, MutationOperator, IslandStrategy,
+              MotifStrategy, StagnationStrategy, DirectionTrackerProtocol,
+              BestTrackerProtocol, PopulationStrategy]
+    assert len(protos) == 12, len(protos)
+    for p in protos:
+        # 未标 @runtime_checkable 时 isinstance 直接抛 TypeError
+        # ("Instance and class checks can only be used with @runtime_checkable
+        #  protocols.")。本断言即该缺陷的守卫。
+        try:
+            isinstance(object(), p)
+        except TypeError as exc:
+            raise AssertionError(
+                '%s 未标 @runtime_checkable: %s' % (p.__name__, exc)) from exc
+
+
+def test_s1_5_dead_protocol_methods_removed():
+    for proto, dead in ((IslandStrategy, 'enabled'), (MotifStrategy, 'size')):
+        attrs = set(getattr(proto, '__protocol_attrs__', ()))
+        assert dead not in attrs, (proto.__name__, dead, attrs)
+    # 实现侧保留（内部使用 / 公开访问器），不做破坏性删除
+    assert hasattr(IslandManager, 'enabled')
+    assert hasattr(MotifLibrary, 'size')
+
+
+def test_s1_6_explicit_channel_signature_and_no_config_smuggling():
+    sig = inspect.signature(PopulationManager.next_generation)
+    assert 'op_probs' in sig.parameters and 'target_size' in sig.parameters
+    assert sig.parameters['op_probs'].default is None, '默认 None = 回落 config'
+    assert sig.parameters['target_size'].default is None
+    assert list(sig.parameters)[-2:] == ['op_probs', 'target_size'], \
+        '必须在尾部（不动既有位置参数）'
+    src = inspect.getsource(GPEngineV53.run)
+    assert 'replace(s_cfg' not in src.replace(' ', ''), \
+        '引擎仍在用 dataclasses.replace 夹带动态状态'
+    assert 'op_probs=op_probs' in src and 'target_size=len(island_pop)' in src
+
+
+def test_s1_6_target_size_is_honoured():
+    """行为面：`target_size` 显式给出时，代数输出长度听它而非 `population_size`。"""
+    pop = _SpyPopulation(TreeGenConfig(), _SpyEvaluator(), _SpyFitness(),
+                         _SpyQuickFilter(), 0.001, 3)
+    parents = pop.fill_population(8)
+    cfg = EvolutionConfig(population_size=99)
+    out = pop.next_generation(parents, cfg, _SpySelection(), _SpyCrossover(),
+                              _SpyMutation(), target_size=6)
+    assert len(out) == 6, len(out)
 
 
 # ============================================================

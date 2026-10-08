@@ -1,5 +1,5 @@
 """
-utils/gp/v52b/__init__.py — GP v52b 公开 API（ast v3 原生）
+utils/gp/v52b/__init__.py — GP v52b 公开 API（ast v3 原生；**2026-10-08 v9 起转维护**）
 =============================================================================
 [新增] 2026-08-10 基于 MCTS v2 模块化模式重构 GP v5：
   - 策略模式注入：Selection / Crossover / Mutation / Evaluator / QuickFilter
@@ -30,6 +30,14 @@ utils/gp/v52b/__init__.py — GP v52b 公开 API（ast v3 原生）
     · 引擎构造末尾加契约闸，不符协议的注入**构造期**即显式 TypeError（S1-4）；
     · 故本文件把 12 个 Protocol 全部纳入 __all__，使调用方**只需经顶层**
       即可拿到"注入契约"本身（此前只导出 6 个，另 6 个须钻子模块）。
+
+[定位] 2026-10-08 v9：**v52b 转入维护阶段**（用户拍板，GP 主力换为 `gp/v53`，
+  后者 ast v4 原生）。
+  · 保留作**对照基线与回退路径**：既有调用继续可用、缺陷可修，不删除；
+  · **不再接收新功能 / 新消费端**；新代码请用 `utils.gp.v53`；
+  · 绑 ast v3（v3 亦已转维护）⇒ 与 v53 有口径差异：裸默认池（v52b 按分类规模
+    加权 / v53 等权）、`canonical_key` 键形、rng 断代（不与 v53 同 seed 复现）；
+  · `SearchSpace` 的 `sample_call` rng 顺序仍是本引擎的同 seed 复现基线。
 """
 from .config import EvolutionConfig, Individual
 from .engine import GPEngineV52B

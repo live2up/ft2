@@ -196,7 +196,14 @@ def _unbiased_cfg(cfg: Optional[TreeGenConfig]) -> TreeGenConfig:
             cached = TreeGenConfig()
         else:
             funcs = cfg.resolved_scope.flatten_functions()
-            var = cfg.resolved_scope.variables
+            # [修复] 2026-10-08 v9（P2-36 收口，gp升级方案 §5.3 修法一）：原读
+            #   `resolved_scope.variables` —— 软偏置路径（只给 var_weights、不设
+            #   var_allowlist）下为空 ⇒ 本配置回落**默认变量池**，探索/变异通道
+            #   越界（实测 5/6，四代同构复制；tmp/probe_p236_v53_vs_v52b.py）。
+            #   改读 `cfg.allowed_variables`（带 var_weights 兜底）＝与主通道
+            #   **同一出口**，「生效变量集」唯一化。安全性实测：random.choices(k=1)
+            #   恒消耗一次抽样 ⇒ 非软偏置配置（两出口恒等）逐位不变。
+            var = cfg.allowed_variables
             spec = ScopeSpec(
                 primitives_flat=PrimitiveScope({f: 1.0 for f in funcs}),
                 variables=(PrimitiveScope({v: 1.0 for v in var}) if var else None))

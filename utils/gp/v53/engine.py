@@ -21,7 +21,7 @@ import time
 
 import numpy as np
 
-from utils.ast.v4 import canonical_key, expr_str
+from utils.ast.v4 import SampleSpace, canonical_key, expr_str
 from utils.search import SearchReport, SeedSpec, ExpressionRecord
 from utils.search.diversity import StructuralDiversity
 
@@ -242,6 +242,29 @@ class GPEngineV53:
         if getattr(self.tree_config, '_rng_managed', False):
             self.tree_config.rng = random.Random(self.random_seed)
 
+    def _apply_focus(self, gen: int, island_idx: int, static_space) -> None:
+        """每代每岛：按 `weight_provider` 重建**分布层**（space），边界层不动。
+
+        [新增] 2026-10-08 v9（对应设计原则"灵活性加在分布层，刚性留在边界层"）：
+          · 只换 `tree_config.space`（SampleSpace 承载采样分布），**`facts` 不换**
+            ⇒ 验证闸（`ScopeFacts.violations`）的候选范围刚性保持；
+          · SampleSpace 构造器自带"键 ⊄ 事实面 ⇒ ScopeError"闸（v4/space.py）
+            ⇒ provider 产出越界键**不静默裁剪**（红线 2）；
+          · plan 为 None（或未配 provider）⇒ 还原静态声明权重；
+          · 只影响引擎自建 population 的生成路径（注入 population 时其
+            tree_config 由调用方管理，本方法不触碰）。
+        """
+        provider = self.evo_config.weight_provider
+        plan = None
+        if provider is not None:
+            plan = provider(gen, island_idx,
+                            self.direction_tracker.direction_report())
+        if plan is None:
+            self.tree_config.space = static_space
+        else:
+            self.tree_config.space = SampleSpace(plan,
+                                                 facts=self.tree_config.facts)
+
     def run(self, verbose: bool = True, callback=None) -> Dict[str, Any]:
         """主进化循环。返回结果字典。
 
@@ -275,7 +298,11 @@ class GPEngineV53:
             op_probs = self.stagnation_detector.update(
                 self.best_tracker.best_fitness)
 
+            static_space = self.tree_config.space
             for i, island_pop in enumerate(islands):
+                # [新增] 2026-10-08 v9：自适应聚焦（分布层）——provider 每代每岛
+                #   重建 SampleSpace；边界层（facts）不换。详见 `_apply_focus`。
+                self._apply_focus(gen, i, static_space)
                 islands[i] = self.population.next_generation(
                     population=island_pop, config=s_cfg,
                     selection=self.selection, crossover=self.crossover,
@@ -286,6 +313,9 @@ class GPEngineV53:
                     gen=gen,
                     op_probs=op_probs,
                     target_size=len(island_pop))
+                # 用后即还原：下一岛重新按 provider 应用；未配 provider 时
+                # `_apply_focus` 本身就会还原为 static_space（零行为变化）。
+                self.tree_config.space = static_space
 
             islands = self.island_manager.migrate(gen, islands)
 

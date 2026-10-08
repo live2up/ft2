@@ -45,6 +45,14 @@ __all__ = [
 Path = Tuple[int, ...]
 Guard = Callable[[Call, int], bool]   # (parent_call, arg_index) -> True=禁止
 
+#: **幂等一元原语**：`f(f(x)) ≡ f(x)`（数值实测恒等，见 simplify docstring）。
+#: [新增] 2026-10-08 v9。为何是常量而不是声明事实：`core` 目前没有"幂等"这个
+#:   事实字段，为 3 个名字去动版本中立声明层（影响 v3 与全部 FuncSpec 构造路径）
+#:   不划算；按"每个能力绑定一个真实消费方才启用"的判据，先落本模块常量。
+#:   **新增幂等原语时必须同步此集**（否则冗余嵌套又开始产出两个 `canonical_key`）；
+#:   若第二个消费方出现，再提升为 `core/declarations.py` 的声明事实。
+_IDEMPOTENT_UNARY = frozenset({'cs_rank', 'abs', 'sign'})
+
 
 # ============================================================
 # 路径寻址原语
@@ -269,7 +277,19 @@ def simplify(tree: Node) -> Node:
       单位元: x*1 / x/1 → x；x+0 / x-0 → x
       自反: x-x → 0
       布尔展平: and(a, and(b, c)) → and(a, b, c)（同名 and/or 嵌套展平）
+      **幂等原语嵌套**: f(f(x)) → f(x)（f ∈ `_IDEMPOTENT_UNARY` = cs_rank / abs / sign）
     只做语义等价化简，不改数值语义（NaN/inf/±0 下亦等价）。
+
+    [新增] 2026-10-08 v9（幂等嵌套）: 规则**准入判据 = 数值实测恒等**，不是照搬
+    v3 `constraints.SemanticConstraint._REDUNDANT_NESTING`（后者是**搜索空间启发式**，
+    剪的是"无意义"，不保证数学恒等）。实测（`eval_panel`，60×8 合成面板）：
+      `cs_rank(cs_rank(x)) ≡ cs_rank(x)` ✅（三重嵌套亦塌缩到一层）
+      `abs(abs(x)) ≡ abs(x)` ✅ ；`sign(sign(x)) ≡ sign(x)` ✅
+      **`log(log(x)) ≠ log(x)` ❌ —— 故 log 被明确排除**（照搬会让 `simplify`
+      静默改数值语义，撞 §7 红线 2）。
+    为何要做：与布尔展平同源 —— 冗余嵌套是"同一语义两个 `canonical_key`"的
+    制造者（去重失效 / 种子接力漂移）；且它属"改"而非"判"，放本模块正合
+    该模块自己的约定"**先简化后验证**"（`constraints.py` 文件头）。
 
     [新增] 2026-10-08 波三（布尔展平）：**IR 的 and/or 是 n 元**（`parse._lower`
     对 `ast.BoolOp.values` 平铺），而造树/交叉可产出"同名嵌套"的二元形态
@@ -290,6 +310,9 @@ def simplify(tree: Node) -> Node:
     if name == '__op_neg' and isinstance(node.args[0], Call) \
             and node.args[0].name == '__op_neg':
         return node.args[0].args[0]
+    if name in _IDEMPOTENT_UNARY and len(node.args) == 1 \
+            and isinstance(node.args[0], Call) and node.args[0].name == name:
+        return node.args[0]
     if name in ('__op_mul', '__op_div', '__op_add', '__op_sub') \
             and _is_numeric_const(node.args[1]):
         ident = 1 if name in ('__op_mul', '__op_div') else 0

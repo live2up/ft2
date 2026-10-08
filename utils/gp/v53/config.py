@@ -22,7 +22,7 @@ utils/gp/v53/config.py — 进化配置 + Individual + 树生成配置（ast v4 
 """
 
 from dataclasses import dataclass, field
-from typing import Dict, Optional
+from typing import Callable, Dict, Optional
 import random
 import logging
 
@@ -232,6 +232,19 @@ class TreeGenConfig:
         """采样空间（v4 `SampleSpace`，产出 IR；见 `utils/ast/v4/AI.md` §6）。"""
         return self._space
 
+    @space.setter
+    def space(self, v: SampleSpace) -> None:
+        """[新增] 2026-10-08 v9：**分布层可换、事实层不可换**。
+
+        `facts` 保持只读（property 无 setter）＝验证闸的候选范围结构性刚性；
+        只有 `space`（采样分布）可被引擎的自适应聚焦（`weight_provider`）每代
+        重建。二者分离正是"灵活性加在分布层，刚性留在边界层"的 API 化。
+        """
+        if not isinstance(v, SampleSpace):
+            raise TypeError(
+                f'space 只接受 SampleSpace 实例，收到 {type(v).__name__}')
+        self._space = v
+
     def describe(self) -> str:
         """一行范围摘要（供实验日志）。"""
         return self._resolved.summary()
@@ -369,6 +382,16 @@ class EvolutionConfig:
     mutate_param_weight: float = 0.3
     mutate_logic_weight: float = 0.15
     mutate_insert_cond_weight: float = 0.15
+
+    # ── 自适应聚焦（分布层）[新增] 2026-10-08 v9 ──
+    # 签名 `(gen, island_idx, direction_report) -> Optional[Mapping[str, float]]`；
+    # 返回 None = 本代本岛沿用静态声明权重。约束（"分布可动、边界不可动"）：
+    #   · 引擎只重建 `SampleSpace`（分布），`facts` 不换 ⇒ 验证闸候选范围刚性；
+    #   · 键越出声明范围 ⇒ `ScopeError`（SampleSpace 构造闸，不静默裁剪——红线 2）；
+    #   · 初始种群恒用静态声明权重（初始多样性跟随声明，自适应自第 1 代起基于证据）；
+    #   · None（默认）= 关闭，行为与无此字段逐位一致。
+    weight_provider: Optional[Callable[[int, int, Dict],
+                                       Optional[Dict[str, float]]]] = None
 
 
 DEFAULT_EVO_CONFIG = EvolutionConfig()

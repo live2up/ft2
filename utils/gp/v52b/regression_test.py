@@ -591,6 +591,65 @@ def test_engine_smoke_report_fields():
     assert all(s.expression for s in sr.best_pool), 'best_pool 表达式不得为空'
 
 
+# ══════════════════════════════════════════════════════════════════════════
+# P2-36 收口：软偏置路径的变量闭集（2026-10-08 v9；自 v51 立项以来首条定向用例）
+# ══════════════════════════════════════════════════════════════════════════
+
+def _v3_vars(tree) -> set:
+    """v3 树中的**数据变量名**（排除函数名 —— v3 的 `Call.func` 也是 `ast.Name`）。"""
+    import ast as _ast
+    funcs = {id(n.func) for n in _ast.walk(tree)
+             if isinstance(n, _ast.Call) and isinstance(n.func, _ast.Name)}
+    return {n.id.upper() for n in _ast.walk(tree)
+            if isinstance(n, _ast.Name) and id(n) not in funcs
+            and n.id not in ('True', 'False', 'None', 'math')}
+
+
+def _ast_unparse(tree) -> str:
+    import ast as _ast
+    return _ast.unparse(tree)
+
+
+def test_unbiased_cfg_respects_variable_fallback():
+    """[修复] 2026-10-08 v9（gp升级方案 §5.3 修法一）：`_unbiased_cfg` 改读
+    `cfg.allowed_variables`（带 var_weights 兜底）＝与主通道**同一出口**。
+
+    原读 `resolved_scope.variables` 在软偏置路径（只给 var_weights、不设
+    var_allowlist）下为空 ⇒ 探索/变异通道回落**默认变量池**（实测越界 5/6，
+    `tmp/probe_p236_v53_vs_v52b.py`；该洞自 v51 起三代同构复制，验证侧
+    `SyntaxConstraint` 只查函数名故无人拦截）。随机流安全已实测：
+    `random.choices(k=1)` 恒消耗一次抽样 ⇒ 非软偏置配置逐位不变。
+    """
+    cfg = TreeGenConfig(rng=random.Random(7),
+                        weights={'ts_mean': 1, 'ts_std': 1, 'ts_rank': 1},
+                        var_weights={'CLOSE': 1.0})
+    for _ in range(12):
+        t = _random_tree_explore(cfg, max_depth=3)
+        bad = _v3_vars(t) - {'CLOSE'}
+        assert not bad, (_ast_unparse(t), bad)
+
+
+def test_engine_softbias_scope_closed_end_to_end():
+    """P2-36 端到端：软偏置配置跑一轮，**进入评估**的个体变量 ⊆ 声明集。"""
+    seen = []
+
+    def rec_eval(tree):
+        seen.append(tree)
+        return eval_panel(tree, _DATA)
+
+    cfg = TreeGenConfig(rng=random.Random(3),
+                        weights={'ts_mean': 1, 'ts_std': 1, 'ts_rank': 1},
+                        var_weights={'CLOSE': 1.0})
+    engine = _engine(evaluator=rec_eval, fitness=_SpyFitness(),
+                     tree_config=cfg,
+                     evo_config=_small_cfg(population_size=24, generations=2,
+                                           max_depth=3))
+    engine.run(verbose=False)
+    assert seen, '没有任何个体进入评估'
+    bad = sorted({v for t in seen for v in _v3_vars(t)} - {'CLOSE'})
+    assert not bad, f'越界变量进入评估: {bad}'
+
+
 if __name__ == '__main__':
     fails = 0
     for name, fn in sorted(globals().items()):

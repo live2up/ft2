@@ -255,7 +255,7 @@ quick_filter.accept()  /  _evaluate()  /  _constraint_check()
 | astv2 债 | v51 落点（2026-10-02 复核） | 坏的是哪个契约 | v51 该不该修 |
 |---|---|---|---|
 | **P2-35** 求值异常静默转 -999 | `evaluator.py:123-148`（**5 处** `except: return -999.0`）；`tree_gen.py:102-119` | B 正确性 | 🔴 **该修，且应提到 Phase 1**（§5.2） |
-| **P2-36** `var_weights` 被丢弃 | `tree_gen.py:238-262` vs `config.py:297-300` | A 效率 | 🟡 低优先（根因已定位，见 §5.3） |
+| **P2-36** `var_weights` 被丢弃 | `tree_gen.py:238-262` vs `config.py:297-300` | A 效率 | ✅ **已修 2026-10-08 v9**（§5.3 修法一落地，收口见 §5.3 末） |
 | **P2-20** `surgery` 8 私有名零公共 API | v51 **6 处** import：`engine:17` `config:20` `operators:29` `population:157` `tracking:18` `tree_gen:20` | 契约面 | ⚠️ 修 astv2 侧会**破 v51 六个 import 点**（§6 Phase 2） |
 | **P2-31** 频繁子树监控失效 | **v51 零消费** —— 全库消费点只有 `mcts/v1/tree.py:259` 与 `mcts/v2/tree.py:116` | —— | ⚠️ astv2 标的 `gp/v51/engine.py:175` **行号已漂移**，且 v51 **从未接线**（§5.4） |
 | **P1-2 / P1-17** 参数双闸 | v51 已自动接线 `_build_scope_constraint` | B | ✅ v51 无需动，**是 MCTS 缺的参照** |
@@ -290,6 +290,21 @@ astv2 记的是现象（「探索/变异通道变量越界 5/6」）。本轮定
 2. **真缺陷是「一个语义一个名字」被违反**（AGENTS.md 明令）——「生效变量集」两个出口。修法二选一：`_unbiased_cfg` 改用 `cfg.allowed_variables`，或正式把 `var_weights` 的聚焦能力废止、归一到 `scope.variables`。**须先拍板哪条是合法入口**。
 
 按 astv2 §0.5 的分类，`var_weights` 属**软偏置**（契约 A），不紧急；`var_allowlist` / `scope` 属**硬边界**（契约 B），已完好。
+
+> **✅ 收口（2026-10-08 v9）**：拍板 = **修法一** —— `_unbiased_cfg` 改用 `cfg.allowed_variables`
+> （「生效变量集」单一出口），`gp/v51` 不动（冻结层），**`gp/v52b` 与 `gp/v53` 已修**（各 ~2 行）。
+> 定向实测（`tmp/probe_p236_v53_vs_v52b.py`，触发条件 = `weights` 声明函数集 + `var_weights={'CLOSE':1.0}`）：
+> - **修前**：v52b 探索通道原始产物越界 **5/6** 且**进入评估**（91 棵中含 5 个越界变量 ——
+>   该洞自 v51 起三代同构复制，验证侧 `SyntaxConstraint` 只查函数名故无人拦截）；
+>   v53 生成侧同洞、由第二道闸（`ScopeFacts.violations` 查变量闭集）兜住（进入评估零越界）。
+> - **修后**：v52b / v53 生成侧与验证侧**全部零越界**。
+> - **随机流安全**：`random.choices(k=1)` 恒消耗一次抽样（实测）⇒ 非软偏置配置
+>   （`var_allowlist`/`scope.variables`，两出口恒等）**逐位不变**，v52b↔v52 镜像与
+>   v53 同 seed 复现基线均不破。
+> - **回归**：`test_unbiased_cfg_respects_variable_fallback` + `test_engine_softbias_scope_closed_end_to_end`
+>   （v52b / v53 各两条；**P2-36 自 v51 立项以来首条定向用例**）。
+> - **教训（跨代复制纪律）**：组件化复制会复制代码但不会复制审查 —— 挂账随复制扩散了三代。
+>   新规：复制生成新一代引擎时，必须显式过一遍上一代的挂账清单（逐条判定"已修 / 仍存在 / 因换代失效"）。
 
 ### 5.4 P2-31 —— 需要更正 astv2 的归因
 
