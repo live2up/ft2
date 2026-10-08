@@ -2,6 +2,14 @@
 utils/mcts/v2/ — MCTS 搜索引擎 v2（扁平模块，对齐 GP v5 风格）
 =============================================================================
 
+[转维护] 2026-10-08：v2 **转入维护阶段** —— `utils/mcts/v3`（ast v4 原生）
+  已建成转正为 MCTS 主力。v2 保留作**对照基线与回退路径**：
+  · 既有调用（utils/search/experiment.py 的 mcts_v2 工厂、外部脚本）继续可用；
+  · 缺陷可修；**不再接收新功能/新消费端**；
+  · 绑 ast v2 + utils/ast/surgery.py 私有名（P2-20 在 v2 侧维持现状）；
+  · 与 v3 存在口径差异（canonical_key 键形、rng 顺序、手术语义——断代），
+    跨引擎对照走分布对照，不做同 seed 逐位对拍。
+
 设计:
   - 引擎只做编排（select→expand→evaluate→backprop），0 业务判断
   - 通过构造参数显式注入 evaluator + fitness + selection，适配因子/择时/任意场景

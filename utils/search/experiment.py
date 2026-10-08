@@ -250,9 +250,13 @@ def build_experiment(config: Dict[str, Any],
     elif engine_type == 'mcts_v2':
         return _build_mcts_v2(config, ctx, evaluator, fitness,
                               seed_exprs, budget, metric, random_seed)
+    # [新增] 2026-10-08 MCTS v3（ast v4 原生主力）；mcts_v2 转维护仍可用
+    elif engine_type == 'mcts_v3':
+        return _build_mcts_v3(config, ctx, evaluator, fitness,
+                              seed_exprs, budget, metric, random_seed)
     else:
         raise ValueError(
-            f'未知引擎: "{engine_type}"。可用: gp_v51, mcts_v2')
+            f'未知引擎: "{engine_type}"。可用: gp_v51, mcts_v2, mcts_v3')
 
 
 def _build_gp_v51(config, ctx, evaluator, fitness,
@@ -330,6 +334,62 @@ def _build_mcts_v2(config, ctx, evaluator, fitness,
         seed=random_seed,
     )
     return MCTSEngine(
+        evaluator=evaluator,
+        fitness=fitness,
+        action_config=ac,
+        config=cfg,
+        seeds=[SeedSpec(expression=s) for s in seeds],
+        metric=metric,
+        random_seed=random_seed,
+    )
+
+
+def _build_mcts_v3(config, ctx, evaluator, fitness,
+                   seeds, budget, metric, random_seed):
+    """[新增] 2026-10-08 装配 MCTS v3 引擎（ast v4 原生主力）。
+
+    与 _build_mcts_v2 的差异：ActionConfig 经 v3 顶层导出（v2 的
+    "ActionConfig 不在包顶层" 坑在 v3 修复）；范围声明可直接用
+    weights/契约7 链（config['scope_weights']），键形为 v4 canonical。
+    """
+    from utils.mcts.v3 import MCTSEngineV3, EngineConfig, ActionConfig
+    from utils.search import SeedSpec
+
+    scope_kw = {}
+    if config.get('scope_weights') is not None:
+        # 契约7 统一组语法（v3 采集档）：{'trend': 30, 'my_pack': (['rsi'], 15)}
+        scope_kw['weights'] = config['scope_weights']
+    if config.get('var_allowlist') is not None:
+        scope_kw['var_allowlist'] = set(config['var_allowlist'])
+    if scope_kw:
+        ac = ActionConfig(
+            param_windows=config.get('param_windows', [5, 10, 20, 60, 120]),
+            param_thresholds=config.get('param_thresholds', [0.05, 0.1, 0.2]),
+            **scope_kw)
+    else:
+        ac = ActionConfig(
+            allowed_variables=config.get('allowed_variables',
+                ['CLOSE', 'OPEN', 'HIGH', 'LOW', 'VOLUME', 'AMOUNT']),
+            allowed_functions=config.get('allowed_functions',
+                {'ts_roc', 'ts_rank', 'ts_std', 'ts_min', 'ts_max',
+                 'ts_mean', 'ts_sum', 'ts_delta', 'ts_zscore',
+                 'cs_rank', 'cs_zscore', 'abs', 'log', 'sign', 'sqrt'}),
+            param_windows=config.get('param_windows', [5, 10, 20, 60, 120]),
+            param_thresholds=config.get('param_thresholds', [0.05, 0.1, 0.2]),
+        )
+    n_branches = config.get('n_branches', 3)
+    cfg = EngineConfig(
+        n_iterations=max(1, budget // n_branches),
+        n_branches=n_branches,
+        max_depth=config.get('max_depth', 6),
+        early_stop_rounds=config.get('early_stop_rounds', 0),
+        best_pool_size=config.get('best_pool_size', 20),
+        enable_diverse_pool=config.get('enable_diverse_pool', True),
+        enable_similarity_discount=config.get('enable_similarity_discount', False),
+        verbose=config.get('verbose', False),
+        seed=random_seed,
+    )
+    return MCTSEngineV3(
         evaluator=evaluator,
         fitness=fitness,
         action_config=ac,

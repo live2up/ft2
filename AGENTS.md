@@ -2,7 +2,7 @@
 
 > AI 助手自动加载。**根据任务领域，按需读取对应模块的 AI.md 以获取最新 API 速查、架构图和参数说明。**
 >
-> **版本：v9 | 更新日期：2026-10-08（定位翻转：AST v4 主力 / v3 维护；GP v53 主力 / v52b 维护）**
+> **版本：v10 | 更新日期：2026-10-08（MCTS v3 建成转正：AST v4 / GP v53 / MCTS v3 主力三同代；v2 MCTS 转维护）**
 
 ## 按需读取规则
 
@@ -13,14 +13,14 @@
 | 因子挖掘 / 因子轮动 / 因子检验 / 适应度计算 | `factor/AI.md` |
 | 择时信号 / 表达式引擎 / Walk-Forward / 市场宽度 | `signals/AI.md` |
 | GP 遗传编程（**主力 v53**（AST v4 原生）；**v52b**（AST v3）转维护） | `utils/gp/v53/__init__.py`（**主力**：模块分工 + 依赖纪律）+ `utils/gp/v52b/__init__.py`（**维护版**：对照基线与回退路径）+ `utils/gp/AI.md`（主体仍是 v5 用法，版本块已 2026-10-08 重写） |
-| MCTS 蒙特卡洛树搜索（v2 统一架构） | `utils/mcts/mcts架构.md` |
+| MCTS 蒙特卡洛树搜索（**主力 v3**（AST v4 原生）；**v2** 转维护） | `utils/mcts/v3/__init__.py`（**主力**：模块分工 + 断代声明 + 三键决策 + 挂账清单）+ `utils/mcts/mcts架构.md` |
 | 搜索契约 / orchestrator 编排 / 因子归档 | `utils/search/__init__.py` + `utils/search/规范架构.md` |
 | DSL 原语 / AST 解析 / 变量注册 / **AST 引擎（主力 v4；v3 维护）** | **`utils/ast/v4/AI.md`（v4 消费手册，主力）** + `utils/ast/v4/__init__.py`（**主力契约面**）+ `utils/ast/AI.md`（顶层导航：共享件/v3/v4/冻结边界）+ `utils/ast/v3/__init__.py`（维护版契约面，供既有消费端）+ `utils/ast/v2/AI.md`（**v2 手册**） |
 | 原语声明数据 / numba 内核（**v3/v4 及未来引擎**；v2 自 2026-10-06 起自带 `v2/functions.py`） | `utils/ast/core/declarations.py` + `utils/ast/core/__init__.py` |
 | 多模块交叉（如 信号回测→报告输出） | 按依赖顺序读取多个 AI.md |
 
 > `utils/` 各子模块（gp/mcts/search/ast）均有独立文档。
-> **新探索统一走 v6 评估硬件 + v53 GP（AST v4 原生）+ AST v4 / v2 MCTS**；GP v52b 转维护（对照基线与回退路径）；GP v5 与 MCTS v1 冻结仅维护兼容，**GP v6（AURORA）是另一种 GP 算法、非冻结**，GP v4 已归档、GP v3 已删除（此处版本号均指 GP/MCTS 家族，与 AST v4 无关）。
+> **新探索统一走 v6 评估硬件 + v53 GP + MCTS v3（三者 AST v4 原生同代）**；GP v52b 与 MCTS v2 转维护（对照基线与回退路径）；GP v5 与 MCTS v1 冻结仅维护兼容，**GP v6（AURORA）是另一种 GP 算法、非冻结**，GP v4 已归档、GP v3 已删除（此处版本号均指 GP/MCTS 家族，与 AST v4 无关）。
 
 > **文档同步状态（2026-10-08 v9）**：本文件为**当前权威口径**。当日两次定位翻转均已
 > 落到代码头注释：**AST** v4 主力 / v3 维护（与 `utils/ast/AI.md` 正文的"v4 已转主线"
@@ -30,7 +30,7 @@
 
 ### 引擎版本状态（2026-10-08 v8 翻转）
 
-**AST**：**主力 `utils/ast/v4`**（2026-10-08 v8 用户拍板：v4 进入主力版、v3 转入维护阶段）——阶段 1 已建成，**波一**补齐消费面（采样层 `SampleSpace` / 投影修复 / 契约面冻结 / `v4/AI.md`），**波二/波三**由 `gp/v53` 作为**首个消费端**接入、跑通真实 31 行业面板并逼出多类缺陷（全修，回归锁定）；v4 消费端数 = **1**（gp/v53；另 `factor/v6` 提供 `make_evaluator_ir` 评估入口）。**`utils/ast/v3` 转入维护阶段**：既有 8 个消费端继续使用、缺陷可修、**不再接收新功能/新消费端**；48 项回归保留为 parity 参照。
+**AST**：**主力 `utils/ast/v4`**（2026-10-08 v8 用户拍板：v4 进入主力版、v3 转入维护阶段）——阶段 1 已建成，**波一**补齐消费面（采样层 `SampleSpace` / 投影修复 / 契约面冻结 / `v4/AI.md`），**波二/波三**由 `gp/v53` 作为**首个消费端**接入、跑通真实 31 行业面板并逼出多类缺陷（全修，回归锁定）；v4 消费端数 = **2**（gp/v53、mcts/v3——后者 2026-10-08 v10 建成；另 `factor/v6` 提供 `make_evaluator_ir` 评估入口）。**`utils/ast/v3` 转入维护阶段**：既有 8 个消费端继续使用、缺陷可修、**不再接收新功能/新消费端**；48 项回归保留为 parity 参照。
 
 **GP**：
 
@@ -41,6 +41,14 @@
 | 其他 | `v5` 冻结只读 · `v51` 旧引擎（仍绑 AST v2） · `v6`（AURORA）另一种算法、非冻结 · `v4` 已归档 · `v3` 已删除 | 此行版本号指 GP 家族，与 AST v4 无关 |
 
 > `utils/gp/` 只有一份 `AI.md`（主体描述 v5 用法，版本块已 2026-10-08 重写）；**v52b 与 v53 均无独立 `AI.md`** —— 以各自 `__init__.py` 头注释 + 本文件为准。
+
+**MCTS**：
+
+| | 版本 | 说明 |
+|---|---|---|
+| **主力** | `utils/mcts/v3` | `MCTSEngineV3`；**AST v4 原生**（2026-10-08 v10 建成转正，gp/v53 后第二个 v4 消费端）；**组件可替换架构**（动作/选择/签名/多样性/监控/缓存/最优追踪全 Protocol 化 + `prior_fn`/`partial_scorer`/`forest_policy` 三挂点，默认 None ⇒ v2 语义对齐——论文方法→组件映射见 `.trae/documents/mcts-v3-astv4适配方案.md` §4.3）；**断代**（canonical_key 键形 / rng 顺序 / 手术语义三处切点，不与 v2 同 seed 复现；验收 = 自身同 seed 可复现 + 语义正确）；回归 **40 项全绿**（A 造树 / B 七动作 / C 三键分工 / D 装配面 / E 注入槽 / F 协议 / G 验证闸）+ 真实 31 行业面板端到端 + relay 与 gp/v53 互喂冒烟；模块分工、断代声明、三键分工（Y5"三键并一"改判为"分工显式化"）、挂账清单（search/llm 的 IR 适配、orchestrator 私有名）见 `v3/__init__.py` 头注释 |
+| **维护** | `utils/mcts/v2` | `MCTSEngine`；绑 ast v2 + surgery 私有名（P2-20 在 v2 侧维持现状）。**转维护**：对照基线与回退路径，既有调用（experiment.py `mcts_v2` 工厂、外部 k02 脚本）继续可用、缺陷可修，不再接收新功能/新消费端；与 v3 存在键形/rng 断代 |
+| 其他 | `v1` 冻结只读 | 单体 MCTS，复现历史成果 |
 
 ### AST 引擎状态（2026-10-08 更新）
 
@@ -121,11 +129,12 @@ from factor.v6 import make_evaluator, IndustryFitness, FacEngine, FactorExpressi
 # ── 择时信号（v5 主线） ──
 from signals.v5 import Expression, SigEngine, stateful_signal
 
-# ── 搜索算法（v53 GP 主力，AST v4 原生；v52b 转维护 + v2 MCTS） ──
+# ── 搜索算法（v53 GP + MCTS v3 主力，AST v4 原生同代；v52b / mcts v2 转维护） ──
 from utils.gp.v53 import GPEngineV53, TreeGenConfig as TreeGenConfigV53
-from utils.mcts.v2 import MCTSEngine
+from utils.mcts.v3 import MCTSEngineV3, ActionConfig, EngineConfig
 # 维护版（对照基线与回退路径，新代码勿用）：
 # from utils.gp.v52b import GPEngineV52B
+# from utils.mcts.v2 import MCTSEngine
 
 # ── 搜索契约与编排 ──
 from utils.search import (
@@ -171,8 +180,9 @@ from notebook import Notebook
 - 临时脚本/测试文件放 `tmp/` 目录，根目录保持整洁
 - 修改引擎核心/公契约前，先与用户讨论方案（用户红线：未明确要求修改时不得直接改代码）
 - **核心模块改动：先过兼容性闸门**（2026-09-17）
-  - **范围**：`core/` · `utils/ast`（含契约7 ScopeSpec；**主力 v4**、v3 维护）· `utils/search` 契约与 Protocol · `signals/v5` · `factor/v6` · `utils/gp/v53`（**主力**）· `utils/gp/v52b`（维护）· `utils/mcts/v2` —— 凡会被外部脚本 / 技能 / 其他模块 import 的对外 API 都算
+  - **范围**：`core/` · `utils/ast`（含契约7 ScopeSpec；**主力 v4**、v3 维护）· `utils/search` 契约与 Protocol · `signals/v5` · `factor/v6` · `utils/gp/v53`（**主力**）· `utils/gp/v52b`（维护）· `utils/mcts/v3`（**主力**）· `utils/mcts/v2`（维护） —— 凡会被外部脚本 / 技能 / 其他模块 import 的对外 API 都算
     〔2026-10-08 v9 调整：GP 主力由 `v52b` 换为 `v53`（AST v4 原生），`v52b` 转维护但仍受本闸保护（对照基线与回退路径）；原列 `utils/gp/v51`。〕
+    〔2026-10-08 v10 调整：MCTS 主力由 `v2` 换为 `v3`（AST v4 原生），`v2` 转维护但仍受本闸保护。〕
   - **破兼容前必查 4 项**：① grep 全库调用点，分清「主线业务代码 / 冻结层 v4·v5 / `skills/` / 文档示例 / 用户脚本」② 是否影响**回测结果可比性**（会让历史 SR 与既有结论作废吗）③ 失败形态是**明确报错**还是**静默算错**（后者必须先消除）④ 回退成本
   - **优先不破**：能加尾部可选参数就不动位置；能加开关就不改默认值；纯元数据字段（不参与计算）宁留不删
   - **必须破时**：旧名/旧语义 **硬删除 + 注释留痕 + 迁移表**（不留别名，同"一个语义一个名字"）；并在回复中**显式列出需用户自查的外部调用**
@@ -244,7 +254,7 @@ def stateful_engine(data, buy, sell):
 
 ### 4. 能主线就用主线
 
-ft2 已有功能的不要手写。主力版本：`core`（v3）、`signals.v5`、`factor.v6`、`utils.gp.v53`、`utils.mcts.v2`、`utils.ast.v4`（AST v3 / GP v52b 转入维护，见上方「引擎版本状态」）。
+ft2 已有功能的不要手写。主力版本：`core`（v3）、`signals.v5`、`factor.v6`、`utils.gp.v53`、`utils.mcts.v3`、`utils.ast.v4`（AST v3 / GP v52b / MCTS v2 转入维护，见上方「引擎版本状态」）。
 〔2026-10-08 v9 订正：AST 主力由 v3 翻回 v4、GP 主力由 v52b 换为 v53（均为用户拍板）；两者同日转正，故 AST 与 GP 主力**首次同代**（v4 + v53）。〕
 
 ```python
@@ -326,5 +336,6 @@ from utils.ast.v2 import parse_expression
   模板 -> signals.v5            ✓ 好
   模板 -> factor.v6             ✓ 好
   模板 -> utils.gp.v53          ✓ 好（搜索直接注入评估硬件，不经 v5 包装层）
+  模板 -> utils.mcts.v3         ✓ 好（同上；配 make_evaluator_ir）
   模板 -> 自封装层 -> v4        ✗ 中间层无新增价值（v3 维护版同理）
 ```
