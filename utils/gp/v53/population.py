@@ -22,7 +22,8 @@ import logging
 import numpy as np
 
 from utils.search import FailureCounter
-from utils.ast.v4 import Call, walk as _v4_walk
+# [调整] 2026-10-08 去 v3 参照前缀：v4 侧导入名直取原名
+from utils.ast.v4 import Call, walk
 
 from .config import Individual, TreeGenConfig
 from .evaluator import evaluate_individual
@@ -175,8 +176,12 @@ class PopulationManager:
             no_sig: list = []
             for ind in sorted_pop:
                 sig = ind.signature
-                if not sig:
-                    sig = getattr(ind, '_sig', '')
+                # [删除] 2026-10-08 清 v5 残留死兜底：原为 `if not sig: sig =
+                #   getattr(ind, '_sig', '')`。判据——`Individual` 是本包 dataclass
+                #   且**无 `_sig` 字段**、全库无人赋值 ⇒ getattr 恒返回 ''
+                #   ⇒ 该分支永不改变结果。tracking.py 的同源兜底已先行去掉
+                #   （见其模块头 §2），此处是漏掉的**第二处**。纯死码清理，
+                #   行为零变化（回归 35 项覆盖）。
                 if sig:
                     lst = sig_top.setdefault(sig, [])
                     if len(lst) < config.elite_max_per_sig:
@@ -267,7 +272,7 @@ class PopulationManager:
         allowed = set(facts.functions)
         # [调整] 2026-10-08 波二：v4 遍历 + 跳过归约算子（`__op_*` 不是原语，
         #   否则任何含运算符的种子都会被误报越界）。
-        used = {n.name for n in _v4_walk(ind.tree)
+        used = {n.name for n in walk(ind.tree)
                 if isinstance(n, Call) and not is_operator_call(n)}
         outside = tuple(sorted(used - allowed))
         if outside:

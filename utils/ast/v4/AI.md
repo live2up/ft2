@@ -49,6 +49,16 @@
 > 前者 R-d 零消费方（未来 MCTS 缓存启用再加回，守卫变红 = 强制登记消费方），
 > 后者定位"与 v2·v3 对拍互操作"随独立化使命结束；本体保留 `printer` 子模块（§10）。
 
+> **[重命名] 2026-10-08 v4 符号独立化**（用户口径：**v4 内部用 IR，命名不受 v3
+> 影响**）：`AstExpression` → **`Expression`** —— v4 的树是自有 frozen IR
+> （`Var`/`Const`/`Call`），不是 Python `ast`，原名的 "Ast" 已无所指；
+> `grammar_spec_compact` → **`compact_grammar`** —— "spec" 对应的是已删除的
+> v3 `spec.py` 模块。两个旧名在 v4 侧**零外部消费端**（`git grep "from
+> utils.ast.v4 import AstExpression"` 为空；全库同名命中皆是 v2/v3 自身导入）
+> ⇒ 独立化成本 = 0，只动本包 + 回归 + 本手册。**契约面计数不变（26+21=47）**，
+> 守卫断言按新名同步。caveat：v3 仍是**数值/行为语义** parity 锚（§14），
+> 本次独立的是**命名**，不是求值语义。
+
 **被移出 `__all__` 的名字没有删除**，仍在子模块可直接取：
 
 ```python
@@ -67,15 +77,15 @@ from utils.ast.v4.compile import cross_sectional_rank, compile_expr   # 编译�
 
 ```python
 import sys; sys.path.insert(0, r'd:\01-Doc\Quant\ft2')
-from utils.ast.v4 import AstExpression, eval_panel, SampleSpace, make_var
+from utils.ast.v4 import Expression, eval_panel, SampleSpace, make_var
 import random
 
 data = {'CLOSE': ..., 'VOLUME': ...}          # {变量: ndarray}，2D=(T,N) 面板
 
 # ── 求值 ──
-f = AstExpression('cs_rank(ts_roc(CLOSE, 20))')
+f = Expression('cs_rank(ts_roc(CLOSE, 20))')
 panel = f.evaluate_panel(data, ranked=True)    # 2D 面板（cs_* 需 2D）
-series = AstExpression('ts_mean(CLOSE, 20)').evaluate(data)   # 1D 单品种
+series = Expression('ts_mean(CLOSE, 20)').evaluate(data)   # 1D 单品种
 
 # ── 造树 / 采样（GP v53 / MCTS v3 共用）──
 sp = SampleSpace({'ts_rank': 3.0, 'ts_mean': 1.0}, variables={'CLOSE', 'VOLUME'})

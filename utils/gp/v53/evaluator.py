@@ -30,7 +30,10 @@ import re
 
 from utils.search import FailureCounter, FAILURE_SENTINEL
 # [新增] 2026-10-08 波二：v4 口径的表达式打印 / 节点计数（顶层导入，去掉惰性兜底）
-from utils.ast.v4 import expr_str as _v4_expr_str, node_count as _v4_node_count
+# [调整] 2026-10-08 去 v3 参照前缀：v4 侧导入名一律直取原名（v53 是 v4 原生
+#   断代引擎，版本前缀失去指代对象）。撞车处置：本模块局部 `node_count`
+#   计数改名 `n_nodes`（见 evaluate_individual），故两处均可直取。
+from utils.ast.v4 import expr_str, node_count
 
 from .config import Individual
 
@@ -153,7 +156,7 @@ class Fitness(Protocol):
 def evaluate_individual(evaluator, fitness, individual,
                         parsimony_penalty: float = 0.001,
                         failure_counter: Optional[FailureCounter] = None,
-                        _expr_str_fn=_v4_expr_str) -> float:
+                        _expr_str_fn=expr_str) -> float:
     """两段式评估编排（对齐 v5 _evaluate_individual 的完整链路）。
 
     [重构] 2026-08-17 从 DefaultGPFEvaluator 的残缺单段式迁移而来，补齐 v5 的
@@ -177,7 +180,7 @@ def evaluate_individual(evaluator, fitness, individual,
     if failure_counter is not None:
         failure_counter.record_attempt()
         # [调整] 2026-10-08 波二：打印器由**顶层注入的 v4 `expr_str`** 承担
-        #   （默认参数已给 `_v4_expr_str`，不再惰性 import v3、不再兜底成
+        #   （默认参数已给 `expr_str`，不再惰性 import v3、不再兜底成
         #   `lambda t: None` —— 那会把"打印失败"静默变成"样本缺失"）。
         try:
             expr = _expr_str_fn(individual.tree)
@@ -217,11 +220,14 @@ def evaluate_individual(evaluator, fitness, individual,
         return _fail('non_finite_score')
 
     # parsimony 惩罚（复用 Individual.node_count，未计则现场算）
-    node_count = getattr(individual, 'node_count', 0) or 0
-    if node_count <= 0:
+    # [调整] 2026-10-08 局部计数改名 node_count→n_nodes：模块级已直取 v4
+    #   `node_count`，同名局部变量会在函数内构成遮蔽（原靠 `_v4_` 前缀规避，
+    #   前缀已按"命名独立于 v3"去掉）⇒ 改名保持"导入名直取"与"局部无遮蔽"两者兼得。
+    n_nodes = getattr(individual, 'node_count', 0) or 0
+    if n_nodes <= 0:
         # [调整] 2026-10-08 波二：v4 `node_count` 直接吃 IR 树（v3 需 `.body` 拆壳）。
         #   注：v4 口径**不含** op/ctx 辅助节点，故同一表达式下比 v3 计数约小一半
         #   ⇒ parsimony 惩罚的绝对力度随表示变化（断代口径，已在 v4/AI.md 记）。
-        node_count = _v4_node_count(individual.tree)
-    penalty = parsimony_penalty * node_count
+        n_nodes = node_count(individual.tree)
+    penalty = parsimony_penalty * n_nodes
     return float(score * (1.0 - penalty))

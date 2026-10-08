@@ -25,7 +25,8 @@ from typing import Dict, List, Optional
 
 from utils.ast.v4 import (
     Node, Var, Const, Call, simplify, slot_const,
-    sites as _v4_sites, replace as _v4_replace, get as _v4_get,
+    # [调整] 2026-10-08 去 v3 参照前缀：v4 侧导入名直取原名
+    sites, replace, get,
     IF_NAME, make_var, make_const,
 )
 
@@ -239,7 +240,7 @@ def _mutate_subtree(cfg: TreeGenConfig, tree: Node,
     多样性来源。
     """
     rng = cfg.rng
-    paths = _v4_sites(tree)
+    paths = sites(tree)
     if not paths:
         return tree
     explore = _unbiased_cfg(cfg)
@@ -248,7 +249,7 @@ def _mutate_subtree(cfg: TreeGenConfig, tree: Node,
     for _ in range(_MAX_SITE_TRIES):
         target = rng.choice(paths)
         replacement = _grow_tree(explore, rng.randint(1, max(1, max_depth)))
-        out = _v4_replace(tree, target, replacement)
+        out = replace(tree, target, replacement)
         if out is not None:
             return simplify(out)
     return tree
@@ -271,14 +272,14 @@ def _mutate_param(cfg: TreeGenConfig, tree: Node, max_depth: int = 4) -> Node:
     arg_idx = path[-1]
 
     # ① 标量槽：按声明重采样（类型 + 值域由 `Slot` 决定，构造即合法）
-    parent = _v4_get(tree, path[:-1]) if path else None
+    parent = get(tree, path[:-1]) if path else None
     if isinstance(parent, Call):
         spec = facts.functions.get(parent.name)
         if spec is not None and not spec.is_macro and arg_idx >= spec.data_args:
             slot_idx = arg_idx - spec.data_args
             if slot_idx < len(spec.slots):
                 value = cfg.space.resample_slot(parent.name, slot_idx, rng)
-                out = _v4_replace(tree, path, slot_const(spec.slots[slot_idx],
+                out = replace(tree, path, slot_const(spec.slots[slot_idx],
                                                         value))
                 if out is not None:
                     return out
@@ -294,7 +295,7 @@ def _mutate_param(cfg: TreeGenConfig, tree: Node, max_depth: int = 4) -> Node:
         new_v = rng.choice([0.001, 0.01, 0.02, 0.05])
     else:
         new_v = round(v + rng.gauss(0, abs(v) * 0.1 + 0.01), 4)
-    out = _v4_replace(tree, path, Const(value=new_v))
+    out = replace(tree, path, Const(value=new_v))
     return out if out is not None else tree
 
 
@@ -316,15 +317,15 @@ def _mutate_logic(cfg: TreeGenConfig, tree: Node, max_depth: int = 4) -> Node:
     if bools and rng.random() < 0.5:
         path, node = rng.choice(bools)
         other = OR_OP if node.name == AND_OP else AND_OP
-        out = _v4_replace(tree, path, Call(name=other, args=node.args))
+        out = replace(tree, path, Call(name=other, args=node.args))
     elif nots and rng.random() < 0.6:
         path, node = rng.choice(nots)
-        out = _v4_replace(tree, path, node.args[0])
+        out = replace(tree, path, node.args[0])
     else:
         preds = predicate_sites(tree)
         if preds:
             path, node = rng.choice(preds)
-            out = _v4_replace(tree, path, op_call(NOT_OP, node))
+            out = replace(tree, path, op_call(NOT_OP, node))
     return simplify(out) if out is not None else tree
 
 
@@ -344,7 +345,7 @@ def _mutate_insert_condition(cfg: TreeGenConfig, tree: Node,
             if not is_predicate(condition):
                 condition = op_call(CMP_ORDER_OPS[0], condition,
                                     Const(value=0.0))
-            out = _v4_replace(
+            out = replace(
                 tree, path,
                 op_call(IF_NAME, condition, target, Const(value=0.0)))
             return out if out is not None else tree
@@ -365,6 +366,6 @@ def _mutate_insert_condition(cfg: TreeGenConfig, tree: Node,
                 new_node = Call(name=op, args=target.args + (extra,))
             else:
                 new_node = op_call(op, target, extra)
-            out = _v4_replace(tree, path, new_node)
+            out = replace(tree, path, new_node)
             return out if out is not None else tree
     return tree

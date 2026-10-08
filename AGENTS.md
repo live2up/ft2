@@ -65,7 +65,7 @@
 - **消费端现状（2026-10-08 实测订正）**：AST **v3 消费端 8 个** —— `factor/v6` · `signals/v5` · `utils/llm` · `utils/search/seeds` · `gp/v52` · `gp/v52b`（等）。**仍绑 v2 的是**：`gp/v5` · `gp/v51` · `gp/v6` · `mcts/v1` · `mcts/v2` · `factor/v5`。
   - 〔原记"`gp/v51` · `mcts/v2` · `factor/v6` · `signals/v5` 仍 import v2、迁移刻意后置"已过时 —— **`factor/v6` 与 `signals/v5` 于 2026-10-07 波一切至 v3**。复现：`git grep -l "utils.ast.v2" -- "*.py"`。〕
   - `mcts/v2` 除 v2 外还直取 `utils/ast/surgery.py` 私有名（历史缺口 P2-20，未清偿）；**不要在它仍连 v2 时替它改**。
-- **v4 前置清单（2026-10-08 波一/波二/波三后）**：① ~~`printer` 的 `to_ast` / 算子名表缺陷~~ ✅ **已修**（投影 5 处：KeyError / `and`→`or` / `not` 投影 / `**` 结合性 / **嵌套比较**；另修"打印→回收结构无损" 3 处：**带符号字面量** `parse` 折叠 / **三元嵌套** 条件位与 body 位加括号 / **同名布尔嵌套** `simplify` 展平 —— 后 3 处由真实链路对照暴露；回归 G 组锁定）② ~~入库回归缺失~~ ✅ **已入库**并扩至 23 项（波三时 22；v9 新增幂等嵌套用例） ③ `ScopeFacts` 消费：**采样器已落 `v4/space.py`（`SampleSpace`）** —— 用户拍板对原 **D7=①** 的改写，偏离登记见 `v4/AI.md` §12 与 `astv4方案.md` §9.1；**语义层校验仍未出口**（`utils/ast/constraints.py` 约束器族约 519 行绑 Python `ast`，喂 v4 IR 的失败形态是**静默判非法**；**v53 已绕过** —— 范围校验改走 `ScopeFacts.violations`，IR 原生）④ ~~契约面未冻结、无 `v4/AI.md`~~ ✅ **已完成**（69 → `CONTRACT_CALLS` 28 ∈ 26±4 + `CONTRACT_DECLS` 21 = 49；守卫测试增删皆红；`v4/AI.md` 已建；〔2026-10-08 v4 独立化：`to_tokens`/`to_ast` 出契约面 ⇒ 26+21=47〕）。
+- **v4 前置清单（2026-10-08 波一/波二/波三后）**：① ~~`printer` 的 `to_ast` / 算子名表缺陷~~ ✅ **已修**（投影 5 处：KeyError / `and`→`or` / `not` 投影 / `**` 结合性 / **嵌套比较**；另修"打印→回收结构无损" 3 处：**带符号字面量** `parse` 折叠 / **三元嵌套** 条件位与 body 位加括号 / **同名布尔嵌套** `simplify` 展平 —— 后 3 处由真实链路对照暴露；回归 G 组锁定）② ~~入库回归缺失~~ ✅ **已入库**并扩至 23 项（波三时 22；v9 新增幂等嵌套用例） ③ `ScopeFacts` 消费：**采样器已落 `v4/space.py`（`SampleSpace`）** —— 用户拍板对原 **D7=①** 的改写，偏离登记见 `v4/AI.md` §12 与 `astv4方案.md` §9.1；**语义层校验仍未出口**（`utils/ast/constraints.py` 约束器族约 519 行绑 Python `ast`，喂 v4 IR 的失败形态是**静默判非法**；**v53 已绕过** —— 范围校验改走 `ScopeFacts.violations`，IR 原生）④ ~~契约面未冻结、无 `v4/AI.md`~~ ✅ **已完成**（69 → `CONTRACT_CALLS` 26 ∈ 26±4 + `CONTRACT_DECLS` 21 = **47**；守卫测试增删皆红；`v4/AI.md` 已建。〔订正 2026-10-08：本波交付时为 28+21=49，同日 v4 独立化把 `to_tokens`/`to_ast` 移出契约面 ⇒ 28→26；随后符号名再独立化 `AstExpression`→`Expression`、`grammar_spec_compact`→`compact_grammar`，**计数不变**〕）。
   - 〔订正 2026-10-08（波一/波二实测）：原记"`and`→`or` / `not` 投影 / `**` 左结合 **三条已修复**"**不准确** —— 那三条只对 `expr_str` 成立（它一直用 `_NOT_NAME` / `BOOL_NAMES`）；`to_ast` 的三条路径**当时全坏**（无消费端故无人测），`expr_str` 的 `**` 判据也仍写裸名 `'pow'` ⇒ `(a**b)**c` 打印丢括号、重解析成右结合（**语义静默改变**）。此外**首个消费端又暴露三类**：嵌套比较打印成链式比较（产物不可回收）、`ScopeFacts.violations` 误报算子越界（验证闸全量误报）、参数位护栏拒枚举常量（枚举槽不可写）。全部已修并补入回归。〕
 - **版本中立资产在 `utils/ast/core`**（numba 内核 + 原语声明 + 变量 + 宏数据）—— **引擎可换代，原语不换代**。新增原语改 `core/declarations.py`，**只对 v3/v4 及未来引擎生效**；**v2 自 2026-10-06 起自我封闭**：用自带的 `utils/ast/v2/functions.py`（分家时代码区与 core 逐字节一致），不再共享内核，要同步须显式决策。
 - **求值逐位一致由回归锁定**：`utils/ast/v3/regression_test.py`（含 v2↔v3 `tobytes` 对比）。改 v3 求值语义必须先跑它。**v4 已入库回归（23 项）**，但 parity 闸为**值级** `np.array_equal(..., equal_nan=True)`，v3 为 `tobytes()` **位级** —— **差一档**，记为待补（2026-10-08 实测订正，原记"v4 尚无入库回归"已不成立）。
@@ -138,7 +138,7 @@ from utils.search import orchestrator  # relay() GP↔MCTS 互喂种子
 # ── DSL 基础设施（消费端一律经 utils.ast.v4 顶层 — 主力版本契约面） ──
 from utils.ast.v4 import (
     parse_expression, eval_panel, register_function, register_variable,
-    register_macro, AstExpression, SampleSpace, ScopeFacts,
+    register_macro, Expression, SampleSpace, ScopeFacts,
 )
 # 维护版（仅供既有 v3 消费端，新代码勿用）：
 # from utils.ast.v3 import parse_expression, eval_panel, AstExpression, SearchSpace
@@ -151,7 +151,7 @@ from notebook import Notebook
 > —— 采样**未**按原 D7=① 逐出引擎，而是落 `v4/space.py` 的 **`SampleSpace`**（用户
 > 2026-10-08 拍板改写，偏离登记见 `utils/ast/v4/AI.md` §12）。故 v4 的写法是：
 > ```python
-> from utils.ast.v4 import (SampleSpace, ScopeFacts, AstExpression, parse_expression,
+> from utils.ast.v4 import (SampleSpace, ScopeFacts, Expression, parse_expression,
 >                           eval_panel, expr_str, sites, param_sites, get, replace, ...)
 > ```
 > 事实面 = `ScopeFacts`（`arity` / `slots` / `siblings` / `check` / `check_call` / `violations`）
@@ -271,7 +271,7 @@ from signals.v5 import stateful_signal, SigEngine
 from factor.v6 import FacEngine, FactorExpression
 from utils.gp.v53 import GPEngineV53
 from utils.mcts.v2 import MCTSEngine
-from utils.ast.v4 import parse_expression, eval_panel, AstExpression
+from utils.ast.v4 import parse_expression, eval_panel, Expression
 from utils.search import SeedSpec, SearchReport, ExpressionRecord, InMemoryArchive
 
 # 坏 — 多层 import 跳转

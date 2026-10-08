@@ -26,9 +26,12 @@ from typing import Callable, Dict, Optional
 import random
 import logging
 
+# [调整] 2026-10-08 去 v3 参照前缀：v4 侧导入名一律直取原名（v53 是 v4 原生
+#   断代引擎，只有一个 AST 后端 ⇒ 版本前缀失去指代对象；实测无本地同名撞车，
+#   纯重命名、行为零变化）
 from utils.ast.v4 import (
     Node, ScopeFacts, SampleSpace, parse_expression, expr_str, depth,
-    node_count as _node_count, canonical_key,
+    node_count, canonical_key,
 )
 
 from .scope_adapter import default_scope_spec, to_flat_pool
@@ -294,7 +297,7 @@ class Individual:
             if self.depth <= 0:
                 self.depth = depth(self.tree)
             if self.node_count <= 0:
-                self.node_count = _node_count(self.tree)
+                self.node_count = node_count(self.tree)
             if not self.signature:
                 try:
                     self.signature = canonical_key(self.tree)
@@ -312,7 +315,7 @@ class Individual:
             sig = expr_text                      # 非法树兜底
         return Individual(
             tree=tree, expression_str=expr_text,
-            depth=depth(tree), node_count=_node_count(tree),
+            depth=depth(tree), node_count=node_count(tree),
             generation=generation, is_seed=is_seed, signature=sig)
 
 

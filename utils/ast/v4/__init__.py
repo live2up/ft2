@@ -99,7 +99,12 @@ from .registry import (
 )
 # [重命名] 2026-10-08 spec.py → expression.py（v4 抛历史包袱：模块名表意化，
 #   原名系 v3 版图遗产；唯一 import 方即此行，子模块层零外部消费）
-from .expression import AstExpression, grammar_spec_compact
+# [重命名] 2026-10-08 AstExpression → Expression / grammar_spec_compact →
+#   compact_grammar（**v4 命名独立于 v3**：v4 树是自有 frozen IR，不是
+#   Python `ast` ⇒ "Ast" 无所指；"spec" 对应的 v3 spec.py 已删）。
+#   两个旧名在 v4 侧零外部消费端，独立化成本=0；契约面计数不变（26+21=47），
+#   仅名单内两项换名 —— 守卫测试锁定的是名字，故断言同步改写。
+from .expression import Expression, compact_grammar
 # [新增] 2026-10-08 gpv53 波一：采样层（GP v53 与计划的 MCTS v3 共用的消费面）。
 from .space import SampleSpace, slot_const
 
@@ -136,7 +141,7 @@ CONTRACT_CALLS = (
     # ── 范围事实（无采样：arity/slots/siblings/check/violations）──
     'ScopeFacts',
     # ── 门面与 LLM 语法出口 ──
-    'AstExpression', 'grammar_spec_compact',
+    'Expression', 'compact_grammar',
 )
 
 CONTRACT_DECLS = (

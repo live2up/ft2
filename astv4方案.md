@@ -442,6 +442,10 @@ T1/T2/T3 原样搬用，模板载体换成 IR：`FuncSpec.template: Node`；`wal
 - `v4/space.py`（`SampleSpace` 六出口 + `slot_const`）；`v4/__init__.py` 契约面收窄 69 → 49
   （`CONTRACT_CALLS` 28 ∈ 26±4 / `CONTRACT_DECLS` 21）+ 守卫测试；`v4/AI.md` 新建；
   `regression_test.py` 11 → 21 项。
+  〔订正 2026-10-08（v4 独立化收尾，波后）：以上 **49 为本波交付时**数字，保留为历史记录。
+  **当前为 26+21=47** —— `to_tokens`/`to_ast` 出契约面（28→26，守卫断言 26 ∈ 26±4 达标）；
+  随后符号名独立化（`AstExpression`→`Expression`、`grammar_spec_compact`→`compact_grammar`，
+  计数不变）。回归项数亦扩至 **23**（v9 幂等嵌套用例）。〕
 - **消费端暴露并修复的 v4 缺陷共 4 类**（原计划只预期 printer 一类）：
   ① printer 四处算子投影（KeyError / `and`→`or` / `not` / `**` 结合性）；
   ② **嵌套比较**打印成链式比较、产物不可回收（本波新发现）；

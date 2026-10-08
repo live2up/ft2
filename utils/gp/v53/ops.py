@@ -25,7 +25,8 @@ from typing import Callable, List, Optional, Tuple
 from utils.ast.v4 import (
     Node, Var, Const, Call,
     BINOP_NAMES, UNARY_NAMES, CMP_NAMES, BOOL_NAMES, IF_NAME,
-    get, sites as _v4_sites, make_const, make_var,
+    # [调整] 2026-10-08 去 v3 参照前缀：v4 侧导入名直取原名
+    get, sites, make_const, make_var,
 )
 
 __all__ = [
@@ -112,7 +113,7 @@ def site_nodes(tree: Node, mode: str = 'any',
     用 `get(tree, path)` 取回节点再筛。本函数把这套"取 + 筛"收成一个出口。
     """
     out: List[Tuple[tuple, Node]] = []
-    for path in _v4_sites(tree, mode):
+    for path in sites(tree, mode):
         node = get(tree, path)
         if pred is None or pred(node):
             out.append((path, node))

@@ -345,7 +345,7 @@ def test_surgery_param_guard_accepts_slot_legal_consts():
     起已把 enum 做成一等槽类型（"让 GP 主动搜枚举维度"）。
     """
     # 注：根路径 = ()，Call 的第 i 个实参 = (i,) ⇒ 平铺调用的标量槽在 (1,)
-    f = v4.AstExpression('cs_normalize(CLOSE, True)')
+    f = v4.Expression('cs_normalize(CLOSE, True)')
     # ① 枚举槽：合法成员可写入（含 0/1 → False/True 归一化）
     g = f.replace((1,), v4.Const(value=False))
     assert g is not None and g.expr == 'cs_normalize(CLOSE, False)', g
@@ -354,7 +354,7 @@ def test_surgery_param_guard_accepts_slot_legal_consts():
     # ② 枚举槽：choices 外成员仍拒
     assert f.replace((1,), v4.Const(value='bogus')) is None
     # ③ 数值槽：子树仍拒 / int 槽拒 float / 越界仍拒
-    m = v4.AstExpression('ts_mean(CLOSE, 20)')
+    m = v4.Expression('ts_mean(CLOSE, 20)')
     assert m.replace((1,), v4.make_var('VOLUME')) is None, '参数位不得放子树'
     assert m.replace((1,), v4.Const(value=2.5)) is None, 'int 槽不得收 float'
     assert m.replace((1,), v4.Const(value=0)) is None, '窗口 < 1 应拒'
@@ -363,7 +363,7 @@ def test_surgery_param_guard_accepts_slot_legal_consts():
 
 
 def test_surgery_sites_param_sites_replace_simplify():
-    f = v4.AstExpression('ts_mean(CLOSE, 20) + 1')
+    f = v4.Expression('ts_mean(CLOSE, 20) + 1')
     assert len(f.sites()) >= 3
     ps = f.param_sites()
     # 与 v3 同口径: 只有 Call 节点暴露参数位；__op_add 是归约算子（非注册
@@ -373,10 +373,10 @@ def test_surgery_sites_param_sites_replace_simplify():
     assert g is not None and '30' in g.expr, '参数位应可换 Const'
     assert f.replace((0, 1), v4.make_var('VOLUME')) is None, \
         '参数位应拒非 Const'
-    assert v4.AstExpression('CLOSE + VOLUME').simplify() is not None
-    s2 = v4.AstExpression('(CLOSE * 1) + 0').simplify()
+    assert v4.Expression('CLOSE + VOLUME').simplify() is not None
+    s2 = v4.Expression('(CLOSE * 1) + 0').simplify()
     assert s2.expr == 'CLOSE', s2.expr
-    s3 = v4.AstExpression('CLOSE - CLOSE').simplify()
+    s3 = v4.Expression('CLOSE - CLOSE').simplify()
     assert s3.expr == '0', s3.expr
 
 

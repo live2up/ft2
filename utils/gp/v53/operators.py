@@ -25,8 +25,9 @@ from typing import Optional, Protocol, Tuple, runtime_checkable
 import numpy as np
 
 from utils.ast.v4 import (
-    depth as _v4_depth, node_count as _v4_node_count, expr_str as _v4_expr_str,
-    simplify, sites as _v4_sites, replace as _v4_replace, get as _v4_get,
+    # [调整] 2026-10-08 去 v3 参照前缀：v4 侧导入名一律直取原名
+    depth, node_count, expr_str,
+    simplify, sites, replace, get,
 )
 
 from .config import Individual, TreeGenConfig
@@ -86,24 +87,24 @@ class DefaultCrossoverOperator:
                   config: TreeGenConfig, rng: np.random.Generator,
                   gen: int) -> Tuple[Optional[Individual], Optional[Individual]]:
         gen_new = max(parent1.generation, parent2.generation) + 1
-        donor_paths = _v4_sites(parent2.tree)
+        donor_paths = sites(parent2.tree)
         if not donor_paths:
             return Individual(tree=parent1.tree, generation=gen_new), None
 
         for _ in range(self.max_tries):
-            child_paths = _v4_sites(parent1.tree)
+            child_paths = sites(parent1.tree)
             if not child_paths:
                 break
             path1 = child_paths[rng.choice(len(child_paths))]
             path2 = donor_paths[rng.choice(len(donor_paths))]
-            n1 = _v4_get(parent1.tree, path1)
-            n2 = _v4_get(parent2.tree, path2)
+            n1 = get(parent1.tree, path1)
+            n2 = get(parent2.tree, path2)
             if is_predicate(n1) != is_predicate(n2):
                 continue
-            out = _v4_replace(parent1.tree, path1, n2)
+            out = replace(parent1.tree, path1, n2)
             if out is None:                     # 护栏拒绝（如目标位是标量槽）
                 continue
-            if _v4_depth(out) > self.max_depth:
+            if depth(out) > self.max_depth:
                 continue
             # [调整] 2026-10-08 波二：子树**共享**而非深拷贝（IR frozen）
             return (Individual(tree=simplify(out), generation=gen_new),
@@ -201,14 +202,14 @@ class MutationPipeline:
 
         new_tree = simplify(new_tree)
 
-        if self.max_depth is not None and _v4_depth(new_tree) > self.max_depth:
+        if self.max_depth is not None and depth(new_tree) > self.max_depth:
             return self._clone_parent(individual)
 
         return Individual(
             tree=new_tree,
-            expression_str=_v4_expr_str(new_tree),
-            depth=_v4_depth(new_tree),
-            node_count=_v4_node_count(new_tree),
+            expression_str=expr_str(new_tree),
+            depth=depth(new_tree),
+            node_count=node_count(new_tree),
             generation=individual.generation + 1,
         )
 

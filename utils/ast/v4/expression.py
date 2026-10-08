@@ -4,9 +4,20 @@ utils/ast/v4/expression.py — 表达式门面对象 + LLM 语法出口
 =============================================================================
 [重命名] 2026-10-08 spec.py → expression.py：v4 抛历史包袱（用户拍板）——
   原名是 v3 版图遗产（v3 spec.py 装"规格对象"），本模块实际装的是
-  AstExpression 门面，改名表意化并对齐 factor 系 expression.py 门面模块
+  Expression 门面，改名表意化并对齐 factor 系 expression.py 门面模块
   惯例；唯一 import 方是 __init__.py，子模块层零外部消费。
-[新增] 2026-10-06 astv4 阶段 1。AstExpression 与 v3 同名同核心方法
+[重命名] 2026-10-08 AstExpression → Expression + grammar_spec_compact →
+  compact_grammar：**v4 命名独立于 ast v3**（用户拍板口径："v4 内部用 IR，
+  命名规范不该被 v3 影响"）。两个名字都是 v3 同名遗产：`AstExpression`
+  里的 "Ast" 指 Python `ast` 表示（v3 用 `ast.Expression`），而 v4 的树是
+  **自有 frozen IR**（`Var`/`Const`/`Call`）——"Ast" 在 v4 已无所指；
+  `grammar_spec_compact` 的 "spec" 对应已删除的 v3 `spec.py`。
+  实测两个名字在 v4 侧**零外部消费端**（`git grep "from utils.ast.v4 import
+  AstExpression"` 为空；全库同名命中皆为 v2/v3 自己的导入）⇒ 独立化成本=0，
+  只改本模块 + `__init__.py` 契约面 + 回归 + 手册。
+  注：docstring 的 v3 parity 备注保留——v3 仍是**数值/行为语义** parity 锚，
+  本次独立的是**命名**，不是求值语义。
+[新增] 2026-10-06 astv4 阶段 1。门面类核心方法与 v3 同名同核心方法
 （evaluate / evaluate_ranked），差异:
 
   · tree 是 **IR Node**（v3 是 ast.Expression）——stage 3 消费端适配点
@@ -31,15 +42,15 @@ from .signature import canonical_key, subtree_keys
 from .registry import FUNC_CATEGORIES, CALLABLES, MACROS, \
     make_call, make_const, make_var, valid_var_prefixes
 
-__all__ = ['AstExpression', 'grammar_spec_compact',
+__all__ = ['Expression', 'compact_grammar',
            'make_var', 'make_const', 'make_call']
 
 
-class AstExpression:
+class Expression:
     """v4 表达式门面对象：解析一次，多路求值 + 结构自省 + 手术。
 
     Examples:
-        >>> f = AstExpression('cs_rank(ts_roc(CLOSE, 20))')
+        >>> f = Expression('cs_rank(ts_roc(CLOSE, 20))')
         >>> panel = f.evaluate_panel(data_2d, ranked=True)
         >>> series = f.evaluate({'CLOSE': close_1d})   # 不含 cs_* 时
     """
@@ -108,32 +119,32 @@ class AstExpression:
         """取路径处的子树。"""
         return _surg.get(self.tree, path)
 
-    def replace(self, path, new: Node, *, guard=None) -> Optional['AstExpression']:
-        """替换子树；成功返回新 AstExpression，护栏拒绝返回 None。"""
+    def replace(self, path, new: Node, *, guard=None) -> Optional['Expression']:
+        """替换子树；成功返回新 Expression，护栏拒绝返回 None。"""
         out = _surg.replace(self.tree, tuple(path), new, guard=guard)
-        return None if out is None else AstExpression(out)
+        return None if out is None else Expression(out)
 
-    def swap(self, p1, p2) -> 'AstExpression':
-        return AstExpression(_surg.swap(self.tree, tuple(p1), tuple(p2)))
+    def swap(self, p1, p2) -> 'Expression':
+        return Expression(_surg.swap(self.tree, tuple(p1), tuple(p2)))
 
-    def prune(self, path, terminal: Optional[Node] = None) -> 'AstExpression':
-        return AstExpression(_surg.prune(self.tree, tuple(path), terminal))
+    def prune(self, path, terminal: Optional[Node] = None) -> 'Expression':
+        return Expression(_surg.prune(self.tree, tuple(path), terminal))
 
-    def mask(self, path, hint: str = '') -> 'AstExpression':
-        return AstExpression(_surg.mask(self.tree, tuple(path), hint))
+    def mask(self, path, hint: str = '') -> 'Expression':
+        return Expression(_surg.mask(self.tree, tuple(path), hint))
 
-    def simplify(self) -> 'AstExpression':
-        return AstExpression(_surg.simplify(self.tree))
+    def simplify(self) -> 'Expression':
+        return Expression(_surg.simplify(self.tree))
 
     def __repr__(self) -> str:
-        return f'AstExpression({self.expr!r})'
+        return f'Expression({self.expr!r})'
 
 
 # ============================================================
 # LLM 语法出口（紧凑格式；宏是合法语法的一部分——与 v3 同形态）
 # ============================================================
 
-def grammar_spec_compact() -> str:
+def compact_grammar() -> str:
     """生成 LLM 语法说明（函数分类 + 宏槽声明 + 变量分类 + 算子语法）。"""
     lines = ['# AST DSL Compact Grammar (v4)', '', '## Syntax',
              'Python infix: + - * / // % ** > < >= <= == != and or not, '

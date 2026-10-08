@@ -92,7 +92,7 @@ ast.v3 **不复用 surgery 的私有名**，而是自建正式手术契约面 `v
 > **rng 消耗顺序 = 兼容基线**：`sample_call` 固定按 `data_vars（不耗 rng）→ 数据子树 → 标量槽` 消耗，与旧 `gp/v51/tree_gen.py:_build_call_args` 逐行一致。这是未来迁移做到「同 seed 逐位复现」的前提，**改动此顺序须视为破坏性变更**。
 
 > **v4 对应形态（2026-10-08 v8 更新，修正上两段的"目标形态"）**：v4 转主力后，消费端目标
-> import 改为 **`AstExpression` + `ScopeFacts` + `SampleSpace` + `v4/surgery`**
+> import 改为 **`Expression` + `ScopeFacts` + `SampleSpace` + `v4/surgery`**
 > （`get`/`sites`/`param_sites`/`replace`/`swap`/`prune`/`mask`/`simplify` —— **纯函数 +
 > 路径寻址，返回新树**，取代 v3 `node_ops` 的"就地改、返回 bool"）。
 > **`SearchSpace` 六出口是 v3（维护版）专属**；v4 已由 **`SampleSpace`**（`v4/space.py`，

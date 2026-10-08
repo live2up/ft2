@@ -28,6 +28,23 @@ utils/gp/v53/__init__.py — GP v53 公开 API（**ast v4 原生**；**2026-10-0
   IR 无关）+ `utils.ast.core`（版本中立分类集）+ `utils.search`（七契约）。
   **不依赖**：v2 / v3 引擎、`utils/ast/surgery.py` 私有名、`v4/<子模块>` 内部件。
 
+── 命名独立（2026-10-08）────────────────────────────────────────────
+  用户口径：**v53 是 v4 原生断代引擎，命名规范不受 ast v3 影响**（与同日
+  ast v4 的"命名独立于 v3"同源拍板）。
+  ① **去掉 v4 侧导入名的版本前缀别名**（6 文件 39 处：`_v4_` 字面 38 处 +
+     `config.py` 的 `_node_count` 1 处；复现 `git grep -o "_v4_" HEAD --
+     "utils/gp/v53/*.py"`）：原为"v3 / v4 并列
+     区分"时代的写法（`expr_str as _v4_expr_str`、`sites as _v4_sites` …）。
+     v53 只有一个 AST 后端 ⇒ 前缀失去指代对象，改直取原名。
+     撞车处置（唯一一处）：`evaluator.evaluate_individual` 的局部计数
+     `node_count` → `n_nodes`（否则遮蔽模块级导入名 ⇒ UnboundLocalError）。
+  ② **删 `population.py` 精英配额的 v5 残留死兜底**：原读
+     `getattr(ind, '_sig', '')`，而 `Individual`（本包 dataclass）无该字段、
+     全库无人赋值 ⇒ 恒 `''`、分支永不改变结果。`tracking.py` 的同源兜底
+     已先行去掉，此处是**漏掉的第二处**。
+  ①②皆**纯重命名 / 死码清理，行为零变化**（v53 回归 35 项锁定；v53 断代后
+  "同 seed 可复现"基线不受影响）。
+
 ── 模块分工 ──────────────────────────────────────────────────────────
   config          个体（IR 树）/ 树生成配置（范围声明 + 解析缓存）/ 进化参数
   ops             IR 算子构造器 + 位点筛选（取代 v52b tree_ops 的父指针映射）
