@@ -20,36 +20,38 @@ agent_created: true
 | 回测 / 账户分析 / 基准对比 / Walk-Forward | **`ft2-backtest`** | `core/AI.md` |
 | 出 HTML 报告 / 图表 / 表格美化 | **`notebook-report`** | `notebook/AI.md` |
 | 因子挖掘 / 特征探索 / 适应度 | **`ft2-factor`** | `factor/AI.md` |
-| GP v51 / MCTS v2 搜索 | **`ft2-factor`** | `utils/gp/AI.md` · `utils/mcts/mcts架构.md` |
+| **GP v53 搜索（主力）** / MCTS v2 | **`ft2-factor`** | `utils/gp/v53/__init__.py`（v53 头注释即手册）· `utils/mcts/mcts架构.md` |
 | 择时信号 / 表达式 DSL / 市场宽度 | **`ft2-backtest`**（§三·路径 D 回测入口） | `signals/AI.md`（**v5 主线**，v4 已冻结） |
 | 搜索契约（1-7）/ 接力 / 归档 / 搜索空间声明 | **`ft2-factor`** §五 | `utils/search/规范架构.md` |
-| DSL 原语 / 变量注册 | —（直接查源码） | `utils/ast/v2/functions.py` + `spec.py` |
+| DSL 原语 / 变量注册 / IR | —（直接查源码） | **`utils/ast/v4/AI.md`**（v4 消费手册）· `utils/ast/core/declarations.py`（版本中立声明源） |
 | 结论严谨性检验（样本量/多重比较/安慰剂） | —（直接调库） | `utils/validate/AI.md` |
 | 多模块交叉（如 回测→报告） | 按依赖顺序加载多个 | 多篇 |
 
 **依赖方向（单向，别逆着用）**：
 
 ```
-utils/ast(原语) → core(引擎·账户) → factor·signals(评估硬件) → notebook(渲染)
-                        ↑                    ↑
-                  utils/gp·v51        utils/search(契约)
-                  utils/mcts·v2
+utils/ast(IR + 原语) → core(引擎·账户) → factor·signals(评估硬件) → notebook(渲染)
+                          ↑                    ↑
+                    utils/gp·v53         utils/search(契约)
+                    utils/mcts·v2
 ```
 
 ---
 
 ## 二、版本状态（重要，别用错版本）
 
-| 模块 | 主线 | 冻结 | 归档 |
-|---|---|---|---|
-| core | **v3.3** | — | — |
-| factor | **v6** | v5 | v4、v3（均归档 2026-08-25） |
-| signals | **v5** | v4（兼容重导出壳，仅供历史检验） | v3（2026-09-10 已删） |
-| notebook | **v2.3** | — | — |
-| utils/gp | **v51** | v5、v6(AURORA) | — |
-| utils/mcts | **v2** | v1 | — |
+| 模块 | 主线 | 维护 | 冻结 | 归档 |
+|---|---|---|---|---|
+| core | **v3.3** | — | — | — |
+| factor | **v6** | — | v5 | v4、v3（均归档 2026-08-25） |
+| signals | **v5** | — | v4（兼容重导出壳，仅供历史检验） | v3（2026-09-10 已删） |
+| notebook | **v2.3** | — | — | — |
+| **utils/ast** | **v4** | v3 | v2（**含注释，勿动**） | — |
+| **utils/gp** | **v53** | v52b | v51（绑 ast v2）、v5、v6(AURORA，另一种算法) | — |
+| utils/mcts | **v2** | — | v1 | — |
 
-> **新探索一律走 v6 评估硬件 + v51 GP / v2 MCTS**。v5 及以下仅供复现历史成果。
+> **新探索一律走 v6 评估硬件 + `utils/gp/v53`（主力，ast v4 原生）+ MCTS v2**。
+> v52b 转维护（对照基线 / 回退路径，绑 ast v3）；v51 及以下仅供复现历史成果。
 
 ---
 
@@ -101,11 +103,12 @@ utils/ast(原语) → core(引擎·账户) → factor·signals(评估硬件) →
 |---|---|---|
 | OpenBLAS 内存分配失败 | `Memory allocation still failed`，脚本**静默退出、exit 0** | 加前缀 `OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1` |
 | `from core import VectorBacktester` | ImportError（未导出顶层） | `from core.backtest import VectorBacktester` |
-| `from utils.gp.v51 import TreeGenConfig` | ImportError（未导出顶层） | `from utils.gp.v51.config import TreeGenConfig` |
+| `from utils.gp.v52b import TreeGenConfig` | ImportError（v52b / v51 未导出顶层） | v52b / v51 → 从 `utils/gp/v5X/config` 深层导入；**v53 已导出顶层**：`from utils.gp.v53 import TreeGenConfig` |
 | 报告输出到 cwd | 子目录脚本找不到文件 | 显式传 `base_dir`（2026-06-30 起不做调用者检测） |
 
-> **文档滞后警告**：`utils/gp/AI.md` 正文仍讲 v5（2026-07-09），头部声明 v51 主线；
-> `v51/__init__.py` 文档头写 `evaluator(data,tree)`，实际已收敛为 `evaluator(tree)`（2026-08-17）。
+> **文档滞后提示（2026-10-08 更新）**：`utils/gp/AI.md` **正文主体仍讲 v5**（2026-07-09），
+> 但版本块已重写为「v53 主力 / v52b 维护」；**v53 与 v52b 均无独立 AI.md** ——
+> 一律以各自 `__init__.py` 头注释 + `ft2/AGENTS.md`「引擎版本状态」为准。
 > **以源码为准，文档与源码冲突时信源码。**
 
 ---
@@ -117,6 +120,6 @@ utils/ast(原语) → core(引擎·账户) → factor·signals(评估硬件) →
 | `ft2` | ✅ | 本文件（导航 + 通用约定） |
 | `ft2-backtest` | ✅ | 四条回测路径（含 SigEngine）+ AccountAnalyzer + to_notebook |
 | `notebook-report` | ✅ | Notebook v2.3 API + 章节模板 + 图表索引 |
-| `ft2-factor` | ✅ | v6 评估硬件 + GP v51 / MCTS v2 + 契约3/7 + 严谨性检验 |
+| `ft2-factor` | ✅ | v6 评估硬件 + GP v53（ast v4 原生）/ MCTS v2 + 契约3/7 + 严谨性检验 |
 | `ft2-signals` | 待建 | 择时信号 DSL（**signals.v5 已是实际主力**；当前回测入口挂在 `ft2-backtest` §三·路径 D） |
 | `ft2-pms` | 待建 | 组合管理（暂不在主线） |

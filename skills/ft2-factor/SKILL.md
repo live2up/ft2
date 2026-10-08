@@ -1,12 +1,15 @@
 ---
 name: ft2-factor
-description: ft2 因子/特征探索——用 GP 遗传编程与 MCTS 搜索特征表达式。当用户要"挖因子""特征探索""跑 GP""MCTS 搜索""构造适应度函数""评估硬件""表达式搜索""搜索空间声明""结论严谨性检验"，或涉及 factor.v6 / utils.gp.v51 / utils.mcts.v2 / utils.validate / DescriptiveFitness 时使用。覆盖契约3 两段式、契约7 搜索空间（weights 声明）、v6 评估硬件四件套、GP v51 全 DI 构造、MCTS v2、utils/validate 严谨性检验。
+description: ft2 因子/特征探索——用 GP 遗传编程与 MCTS 搜索特征表达式。当用户要"挖因子""特征探索""跑 GP""MCTS 搜索""构造适应度函数""评估硬件""表达式搜索""搜索空间声明""结论严谨性检验"，或涉及 factor.v6 / utils.gp.v53（v52b 转维护）/ utils.mcts.v2 / utils.validate / DescriptiveFitness / make_evaluator_ir 时使用。覆盖契约3 两段式、契约7 搜索空间（weights 声明）、v6 评估硬件四件套（含 IR 入口）、GP v53 全 DI 构造（ast v4 原生）、MCTS v2、utils/validate 严谨性检验。
 agent_created: true
 ---
 
 # ft2-factor — 因子 / 特征探索
 
-用 GP / MCTS 在表达式空间里搜索特征。主线组合：**factor.v6 评估硬件 + utils/gp/v51 + utils/mcts/v2**。
+用 GP / MCTS 在表达式空间里搜索特征。主线组合：**factor.v6 评估硬件（v3 路径 `make_evaluator` / IR 路径 `make_evaluator_ir`）+ `utils/gp/v53`（主力，ast v4 原生）+ `utils/mcts/v2`**。
+
+> **两代并存**：`utils/gp/v53` 是**主力**（消费 ast v4 frozen IR）；`utils/gp/v52b` **转维护**
+> （消费 ast v3），保留作对照基线与回退路径。**新探索一律用 v53**。
 
 **前置**：通用铁律（防前视 / 费率 / WF / 命名）与版本状态见 **`ft2`** 导航技能。
 **下游**：搜到的特征要回测出报告 → **`ft2-backtest`** + **`notebook-report`**。
@@ -15,31 +18,33 @@ agent_created: true
 
 ## 一、核心架构：契约3 两段式（理解一切的前提）
 
-v6 / gp.v51 / mcts.v2 三者共用同一范式——**搜索算法不碰数据，数据由调用方闭包进 evaluator**：
+v6 / gp.v53 / mcts.v2 三者共用同一范式——**搜索算法不碰数据，数据由调用方闭包进 evaluator**：
 
 ```
-make_evaluator(data)  →  evaluator(tree)  →  面板 (T,N)
+make_evaluator(data)     →  evaluator(v3 ast.Expression)  →  面板 (T,N)   # v52b 路径
+make_evaluator_ir(data)  →  evaluator(v4 IR Node)         →  面板 (T,N)   # v53 路径
                                                   ↓
                               fitness.compute(面板)  →  float
                                                   ↓
-                            GPEngineV51 / MCTSEngine（只做搜索调度）
+                            GPEngineV53 / MCTSEngine（只做搜索调度）
 ```
 
 ```python
-from factor.v6 import make_evaluator, IndustryFitness
-evaluator = make_evaluator(data_dict)          # data 闭包，引擎零透传
+from factor.v6 import make_evaluator_ir, IndustryFitness   # ★ v53 配 IR 入口
+evaluator = make_evaluator_ir(data_dict)       # data 闭包，引擎零透传
 fitness = IndustryFitness(future_returns=ret_df, returns=ret_df, top_n=3)
 
-from utils.gp.v51 import GPEngineV51
-gp = GPEngineV51(evaluator=evaluator, fitness=fitness, ...)
+from utils.gp.v53 import GPEngineV53
+gp = GPEngineV53(evaluator=evaluator, fitness=fitness, ...)
 ```
 
 **为什么这样设计**：同一个 evaluator+fitness 可注入 GP、MCTS、任意搜索引擎（一对多）。
 **好处**：换搜索引擎不用改评估逻辑；换适应度（IC / SR / 描述性）不用改搜索代码。
 
-> ⚠️ **`evaluator(tree)` 是唯一正确签名**，data 由调用方闭包。
-> `v51/__init__.py` 文档头写的 `evaluator(data, tree)` 是 2026-08-13 的旧版，
-> 2026-08-17 已收敛为 `evaluator(tree)`（与 mcts/v2 的 `evaluator(node.tree)` 对齐）。**以源码为准。**
+> ⚠️ **`evaluator(tree)` 是唯一正确签名**，data 由调用方闭包（两代皆然）。
+> **但"tree"的类型随引擎换代**：v53 收 **v4 IR `Node`**（配 `make_evaluator_ir`），
+> v52b 收 **v3 `ast.Expression`**（配 `make_evaluator`）—— 两者**不可互换**：
+> 拿 v3 evaluator 喂 v53（或反之）会在求值期直接报错。**以源码为准。**
 
 ---
 
@@ -51,14 +56,15 @@ from factor.v6 import make_evaluator, IndustryFitness, FacEngine, FactorExpressi
 
 | 组件 | 作用 | 用法 |
 |---|---|---|
-| `make_evaluator(data)` | 工厂，闭包 data → `evaluator(tree)` → 面板 | `ev = make_evaluator(data_dict)` |
-| `FactorExpression(expr)` | 表达式求值 / 自省 | `FactorExpression("cs_rank(ts_roc(CLOSE,20))").evaluate(data)` |
+| `make_evaluator(data)` | 工厂，闭包 data → `evaluator(tree)` → 面板（**收 v3 `ast.Expression`**，配 v52b） | `ev = make_evaluator(data_dict)` |
+| `make_evaluator_ir(data)` | 同上，但 **收 v4 IR `Node`**（配 v53；零转换直通 v4 `eval_panel`） | `ev = make_evaluator_ir(data_dict)` |
+| `FactorExpression(expr)` | 表达式求值 / 自省（v3 路径） | `FactorExpression("cs_rank(ts_roc(CLOSE,20))").evaluate(data)` |
 | `IndustryFitness(...)` | 行业轮动适应度 | `fitness.compute(面板) → float` |
 | `FacEngine.backtest(...)` | 因子轮动回测 | 返回 `AccountAnalyzer`，详见 ft2-backtest |
 
 **FactorExpression 自省**：`expr.variables` / `expr.functions` / `expr.complexity`（AST 节点数）
 
-**表达式语法**（`utils.ast.v2` 原语，与 signals.v5 共用同一套 DSL 基础设施）：
+**表达式语法**（表面语法 = Python 表达式子集；原语声明在**版本中立的** `utils/ast/core/declarations.py`，与 signals.v5 共用同一套 DSL 基础设施；v4 引擎见 `utils/ast/v4/AI.md`）：
 - 数据源：`CLOSE OPEN HIGH LOW VOLUME AMOUNT`
 - 时序：`ts_mean ts_std ts_rank ts_roc ts_zscore ts_delay ts_delta ...`
 - 截面：`cs_rank cs_zscore cs_scale cs_winsorize ...`
@@ -70,29 +76,29 @@ from factor.v6 import make_evaluator, IndustryFitness, FacEngine, FactorExpressi
 
 ---
 
-## 三、GP v51（主线，全 DI 构造）
+## 三、GP v53（主力，ast v4 原生，全 DI 构造）
 
 ```python
-from utils.gp.v51 import GPEngineV51, EvolutionConfig, Individual
-from utils.gp.v51.config import TreeGenConfig   # ★ 未导出顶层，必须深层导入
+from utils.gp.v53 import GPEngineV53, EvolutionConfig, Individual, TreeGenConfig
+# ★ v53 顶层全导出（含 TreeGenConfig）；v52b / v51 才需 from utils.gp.v5X.config 深层导入
 ```
 
-### 3.1 构造参数（5 组，全部关键字调用）
+### 3.1 构造参数（全部关键字调用）
 
 ```python
-GPEngineV51(
+GPEngineV53(
     # 1. 评估管道（契约3，必须）
-    evaluator=evaluator,              # evaluator(tree) → 面板
+    evaluator=evaluator,              # evaluator(IR Node) → 面板（配 make_evaluator_ir）
     fitness=fitness,                  # .compute(面板) → float
     # 2. 搜索空间（必须）
-    tree_config=TreeGenConfig(...),   # 树生成偏置
+    tree_config=TreeGenConfig(...),   # 搜索空间声明 + 采样空间（见 §3.3）
     # 3. 可替换策略（Protocol，None=默认）
-    selection=None, crossover=None, mutation=None, quick_filter=None,
-    constraint_manager=None,          # 契约7 验证侧约束（默认由 tree_config 自动生成，一般不用传）
-    # 4. 状态管理器（Protocol，None=默认）
-    best_tracker=None, population_manager=None,
-    motif_library=None, island_manager=None, stagnation_detector=None,
-    direction_tracker=None, diversity=None, archive=None,
+    quick_filter=None, selection=None, crossover=None, mutation=None,
+    scope_facts=None,                 # ★ 范围校验（v4 ScopeFacts）；默认由 tree_config 自动构建，一般不用传
+    # 4. 可选组件 / 状态管理器（Protocol，None=默认/关闭）
+    direction_tracker=None, motif_library=None, island_manager=None, stagnation_detector=None,
+    best_tracker=None, population_manager=None, diversity=None, archive=None,
+    failure_counter=True,             # 评估失败计数（None/True=自动创建；False=关闭）
     # 5. 运行参数
     evo_config=EvolutionConfig(...),
     seeds=[SeedSpec(...)],            # ★ 契约1，List[SeedSpec]，不是 str
@@ -100,9 +106,14 @@ GPEngineV51(
 )
 ```
 
+> **与 v51 的构造差异（迁移必看）**：`constraint_manager` → **`scope_facts`**。
+> 旧约束器族绑 Python `ast`，喂 IR 会**静默判非法**；v53 改用 v4 `ScopeFacts.violations`
+> （IR 原生、明确报错）。实测口径：v53 默认验证能力是 v52b 默认路径的**超集**
+> （多查变量闭集 + arity）；真实收窄的只有"自定义校验插点"。
+
 ### 3.2 EvolutionConfig 关键字段
 
-| 字段 | v51 默认 | 说明 |
+| 字段 | v53 默认 | 说明 |
 |---|:-:|---|
 | `population_size` | 500 | 种群规模 |
 | `generations` | 30 | 进化代数 |
@@ -118,11 +129,31 @@ GPEngineV51(
 | `age_enabled` | **False** | 年龄衰减（v5 曾默认 True） |
 | `motif_enabled` | **True** | Motif 种子库（每 3 代从 Top30% 提取高频子树） |
 | `num_islands` | 1 | 岛屿模型（>1 自动开启 Lexicase） |
-| `parallel_workers` | 4 | 并行评估 |
+| `parallel_workers` | 4 | 并行评估（预留，当前串行） |
+| **`weight_provider`** | `None` | ★ **v53 独有**：自适应聚焦（见下） |
 
-> ⚠️ **v51 与 v5 默认值不同**：`lexicase` 与 `age_enabled` 在 v51 默认 **关闭**，
-> `max_depth` 6（v5 是 5）、`generations` 30（v5 是 40）。
-> 抄 v5 教程的参数会踩坑——**按 v51 的 EvolutionConfig 为准**。
+> ⚠️ **v53 默认值与 v52b 逐字段一致**（刻意保持——两代同题对照时把差异归因于实现而非配置）；
+> 但与 v5 教程**不同**：`lexicase` / `age_enabled` 默认**关闭**，`max_depth` 6（v5 是 5）、
+> `generations` 30（v5 是 40）。**按 v53 的 EvolutionConfig 为准。**
+
+#### `weight_provider` — 自适应聚焦（v53 独有，2026-10-08 v9 新增）
+
+签名 `(gen, island_idx, direction_report) -> Optional[Mapping[str, float]]`；返回 `None` = 本代本岛沿用静态声明权重：
+
+```python
+def my_focus(gen, island_idx, direction_report):
+    # 键必须是声明范围之内的；越界抛 ScopeError（不静默裁剪）
+    return {'ts_rank': 5, 'ts_roc': 3} if gen > 3 else None
+
+EvolutionConfig(weight_provider=my_focus)
+```
+
+- 引擎每代每岛重建 `SampleSpace`（**只换分布**），`facts` 保持**只读** ⇒ 验证闸候选范围刚性
+  —— "**灵活性加在分布层，刚性留在边界层**"的 API 化；
+- 键**越出声明范围 → `ScopeError`**（构造闸，不静默）；
+- 初始种群**恒用静态声明权重**（自适应自第 1 代起基于证据），支持**每岛子空间**（用 `island_idx` 分流）；
+- `None`（默认）= 关闭，行为逐位不变；
+- 背景：**v51–v52b 都没有**这个能力（`DirectionTracker` 只出报告）；v5 曾用 EMA 方向闭环实现过。
 
 ### 3.3 TreeGenConfig — 搜索空间声明（★ 首推 `weights` 统一组语法）
 
@@ -145,41 +176,47 @@ TreeGenConfig(
 |---|---|
 | `weights` ★ | **首推入口**：预置组（8 场景分类）/ 自定义组 / 单函数份额；dict = 概率档，set/list = 集合档（与 MCTS 同源，见 §四） |
 | `scope` | `ScopeSpec`（`utils.ast.constraints`，程序化构造）；与 `weights` **互斥**（同时给 → ValueError） |
-| `var_weights` | 变量偏置：**黑名单式**，未列即禁。想"偏置不禁"必须把 6 个变量全写上 |
+| `var_weights` | 变量偏置：**黑名单式**，未列即禁（生效变量集 = 本 dict 的键）。想"偏置不禁"必须把 6 个变量全写上 |
 | `var_allowlist` | 变量闭集（契约7 原则 V）：自动剔除变量需求越界的原语；与显式聚焦冲突 → **启动期报错** |
 | `group_weights` | 形状层占比（func/comparison/logic/binary_op/unary_op/ternary），一般不改；**类间比例由 `weights` 决定** |
 | `mode` | `continuous`=纯数值因子；`predicate`=只布尔；`None`/hybrid=全开 |
-| legacy `ts_weights`/`math_weights`/`func_allowlist` · `adaptive`/`adaptive_lr`/`adaptive_every`（❌ **2026-09-14 已删**） | 前者仍收：自动归一化为 `weights` + 一次迁移 warning，**新代码勿用**；后者传了直接 TypeError（v5 的 EMA 方向闭环未随 v51 迁移，属空转字段；方向闭环替代见下注） |
 
+> **v53 抛开了 legacy（迁移必看）**：`ts_weights` / `math_weights` / `func_allowlist` **不搬**
+> （v52b 才收它们并自动归一化 + 一次迁移 warning）。迁移对照：
+> `ts_weights={'a':3,'b':1}` → `weights={'a':3,'b':1}`；`func_allowlist={'a','b'}` → `weights={'a','b'}`（集合档）。
+> 另外 `adaptive` / `adaptive_lr` / `adaptive_every` 自 2026-09-14 起**已硬删除**，传了直接 TypeError
+> —— 方向闭环的现代替代见 §3.2 的 **`weight_provider`**。
+
+> **默认范围**：`weights` 与 `scope` 皆不传 ⇒ 全部可搜索分类、**每函数等权**
+> （口径与 v52b 的"按分类规模加权"不同，登记在 `v53/scope_adapter.py`）。
 > **已不是"静默忽略"**：权重池含未注册函数名、`group_weights` 含未知形状组 ⇒ **启动期 ValueError**（契约7：冲突不静默）。
-> 方向闭环（adaptive 的替代）：自读 `engine.direction_tracker.direction_report()` 后自行回写权重。
-> 出口：`tree_config.flat_pool`（一级采样池）/ `resolved_scope`（剔除原因）/ `describe()`（一行摘要，进实验日志）。
+> 出口：`tree_config.flat_pool`（一级采样池）/ `resolved_scope`（剔除原因）/ `allowed_variables`（生效变量集）/ `facts`（`ScopeFacts` 事实面）/ `space`（`SampleSpace` 采样面）/ `describe()`（一行摘要，进实验日志）。
 
 ### 3.4 运行与结果
 
 ```python
-engine.run(verbose=True)      # ★ 只接受 verbose，没有 callback 参数
+engine.run(verbose=True)      # 也支持 callback：run(verbose=True, callback=fn)
 ```
 
 | 方法 | 返回 | 说明 |
 |---|---|---|
-| `engine.run(verbose=True)` | `Dict` | 主进化循环；每 5 代打日志，返回结果字典（`best_expression`/`direction_report`/`elapsed_seconds` 等） |
+| `engine.run(verbose=True, callback=None)` | `Dict` | 主进化循环；每 5 代打日志，返回结果字典（`best_expression`/`direction_report`/`elapsed_seconds` 等） |
 | `engine.best()` | `Individual` | 全局最优（`None` = 全员 -999，见坑表 #11） |
 | `engine.top(k=5)` | `List[Individual]` | ★ 形参名是 **`k`** 不是 `n`（`top(n=10)` 会 TypeError）；岛屿模式自动合并 |
 | `engine.summary()` | `str` | 配置摘要，**建议 run() 前打印**。★ 无参数（v5 的 `summary(title)` 传参会 TypeError） |
 | `engine.to_search_report(metric)` | `SearchReport` | 契约2 统一报告，best_pool 可接力 |
 | `engine.direction_tracker.direction_report()` | `Dict[str, Dict]` | 方向探索报告（★ 属 tracker，不是 engine 的方法） |
 | `engine.motif_library.get_seeds(count, max_depth)` | `List[str]` | Motif 库 Top-N（跨轮复用）；engine 侧入口是私有 `_get_motif_seeds()` |
-| `engine.report()` / `engine.direction_report()` / `engine.get_motif_seeds(n=10)` / `engine.history` | — | ★ **v51 均不存在**（v5 时代写法，照抄会 AttributeError）。逐代信息看 `run()` 返回值和 verbose 日志 |
+| `engine.report()` / `engine.direction_report()` / `engine.get_motif_seeds(n=10)` / `engine.history` | — | ★ **v53 均不存在**（v5 时代写法，照抄会 AttributeError）。逐代信息看 `run()` 返回值和 verbose 日志 |
 
-实测签名（v51）：`run(verbose: bool = True)` / `top(k: int = 5)` / `summary()` / `best()`。
+实测签名（v53）：`run(verbose: bool = True, callback=None)` / `top(k: int = 5)` / `summary()` / `best()` / `to_search_report(metric)`。
 
-`Individual`：`tree` / `fitness` / `expression_str` / `depth` / `node_count` / `generation` / `is_seed` / `age` / `signature`
+`Individual`：`tree`（★ **v53 是 v4 IR `Node`**；v52b 是 `ast.Expression`）/ `fitness` / `expression_str` / `depth` / `node_count` / `generation` / `is_seed` / `age` / `signature`
 （另：`expression` 是 `expression_str` 的只读别名，满足 `IndividualLike` 协议；构造用 `Individual.from_expr('ts_roc(CLOSE,20)')`）
 
 ---
 
-## 四、MCTS v2（与 GP v51 对称）
+## 四、MCTS v2（与 GP 对称；★ 仍是 ast v2 一代）
 
 ```python
 from utils.mcts.v2 import MCTSEngine
@@ -194,15 +231,20 @@ MCTSEngine(
 )
 ```
 
-> ⚠️ `ActionConfig` **未导出到 `utils.mcts.v2` 顶层**（与 GP 的 `TreeGenConfig` 同类坑）：
+> ⚠️ **代际差异（先看这条）**：GP 已换代到 **v53（ast v4 IR）**，而 **MCTS 仍是 v2、绑 ast v2**
+> （`mcts/v2` 还直取 `utils/ast/surgery.py` 私有名，历史缺口未清偿；**MCTS v3 尚未建**）。
+> ⇒ 与 MCTS 配对的 evaluator 走 **v2/v3 路径的 `make_evaluator`**，**不是** `make_evaluator_ir`。
+> （`utils/ast/v4` 的 `SampleSpace` 已为 MCTS v3 预留接口，但那是待建工作，不是现状。）
+
+> ⚠️ `ActionConfig` **未导出到 `utils.mcts.v2` 顶层**（与 v52b 的 `TreeGenConfig` 同类坑）：
 > 必须 `from utils.mcts.v2.config import ActionConfig`，写 `from utils.mcts.v2 import ActionConfig` 会 ImportError。
 > [契约7] 它也支持与 GP **同源**的范围声明：`ActionConfig(weights={...})`（MCTS 只消费集合档——
 > 展平为 `allowed_functions`，权重忽略、方向交给 UCB）或 `ActionConfig.from_scope(resolved)`。
 
-与 GP v51 **架构完全对称**（同遵 utils/search 契约），差异只在 `action_config`（MCTS 需要显式的动作空间定义）。
+与 GP **架构对称**（同遵 utils/search 契约），差异只在 `action_config`（MCTS 需要显式的动作空间定义）。
 
-**选型**：表达式空间大、要全局搜索 → GP；有强先验、要在窄空间精搜 → MCTS。
-两者可通过 `utils.search.orchestrator.relay()` 互喂种子。
+**选型**：表达式空间大、要全局搜索 → GP（v53）；有强先验、要在窄空间精搜 → MCTS（v2）。
+两者可通过 `utils.search.orchestrator.relay()` 互喂种子（**注意两代树类型不同，接力走字符串 `SeedSpec`**）。
 
 ---
 
@@ -221,9 +263,9 @@ from utils.search import SeedSpec, SearchReport, EvaluatorSpec, FitnessSpec, \
 | 契约4 LLM 接口 | 引擎不感知，接力在编排层 |
 | 契约5 `DiversitySpec` | 多样性折扣 |
 | 契约6 `ExpressionArchive` | 表达式归档（`ExpressionRecord` + `InMemoryArchive`，DAG 谱系） |
-| 契约7 搜索空间 | **一份声明、两档表达、双道闸**：`weights`（首推）/ `scope=ScopeSpec`；GP 取概率档、MCTS 取集合档（同源合法集）；原则 V（变量闭集自动剔原语）；验证侧 `to_syntax_constraint()`。详见 `utils/search/规范架构.md` §8 |
+| 契约7 搜索空间 | **一份声明、两档表达、双道闸**：`weights`（首推）/ `scope=ScopeSpec`；GP 取概率档、MCTS 取集合档（同源合法集）；原则 V（变量闭集自动剔原语）；验证侧：**v53 走 v4 `ScopeFacts.violations`**（IR 原生），v52b / MCTS 走 `to_syntax_constraint()`。详见 `utils/search/规范架构.md` §8 |
 
-> 契约7 出口：`tree_config.flat_pool`（一级平铺采样池）/ `resolved_scope`（剔除原因 + 警告）/ `describe()`（一行摘要）。
+> 契约7 出口：`tree_config.flat_pool`（一级平铺采样池）/ `resolved_scope`（剔除原因 + 警告）/ **`allowed_variables`（生效变量集）/ `facts`（`ScopeFacts` 事实面）/ `space`（`SampleSpace` 采样面，v53 独有）** / `describe()`（一行摘要）。
 > 种子与 motif **豁免验证侧闸门但记录**。新增范围/聚焦能力前先读契约7，别另造字段。
 
 ---
@@ -233,9 +275,9 @@ from utils.search import SeedSpec, SearchReport, EvaluatorSpec, FitnessSpec, \
 与 IC / SR 类相反的另一条路——**不评价"预测收益的能力"，而评价"描述市场结构的能力"**：
 
 ```python
-from factor.v6 import make_evaluator
+from factor.v6 import make_evaluator_ir      # v53 配 IR 入口（v52b 用 make_evaluator）
 
-evaluator = make_evaluator(data_dict)
+evaluator = make_evaluator_ir(data_dict)
 fitness = MyDescriptiveFitness(data)      # 自行实现 compute(panel) → float
 score = fitness.compute(panel)            # 面板 (T,) 或 (T,1)
 ```
@@ -292,20 +334,21 @@ rep.print(); rep.to_json('output/validate_report.json')
 
 | # | 坑 | 正确做法 |
 |:-:|---|---|
-| 1 | `from utils.gp.v51 import TreeGenConfig` ImportError | 未导出顶层 → `from utils.gp.v51.config import TreeGenConfig` |
+| 1 | `from utils.gp.v52b import TreeGenConfig` ImportError | v52b / v51 未导出顶层 → 从 `utils/gp/v5X/config` 深层导入。**v53 已导出顶层**：`from utils.gp.v53 import TreeGenConfig` |
 | 2 | `evaluator(data, tree)` 签名报错 | 已收敛为 **`evaluator(tree)`**，data 闭包 |
 | 3 | `var_weights={'AMOUNT':3}` 后种群只剩 AMOUNT | 黑名单语义，未列即禁。想偏置就把 6 个变量全写上 |
-| 4 | 权重键拼错（如 `'Ts_Rank'`） | **启动期 ValueError**（契约7：冲突不静默）——未注册函数名 / 未知形状组均报错。键名查 `FUNC_REGISTRY`，分类名查 `VALID_FUNC_CATEGORIES`（均定义于 `utils/ast/v2/registry.py`） |
+| 4 | 权重键拼错（如 `'Ts_Rank'`） | **启动期 ValueError**（契约7：冲突不静默）——未注册函数名 / 未知形状组均报错。键名查 `ScopeFacts().functions`，分类名查 `utils/ast/core` 的 `VALID_FUNC_CATEGORIES`（v4 口径） |
 | 5 | 适应度返回 NaN / 常数面板 | 会被判 `-999` 并计入缓存，浪费搜索。必须返回有限标量 |
-| 6 | 改了 fitness 逻辑但结果没变 | **仅 v5/v6 适用**（SQLite 适应度缓存，`cache_db` 不换就读旧值）。**v51 无 fitness 缓存**，同表达式会重复评估，改逻辑即时生效 |
-| 7 | 直用 `utils.gp.v5` 忘传 evaluator | 所有个体 fitness = -999。用 v51 + factor.v6 评估硬件无此问题 |
-| 8 | 抄 v5 参数到 v51 | `lexicase`/`age_enabled` 默认值不同，见 §3.2 |
+| 6 | 改了 fitness 逻辑但结果没变 | **仅 v5/v6 适用**（SQLite 适应度缓存，`cache_db` 不换就读旧值）。**v51 / v52b / v53 都无 fitness 缓存**，同表达式会重复评估，改逻辑即时生效 |
+| 7 | 直用 `utils.gp.v5` 忘传 evaluator | 所有个体 fitness = -999。用 v53 + factor.v6 评估硬件无此问题 |
+| 8 | 抄 v5 参数到 v53 | `lexicase`/`age_enabled` 默认值不同，见 §3.2 |
 | 9 | 搜索出的因子直接当结论 | 必须走 `ft2-backtest` 的 **full 回测 + WF 验证**，全样本 SR 不可信 |
-| 10 | `seed_expressions=['str',...]`（v5 API）构造报 TypeError | v51 是契约1 `seeds=[SeedSpec(expression='...'), ...]`，从 `utils.search` 导入 |
+| 10 | `seed_expressions=['str',...]`（v5 API）构造报 TypeError | v53 是契约1 `seeds=[SeedSpec(expression='...'), ...]`，从 `utils.search` 导入 |
 | 11 | `engine.best()` 返回 `None`（后续 `.expression_str` AttributeError） | **fitness 内部异常被引擎静默吞成 -999**（`evaluator.py` 两处 try/except），全员 -999 → tracker 跳过 → global_best=None。调试：引擎外手动跑两段式 `panel = evaluator(tree); fitness.compute(panel)` 让真实异常抛出 |
 | 12 | 描述性适应度维度错位（行为矩阵按标的 (N,4)，掩码按天切） | 行为矩阵必须与特征**同长度**：单标的场景 behaviors 是 (T,4) 逐日行为，hi/lo 掩码按"天"切。建议 compute 开头加维度哨兵 `if fv.shape[0] != self.behaviors.shape[0]: return -999.0` |
-| 13 | `TreeGenConfig(adaptive=True)` → TypeError | `adaptive`/`adaptive_lr`/`adaptive_every` **2026-09-14 已硬删除**（v51 从未消费）。方向闭环 = 自读 `engine.direction_tracker.direction_report()` 后回写权重 |
-| 14 | 同时给 `weights` 和 `scope`（或 legacy 字段）→ ValueError | 范围声明**入口互斥**，只用一个（首推 `weights`）；legacy 自动归一化并打一次迁移 warning |
+| 13 | `TreeGenConfig(adaptive=True)` → TypeError | `adaptive`/`adaptive_lr`/`adaptive_every` 已硬删除；**v53 并且不搬 legacy 三字段**（`ts_weights`/`math_weights`/`func_allowlist` 只有 v52b 收）。方向闭环 = `EvolutionConfig(weight_provider=...)`（v53 独有）或自读 `direction_report()` 后回写权重 |
+| 14 | 同时给 `weights` 和 `scope`（或 legacy 字段）→ ValueError | 范围声明**入口互斥**，只用一个（首推 `weights`）；v52b 的 legacy 字段自动归一化 + 一次迁移 warning，**v53 直接 TypeError** |
+| 15 | **v3 evaluator 喂给 v53**（或反向） | 树类型不同：v53 收 **v4 IR `Node`**（配 `make_evaluator_ir`），v52b 收 **v3 `ast.Expression`**（配 `make_evaluator`）——混用会在求值期报错（不是静默出错） |
 
 ---
 
@@ -313,10 +356,10 @@ rep.print(); rep.to_json('output/validate_report.json')
 
 ```
 1. 准备 data_dict / data
-2. make_evaluator(data) → evaluator
+2. make_evaluator_ir(data) → evaluator（v53 配 IR 入口；v52b 用 make_evaluator）
 3. 选/写 fitness（IC / SR / DescriptiveFitness / 自定义）
 4. 配 TreeGenConfig（★ 主动设计搜索空间：weights 声明 + var_weights，别放任默认）
-5. GPEngineV51(evaluator=, fitness=, tree_config=, evo_config=, seeds=, random_seed=42)
+5. GPEngineV53(evaluator=, fitness=, tree_config=, evo_config=, seeds=, random_seed=42)
 6. engine.summary() → run(verbose=True) → best() / top(10) / direction_report()
 7. 冠军表达式 → ft2-backtest 做 full 回测 + WF → notebook-report 出报告
 8. 关键结论 → utils/validate 事后检验（样本量/多重比较/安慰剂），Report 留档
@@ -327,9 +370,11 @@ rep.print(); rep.to_json('output/validate_report.json')
 
 ## 参考
 
-- 官方文档：`ft2/factor/AI.md`（v6）、`ft2/utils/gp/AI.md`（正文讲 v5，头部声明 v51 主线，注意滞后）
-- 源码：`factor/v6/{engine,expression,fitness,hardware}.py`、`utils/gp/v51/{engine,config,tree_gen,evaluator}.py`
+- 官方口径：`ft2/AGENTS.md`（**引擎版本状态**）+ `ft2/factor/AI.md`（v6）；`utils/gp/AI.md` 正文仍讲 v5，只看其版本块
+- 引擎手册：`utils/gp/v53/__init__.py` 头注释（模块分工 + 依赖纪律；**v53 / v52b 均无独立 AI.md**）
+- 源码：`factor/v6/{engine,expression,fitness,hardware}.py`、`utils/gp/v53/{engine,config,tree_gen,ops,population}.py`
+- AST / IR：`utils/ast/v4/AI.md`（消费手册）· `utils/ast/v4/__init__.py`（契约面名单）· `utils/ast/core/declarations.py`（版本中立的原语声明源）
 - 搜索空间（契约7）：`utils/ast/constraints.py`、`utils/search/规范架构.md` §8
 - 事后检验：`utils/validate/AI.md`（四道检查 + 禁进适应度铁律）
-- 版本对比：`utils/gp/v51/V51_vs_V5.md`、`utils/gp/v51/升级不兼容.md`
+- 迁移对照：`utils/gp/v53/__init__.py`「与 v52b 的关系」；v51 → v52b 见 `utils/gp/v51/V51_vs_V5.md`、`utils/gp/v51/升级不兼容.md`
 - 可跑模板：`skills/ft2-factor/references/factor_search.py`
