@@ -157,6 +157,9 @@ class SigEngine:
             算手数、且 `nav = get_account()['nav']` **读的是滞后 1 bar 的快照**，与真实持仓
             完全脱节 ⇒ 实测出现"平仓不足"失败 + 残余零散仓位
             （证据：tmp/_sigengine_short_fix_probe.py、tmp/_short_percent_close_probe.py）
+            〔2026-10-08 注〕该"滞后 nav"根因已随 core 账户层 sizing 实时化修复
+            （core/account.py `_nav_for_sizing`）；order_target_* 路径不变——percent
+            语义本身仍不适合平仓（percent×nav 与持仓价值天然不对齐）。
           - **未注册品种（股票账务）** → 保持 `order_percent`：其 Sell 分支是"按持仓比例"
             （percent=1.0 时正好平干净）；显式传 position_effect 消除默认值歧义。
 

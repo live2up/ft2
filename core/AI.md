@@ -97,6 +97,10 @@ analyzer = engine.run_fast(FastStrategy(), start_time, end_time)
 - vector 仅 `factor/v6` 提供（`v5` 同构），不经过 `_drive_timeline`，用连续权重近似（无 lot_size）；
   相对排序与 fast/full 一致（排名相关性 r=0.9985），适合 1000+ 因子的快速筛选
 - fast 与 full 的偏差：SR 单品种 `<1e-6` / 多品种 `<0.001`；NAV 单品种 `0` 元 / 多品种 `<0.2%`
+  - [修复] 2026-10-08 sizing nav 口径统一：`order_percent` / `order_target_percent` 的手数基准改为
+    **实时 nav**（`_nav_for_sizing()`），full/fast 逐日一致——此前 full 用滞后 1 bar 的快照 nav sizing，
+    250 日多品种有费率轮动实测 210/251 天有偏差（max 0.171%），修复后 0 偏差（回归：`core/regression_test.py`）。
+    ⚠ 副作用：full 模式"有持仓再 percent 下单"的历史回测数值随之微调（幅度 ≤0.2%/年量级）
 - **纪律：`full` 模式 SR 是 ground truth**，fast 仅用于筛选，pandas 理论 SR 虚高禁止当结果
 
 ---
@@ -187,8 +191,9 @@ def on_bar(self, context, bars):
 - `FUTURE_ORDER_MATRIX` 校验 8 种 `(side, position_effect)` 组合；开仓验资 / 平仓盈亏结算（含乘数）、平今/平昨 FIFO
 - `DEFAULT_FUTURE_MARGIN_RATIO = 0.10` 为期货普遍比例的具名常量；**`futures` 型指数兜底仍 `1.0` = 1:1**
   （零数字变化，要杠杆用旋钮 `future_config['default_margin_ratio']`）
-- ⚠ **指数做空两条硬约束**：① 平仓必须走 `order_target_*`（`order_percent` 期货路径手数按滞后 1 bar 的 nav 算，
-  实测平仓不足 + 残留零散仓）② `position_effect` 必传
+- ⚠ **指数做空两条硬约束**：① 平仓必须走 `order_target_*`（`order_percent` 按 nav 比例算手数，语义不适合
+  "平仓"意图；〔2026-10-08〕原"滞后 1 bar nav 致平仓不足 + 残留零散仓"的根因已随 sizing 实时化修复）
+  ② `position_effect` 必传
 
 **账务模型（保证金不进出 balance）：**
 
@@ -229,6 +234,10 @@ available = balance − used_bail − order_frozen
 - 核算成本：有合约持仓时每笔股票买入多一次持仓遍历取价；纯股票账户 `_get_used_bail()` 逐仓短路 ⇒ 开销近似为零
 - **不含浮盈**（CTP 口径：浮盈结算前不可用于开仓）⇒ 禁止浮盈加仓；含浮盈的权益口径是 `nav`
 - ⚠ 策略**不要**用 `get_account()['available']` 反推"还能买多少手"（拿到的是滞后值），算手数走 `order_target_*`
+- [新增] 2026-10-08 sizing nav 口径：`order_percent` / `order_target_percent` 的手数基准 = **实时 nav**
+  （`_nav_for_sizing()` → `_calc_nav_realtime()`：`balance + Σ股票现价市值 + 期货浮盈 − 两融负债`，
+  两账户单源）；`get_account()['nav']` 仍是快照视图（滞后 ≥1 bar，full 侧下单后本 bar 内不反映成交），
+  仅作查询展示，**勿用作下单基准**
 - **只保留 `available` 一个"可用"字段**（可用资金 = 可用保证金，同义，对齐掘金只暴露 `available`）；
   品种相关的"还能开多少名义仓"用方法算：`available / (price × multiplier × margin_ratio)`，不设字段
 

@@ -627,7 +627,9 @@ class _OrderMixin:
             return self._order_percent_future(symbol, percent, side, position_effect,
                                               price, note)
 
-        nav = self.get_account()['nav']
+        # [修复] 2026-10-08 sizing 基准改实时 nav（原 self.get_account()['nav'] 滞后 1 bar）
+        #   → full/fast 手数分叉、净值路径分叉的根因，详见 _nav_for_sizing 处注释
+        nav = self._nav_for_sizing()
 
         order_amount = nav * abs(percent)
 
@@ -923,6 +925,62 @@ class _OrderMixin:
     #   融资买入/融券卖出/还款还券必须用显式 credit_* 动作（对齐 gm"两融是独立函数集"的设计，
     #   见 §8.6）——融券持仓不接受普通 Sell（会报"持仓不足"，平仓走 credit_repay_* 系列）
     # ========================================================================
+
+    # ── 实时 nav（sizing 基准）[新增] 2026-10-08 ──
+    # [修复] 2026-10-08 P1：order_percent/order_target_percent/_order_percent_future 的
+    #   sizing 基准原为 self.get_account()['nav'] —— 该方法在两端语义不同
+    #   （AccountManager=快照反查滞后 1 bar / FastAccount=实时计算），共享下单计算层
+    #   消费它导致 full/fast 同策略手数不同、净值路径分叉（250 日多品种有费率场景
+    #   210/251 天有偏差，最大 0.171%）。sizing 需要的是"决策时点的真实权益"，故抽
+    #   实时口径；不含未来信息（当 bar close 尾盘 14:55 可得，持仓实时已知）。
+    #   get_account() 的快照查询语义不变（core/regression_test.py G2 锁定）。
+    def _calc_nav_realtime(self, now_date=None) -> float:
+        """实时权益 = balance + Σ股票现价市值 + 期货浮盈 − 两融负债（不落快照）。
+
+        与 take_snapshot / get_account 的快照口径**同一账务恒等式**，区别仅在取价
+        时点（实时 = 当 bar 现价；快照 = 建快照时点价格）。价格取不到的持仓跳过
+        （与 take_snapshot 的 except/continue 行为一致）。两账户共用单源，杜绝
+        nav 计算再分叉。
+        ⚠ 舍入次序与 take_snapshot 略有不对称：本方法 liability 不取整直接扣减、
+        由调用方出口统一 round；快照路径先 round(liability_total, 2) 再扣——信用
+        账户下两者可差 ±0.01（股票/期货账户无差异）。
+        """
+        nav = self.balance
+        future_fpnl = 0.0       # 仅期货浮盈（NAV 专用）；⚠ 对外 `fpnl` 字段含股票，两者不同义
+        liability = 0.0         # 两融负债（融券现价市值；融资台账在循环后加入）
+        for (sym, _side), pos in self.positions.items():
+            try:
+                price = self._get_price(sym)
+            except (ValueError, KeyError):
+                continue
+            if price <= 0:
+                continue
+            if self._has_contract(sym):
+                try:
+                    spec = self._get_contract(sym)
+                except ValueError:
+                    continue
+                future_fpnl += pos.fpnl(price, spec.multiplier)
+            else:
+                # [复用] 账务内核单源：股票 Long → +现价市值 / 融券 Short → +0（负债端承担）
+                nav_add, pos_liability, _occ = self._position_nav_parts(sym, pos, price)
+                nav += nav_add
+                liability += pos_liability
+        nav += future_fpnl
+        if now_date is None:
+            now_date = self._now_date()
+        # 两融负债 = 持仓侧融券现价市值 + 融资台账（本金+懒计提利息）+ 融券利息
+        fin_debt, sec_interest = self._credit_debt(now_date)
+        nav -= (liability + fin_debt + sec_interest)
+        return nav
+
+    def _nav_for_sizing(self) -> float:
+        """sizing 基准 hook：order_percent / order_target_percent 统一经此取 nav。
+
+        默认实时口径，两账户共享单源；未来若需调整 sizing 基准只动这一处
+        （不再允许直接消费语义两端不同的 get_account()）。
+        """
+        return self._calc_nav_realtime()
 
     def _now_date(self):
         """当前引擎日期（context 缺失时返回 None —— 离线/探针场景利息不计提，恒 0）"""
@@ -1641,7 +1699,10 @@ class _OrderMixin:
         对齐掘金 GM 官网手册：order_percent 按"总资产"指定比例委托，
         手数 = nav×percent / (价格×乘数×保证金率)。
         """
-        nav = self.get_account()['nav']
+        # [修复] 2026-10-08 同 order_percent：sizing 基准改实时 nav
+        #   （原滞后快照 nav 即 AI.md §2.1 记录的"期货 order_percent 手数按滞后
+        #   1 bar nav 算 → 平仓不足 + 残留零散仓"已知坑的根因，本修复连带消除）
+        nav = self._nav_for_sizing()
         order_amount = nav * abs(percent)
         price = price or self._get_price(symbol)
         if price <= 0:
@@ -1862,7 +1923,8 @@ class _OrderMixin:
             raise ValueError("Percent must be between -1 and 1 (non-zero)")
         price = price or self._get_price(symbol)
         spec = self._get_contract(symbol)
-        nav = self.get_account()['nav']
+        # [修复] 2026-10-08 同 order_percent：sizing 基准改实时 nav（口径统一）
+        nav = self._nav_for_sizing()
         target_value = nav * abs(percent)
         per_lot = price * spec.multiplier
         target_volume = int(target_value / per_lot) if per_lot > 0 else 0
@@ -2547,43 +2609,19 @@ class FastAccount(_OrderMixin):
     # ── 净值记录 ──
 
     def mark(self, date=None):
-        """记录当日净值到 daily_assets。优先读 _latest_prices 缓存，兜底 _get_price。
+        """记录当日净值到 daily_assets。优先读 _latest_prices 缓存（经 _get_price），兜底 context.data。
 
         [新增] 2026-08-04 期货持仓按浮盈计入 NAV
         （对齐 AccountManager：NAV = balance + 股票现价市值 + 期货浮盈）。
+        [重构] 2026-10-08 nav 计算委托 _OrderMixin._calc_nav_realtime()（单源收口）：
+        原逐仓循环与实时 nav 内核同构（含"仅期货浮盈 vs 对外 fpnl 不同义"、
+        "股票 Long +市值 / 融券 Short +0"语义，注释随迁内核），多份实现各自漂移
+        正是本次 P1 sizing 分叉的根因模式；数值逐位不变（probe1 fast 末日净值
+        865989.05 前后对照锁定）。⚠ date 传 None 时先回填 context.now.date()。
         """
         if date is None:
             date = context.now.date()
-        nav = self.balance
-        future_fpnl = 0.0       # 仅期货浮盈（内部 NAV 用）；⚠ 对外 `fpnl` 字段**含股票**，两者**不同义**
-        liability = 0.0         # [新增] 2026-09-18 两融负债（融券现价市值；融资台账在循环后加入）
-        # [重构] 2026-08-04 深度B：统一遍历 (symbol, side) → Position
-        for (sym, _side), pos in self.positions.items():
-            # [优化] 2026-06-21 优先读引擎注入的 bar 价格缓存
-            price = self._latest_prices.get(sym)
-            if price is None:
-                try:
-                    price = self._get_price(sym)
-                except (ValueError, KeyError):
-                    pass
-            if price:
-                if self._has_contract(sym):
-                    try:
-                        spec = self._get_contract(sym)
-                    except ValueError:
-                        continue
-                    future_fpnl += pos.fpnl(price, spec.multiplier)
-                else:
-                    # [重构] 2026-09-18 股票/融券统一走账务内核：
-                    #   股票 Long → +现价市值；融券 Short → +0（权益变动由负债端承担）
-                    nav_add, pos_liability, _occ = self._position_nav_parts(sym, pos, price)
-                    nav += nav_add
-                    liability += pos_liability
-        nav += future_fpnl
-        # [新增] 2026-09-18 两融负债：持仓侧融券现价市值 + 融资台账（本金+懒计提利息）+ 融券利息
-        fin_debt, sec_interest = self._credit_debt(date)
-        nav -= (liability + fin_debt + sec_interest)
-        self.daily_assets[date] = round(nav, 2)
+        self.daily_assets[date] = round(self._calc_nav_realtime(date), 2)
 
     # ── 下单 (逻辑由 _OrderMixin 统一提供，此处仅覆写股票执行层 hook) ──
     #   [重构] 2026-08-04 order_percent/order_volume/order_value 及期货分叉
@@ -2665,37 +2703,16 @@ class FastAccount(_OrderMixin):
 
         ⚠ 返回字段暂为 {'balance','nav'}（FastAccount 对齐 get_account 9 字段是 §17.7 第 7 步待办）；
         信用账户的负债/担保比例详情请用 credit_get_cash()。
+        [重构] 2026-10-08 nav 计算委托 _OrderMixin._calc_nav_realtime()（单源）：
+        原循环体与实时 nav 计算逐字重复，"双实现各自漂移"正是本次 P1 sizing
+        分叉的根因模式，故收口；数值逐位不变（FastAccount._get_price 本就缓存
+        优先，回归锁定）。与 AccountManager 的语义差异保留：本方法**实时**计算
+        （不读快照），AccountManager.get_account 仍为快照反查视图。
         """
-        nav = self.balance
-        future_fpnl = 0.0       # 仅期货浮盈（内部 NAV 用）；⚠ 对外 `fpnl` 字段**含股票**，两者**不同义**
-        liability = 0.0         # [新增] 2026-09-18 两融负债（融券现价市值；融资台账在循环后加入）
-        for (sym, _side), pos in self.positions.items():
-            price = self._latest_prices.get(sym)
-            if price is None:
-                try:
-                    price = self._get_price(sym)
-                except (ValueError, KeyError):
-                    pass
-            if price:
-                if self._has_contract(sym):
-                    try:
-                        spec = self._get_contract(sym)
-                    except ValueError:
-                        continue
-                    future_fpnl += pos.fpnl(price, spec.multiplier)
-                else:
-                    # [重构] 2026-09-18 股票/融券统一走账务内核
-                    nav_add, pos_liability, _occ = self._position_nav_parts(sym, pos, price)
-                    nav += nav_add
-                    liability += pos_liability
-        nav += future_fpnl
         now_date = None
         if query_time is not None:
             now_date = query_time.date() if isinstance(query_time, datetime) else query_time
-        fin_debt, sec_interest = self._credit_debt(now_date)
-        # [新增] 2026-09-18 两融负债 = 持仓侧融券现价市值 + 融资台账（本金+利息）+ 融券利息
-        nav -= (liability + fin_debt + sec_interest)
-        return {'balance': self.balance, 'nav': round(nav, 2)}
+        return {'balance': self.balance, 'nav': round(self._calc_nav_realtime(now_date), 2)}
 
 
 # ============================================================================
