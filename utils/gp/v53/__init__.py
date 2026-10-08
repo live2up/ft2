@@ -45,16 +45,26 @@ utils/gp/v53/__init__.py — GP v53 公开 API（**ast v4 原生**；**2026-10-0
   ①②皆**纯重命名 / 死码清理，行为零变化**（v53 回归 35 项锁定；v53 断代后
   "同 seed 可复现"基线不受影响）。
 
-── 参数命名规范（2026-10-08，用户口径："同语义同名，方便上下文理解"）──
+── 参数命名规范（2026-10-08 终版，用户定案："描述现状，不是改造令"）──
   **参数名跟类型走** —— 一个名字在 v53 全引擎只有一种类型含义：
-  · `cfg`   = TreeGenConfig（tree_gen 全家 + operators 协议，2026-10-08 统一；
-              原 operators 用 `config` 造成"同名不同型"）
-  · `config` = EvolutionConfig（population / selection_for_config）
-  · engine 注入槽/属性保持全称 `tree_config` / `evo_config`（公开 API）
-  · 签名与协议参数一律 `individual`（全称）；循环/局部简写 `ind` 仅限函数体
-  · `expr_text` = 表达式文本参数；`expression_str` = Individual 存档字段
-  · 树/槽/数据字典的命名与 ast v4 同表 —— 见 `utils/ast/v4/AI.md` §4
-    （`tree`=整树入口 / `node`=任意节点；`slot`=槽对象 / `slot_idx`=索引）
+  · `cfg`        = TreeGenConfig（tree_gen 全家 + operators 协议）；
+                   engine 注入槽/属性全称 `tree_config`
+  · `config`     = EvolutionConfig（population.next_generation /
+                   selection_for_config）；engine 侧 `evo_config`
+  · `user_cfg`   = 未归一化入参（_random_tree_explore，归一化前）
+  · `individual` = 签名与协议参数（全称）；`ind` 仅限**函数体内**循环简写
+  · `gen`        = 当前代索引（控制流）；`generation` = Individual 的
+                   出生代建档字段 —— 两个语义，不混用
+  · `parent1`/`parent2` = 交叉亲本；`population` 签名全称、体内简写不限；
+                   `fitness`（单值）/ `fitnesses`（数组）
+  · `expr_text`  = 表达式文本形参；`expression_str` = 存档字段
+                   （协议别名属性 `expression`）
+  · 树/槽/路径/手术/预算的命名与 ast v4 同表 —— 见 `utils/ast/v4/AI.md` §4
+  **豁免清单（存量容忍，不构成待办；仅函数因其他原因被改时顺手对齐，
+  不专程开重命名轮次）**：island.migrate / motif.update 的 `current_gen`
+  （其余全线 `gen`）；tracking._sig_of/_add_to_pool/_touch_global 与
+  population._record_scope_outside 的签名 `ind`；tree_gen._mode_filtered_groups
+  的 `gw`。
 
 ── 模块分工 ──────────────────────────────────────────────────────────
   config          个体（IR 树）/ 树生成配置（范围声明 + 解析缓存）/ 进化参数

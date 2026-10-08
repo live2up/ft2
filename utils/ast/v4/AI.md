@@ -114,14 +114,32 @@ Hole(hint: str = '')               # D4=① 一期仅预留：parse 不产生、
 
 | 语义 | 规范名 | 说明 |
 |---|---|---|
-| **整棵树**（函数入口收全树） | `tree` | `evaluate` / `eval_panel` / `surgery.replace` / `sites` 全家 |
+| **整棵树**（函数入口收全树） | `tree` | `evaluate` / `eval_panel` / `compile_expr` / surgery 全家；**path 以它为根** |
 | **任意节点/子树**（递归辅助、单点操作） | `node` | `ir.walk/depth/node_count`、`printer.expr_str`、`signature.canonical_key` |
-| 表达式**文本**参数 | `expr_text` | `parse_expression(expr_text)`；仅指字符串 |
-| 表达式**文本**（存档/属性） | `expr_str` | `printer.expr_str(node)` 打印函数；`Expression.expr` 属性 |
-| 门面构造（串**或**树） | `expr` | `Expression(expr)` —— 语义比 `expr_text` 宽，2026-10-08 拍板保持 |
-| **槽对象**（`Slot` 类型） | `slot` | `slot_const(slot, value)`、`validate_slot(slot, value)` |
-| **槽索引**（int） | `slot_idx` | `resample_slot(name, slot_idx, rng)`、compile 的 `dyn_pos` |
-| 数据字典/面板 | `data` | 公开签名与 compile 闭包内部一律 `data`，不用单字母简写 |
+| **路径** | `path` | surgery 全家；双路径简写 `p1` / `p2`（`swap`） |
+| 要装入的节点 | `new` | `replace(tree, path, new)`、`_coerce_param_const(spec, slot, new)` |
+| 剪枝端点 | `terminal` | `prune(tree, path, terminal)` —— 被剪子树替换成它 |
+| 掩码提示 | `hint` | `mask(tree, path, hint)` → `Hole(hint)` |
+| 手术护栏（callable） | `guard` | `guard(parent_call, arg_index)` 返回真值 = **禁止**，仅 `replace` |
+| 表达式**文本**形参 | `expr_text` | `parse_expression(expr_text)`；仅指字符串 |
+| 表达式**文本**（打印/属性） | `expr_str` | `printer.expr_str(node)` 打印函数；`Expression.expr` 属性 |
+| 门面构造（串**或**树） | `expr` | `Expression(expr)` —— 语义比 `expr_text` 宽，拍板保持 |
+| 数据字典/面板 | `data` | 公开签名与 compile 闭包一律 `data`；面板维度 `T` / `N` 仅 compile 内部 |
+| 复杂度**预算** | `max_depth` / `max_nodes` / `min_depth` | `parse_expression`、`subtree_keys`；与**已算结果** `depth` / `node_count` 成对 |
+| **槽对象**（`Slot` 类型） | `slot` | `slot_const(slot, value)`、`validate_slot(slot, value, …)` |
+| **槽索引**（int） | `slot_idx` | `resample_slot(name, slot_idx, rng)`、`_sample_slot(spec, slot_idx, rng)` |
+| 槽/参数的合法值 | `value` | `validate_slot` / `slot_const` / `make_const(value, kind)` |
+| **函数名**（字符串） | `name` | registry / space / surgery / ir 全线 |
+| 报错定位名对 | `func_name` / `param_name` | `validate_slot` 专用于错误信息，与 `name` 分工 |
+| 规格（FuncSpec/MacroSpec） | `spec` | `_check_call_contract(node, spec)`、`SampleSpace._spec(name)` |
+| 可调用体 | `func` | `register_function(name, func, …)`；`fn` 仅 `parse._normalize_call_args` 私有 |
+| 实参/关键字/宏形参/宏体 | `args` / `keywords` / `params` / `body` | `make_call`、`_normalize_call_args`、`register_macro(name, params, body, …)` |
+| 随机源 | `rng` | 采样全家（v4 与 v53 同名同型） |
+| 权重映射 | `weights` | `sample_function(rng, weights=)`、`TreeGenConfig.weights` |
+| 替换子树 | `subtree` | `sample_call` / `build_call(name, rng, subtree=)` |
+| 模式 | `mode` | `sites(mode)`、`site_nodes(tree, mode, pred)`、`TreeGenConfig.mode` |
+| 求值开关 | `ranked` / `strict` | `eval_panel` / `Expression.evaluate_panel` |
+| 变量名/类别 | `name` + `category` | `register_variable(name, category, is_prefix, …)`、`by_category(category)` |
 
 **`tree` 命名定案（2026-10-08 讨论，用户确认）**：IR 是**角色**、tree 是**形态**——
 v4 是**树形 IR**，两词不冲突（需要放弃 tree 词汇的是 SSA/DAG 那类结构）。
@@ -132,6 +150,35 @@ frozen 子树共享只发生在**对象层面** ⇒ 内存可 DAG、**值层面�
 递归辅助）。若统一成单一 `node` 会丢路径参照系信息（收益为负），故保留两分法。
 契约同时写进 `ir.Node` docstring。词汇与 GP 生态（v53 `Individual.tree` / `tree_gen` /
 `TreeGenConfig`）及 GP 文献（program tree）一致。
+
+**gp/v53 侧（跟类型走，与上表互补）**：
+
+| 语义 | 规范名 | 说明 |
+|---|---|---|
+| 树生成配置 | `cfg` | `TreeGenConfig`（tree_gen 全家 + operators 协议）；engine 注入槽/属性全称 `tree_config` |
+| 进化配置 | `config` | `EvolutionConfig`（`population.next_generation` / `selection_for_config`）；engine 侧 `evo_config` |
+| 未归一化的用户配置 | `user_cfg` | `_random_tree_explore` 入参（`_unbiased_cfg` 归一化前），与 `cfg` 分工 |
+| 个体（签名/协议） | `individual` | 全称；`ind` 仅限**函数体内**循环简写 |
+| **当前代索引**（控制流） | `gen` | engine / population / operators / tree_gen / tracking / stagnation |
+| 个体的出生代（建档字段） | `generation` | `Individual.generation`、`from_expr(generation)` —— 与 `gen` 是**两个语义**，不混用 |
+| 组权重字典 | `group_weights` | `TreeGenConfig.group_weights` 及其同名局部 |
+| 交叉亲本 | `parent1` / `parent2` | `CrossoverStrategy.crossover`（GP 文献惯例） |
+| 种群 | `population` | 签名与协议全称；体内简写不限 |
+| 适应度 | `fitness` / `fitnesses` | 单值 / 数组（`select(population, fitnesses, rng)`） |
+| 种子 | `seeds` / `motif_seeds` | 配额 `seed_ratio` |
+| 配比通道 | `target_size` / `explore_ratio` / `elite_ratio` / `random_inject_ratio` / `op_probs` | 显式通道，不借 `EvolutionConfig` 夹带 |
+
+**豁免清单（存量容忍）**——以下与规范不符的**现状**登记在案，**不构成待办**；
+仅当该函数因其他原因被改动时顺手对齐，**不专程开重命名轮次**：
+- `island.migrate(current_gen)` / `motif.update(…, current_gen)` —— 其余全线 `gen`
+- `tracking._sig_of / _add_to_pool / _touch_global(ind)`、
+  `population._record_scope_outside(ind)` —— 私有辅助签名的简写
+- `tree_gen._mode_filtered_groups(gw)` —— 形参缩写
+
+> **终版声明（2026-10-08，用户定案）**：本表即最终规范 —— **描述现状**，不是改造令。
+> 新代码照此写；存量除"豁免清单"所列外已合规；豁免项按上述纪律处理。
+> 本规范**不再通过"审计 → 发现违规 → 重命名"的方式维护**；
+> 需要机械保障时再补守卫测试，不靠人工复审。
 
 - **全部 `frozen=True`**，构造期预算 `_hash` ⇒ 可哈希、可共享、**手术零深拷贝**。
 - `Call` **没有 func 字段**（函数名是 `name: str`），实参**只有位置形态**
