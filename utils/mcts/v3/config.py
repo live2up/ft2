@@ -42,9 +42,11 @@ class EngineConfig:
     early_stop_rounds: int = 0       # 早停轮数（0=不停）
     max_depth: int = 6               # 最大树深度
 
-    # ── 选择策略参数 ──
+    # ── 选择策略参数（2026-10-09 起**已接线**：run() 起始按这三个字段
+    #   构造默认策略，见 engine._build_default_selection；此前是 v2 遗产
+    #   死字段——配置后静默不生效）──
     selection_mode: str = 'bayesian_ucb'  # standard_ucb | bayesian_ucb | puct
-    ucb_constant: float = 1.414     # UCB 探索常数
+    ucb_constant: float = 1.414     # UCB 探索常数（standard/bayesian 消费）
     gamma: float = 0.05             # 贝叶斯深度折扣
     beta: float = 0.01              # 贝叶斯出度折扣
 
@@ -58,8 +60,13 @@ class EngineConfig:
 
     # ── 相似度折扣 ──
     enable_similarity_discount: bool = False  # AlphaCFG 相似度折扣（默认关）
-    similarity_threshold: float = 0.3
-    top_k_similar: int = 1
+    # [预留·未接线] 2026-10-09：以下两个调参旋钮暂不消费（v2 遗产字段，
+    #   v2/v3 实现均硬编码"≥阈值起扣 / Top-k 冠军比对"，见
+    #   evaluator.EvaluationPipeline._discount）。默认值已改写为**当前实现的
+    #   真实口径**（原 0.3/1 是未接线的设计值，留着会让配置说谎）；
+    #   未来接线时把这两个字段传进 EvaluationPipeline 构造即可。
+    similarity_threshold: float = 0.8
+    top_k_similar: int = 5
 
     # ── 日志 ──
     verbose: bool = True            # 打印进度

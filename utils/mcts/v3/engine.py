@@ -27,7 +27,7 @@ utils/mcts/v3/engine.py — MCTSEngineV3 薄编排器（ast v4 原生）
 import dataclasses
 import random
 import time
-from typing import Callable, List, Optional
+from typing import Callable, List, Optional, Protocol, Tuple, runtime_checkable
 
 from utils.ast.v4 import canonical_key, node_count
 
@@ -36,12 +36,27 @@ from utils.search import SearchReport, SeedSpec, ExpressionRecord
 from .node import MCTSNode
 from .tree import MCTSTree
 from .config import EngineConfig, ActionConfig
-from .actions import DefaultActionSpace
-from .cache import SimpleFitnessCache
+from .actions import DefaultActionSpace, ActionSpace
+from .cache import SimpleFitnessCache, FitnessCache
 from .tracking import BestTracker, structural_signature
-from .selection import SelectionStrategy, BayesianUCB
+from .selection import SelectionStrategy, StandardUCB, BayesianUCB, PUCT
 from .evaluator import EvaluationPipeline
-from .monitor import FrequentSubtreeMonitor
+from .monitor import FrequentSubtreeMonitor, SubtreeMonitor
+
+
+@runtime_checkable
+class ValidationStrategy(Protocol):
+    """池验证策略协议：对最优池成员逐个验证（如 AlphaCFG L_sem 语义约束）。
+
+    [修复] 2026-10-09 真接线：此前 v2/v3 的 `validator` 槽只被当开关
+    （`validator is not None` ⇒ 改调 `fitness.verify`），validator 对象本身
+    从不被调用——映射表声称的"L_sem → validator 槽"实际不存在。
+    现 `_verify_pool` 直接调 `validator.verify(tree)`。
+    """
+
+    def verify(self, tree) -> None:
+        """验证单棵树（实现自定：切分 IC / 语义约束 / 拒绝记录…）。"""
+        ...
 
 
 def outdegree_weighted_forest(trees: List[MCTSTree], rng: random.Random) -> MCTSTree:
@@ -196,6 +211,47 @@ class MCTSEngineV3:
         self.start_time: float = 0
         self.end_time: float = 0
 
+        # [新增] 2026-10-09 构造期协议闸（补齐计划 §五.3 的验收项，
+        #   照 gp/v53 `_assert_protocols` 形制；此前 v3 漏装）
+        self._assert_protocols()
+
+    # ================================================================
+    # 构造期协议闸（照 gp/v53 形制）
+    # ================================================================
+
+    #: 注入槽位 → 期望协议。None 槽位（可关闭的可选件）跳过校验；
+    #: selection 构造期可 None（run() 起始落位），同样在闸的豁免口径内。
+    _PROTOCOL_SLOTS: Tuple[Tuple[str, type], ...] = (
+        ('selection', SelectionStrategy),
+        ('action_space', ActionSpace),
+        ('monitor', SubtreeMonitor),
+        ('_cache', FitnessCache),
+        ('validator', ValidationStrategy),
+    )
+
+    def _assert_protocols(self) -> None:
+        """注入组件的**构造期**协议校验（失败提前到构造完成那一刻）。
+
+        实现约束照 v53 实测：只用 `isinstance`；失败形态 = 显式 TypeError
+        （绝不静默回退到默认实现——红线 2）。
+        best_tracker / diversity / archive 不入闸：BestTracker 是具体类
+        （v3 未设协议层）、diversity 协议在 search 层（绑 ast 挂账中）、
+        archive 走契约6——三者的误装会在各自调用点显式失败。
+        """
+        for attr, proto in self._PROTOCOL_SLOTS:
+            comp = getattr(self, attr, None)
+            if comp is None:
+                continue                      # 可选槽位关闭 → 不校验
+            if isinstance(comp, proto):
+                continue
+            required = getattr(proto, '__protocol_attrs__', None) or ()
+            missing = sorted(n for n in required if not hasattr(comp, n))
+            detail = (f"缺少成员 {missing}" if missing
+                      else "成员齐全但 isinstance 未通过（检查协议声明形态）")
+            raise TypeError(
+                f'[契约闸] 注入组件 `{attr}` 不满足协议 {proto.__name__}'
+                f'（实参类型 {type(comp).__name__}）：{detail}')
+
     # ================================================================
     # 论文对照挂点（方案 §4.3；属性化以便装配后仍可替换）
     # ================================================================
@@ -240,6 +296,27 @@ class MCTSEngineV3:
                 f"当前选择策略 {type(self.selection).__name__} 无 prior_fn 挂点"
                 "（自定义策略请在构造时自行携带先验）")
 
+    def _build_default_selection(self) -> SelectionStrategy:
+        """按 `EngineConfig` 构造默认选择策略。
+
+        [接线] 2026-10-09：`selection_mode` / `ucb_constant` / `gamma` / `beta`
+        此前是 v2 遗产**死字段**（v2/v3 引擎都不消费，配置后静默不生效）。
+        现接线到此处。默认值与 `BayesianUCB` 形参默认逐位相同
+        （bayesian_ucb / 1.414 / 0.05 / 0.01）⇒ 默认装配行为零变化。
+        未知 mode 显式报错（红线 2：不静默回退）。
+        """
+        mode = self.config.selection_mode
+        if mode == 'puct':
+            return PUCT(prior_fn=self._pending_prior_fn)
+        if mode == 'standard_ucb':
+            return StandardUCB(C=self.config.ucb_constant)
+        if mode != 'bayesian_ucb':
+            raise ValueError(
+                f"未知 selection_mode: {mode!r}，"
+                f"可用: ['standard_ucb', 'bayesian_ucb', 'puct']")
+        return BayesianUCB(C=self.config.ucb_constant, gamma=self.config.gamma,
+                           beta=self.config.beta, prior_fn=self._pending_prior_fn)
+
     # ================================================================
     # 主循环（对齐 v2）
     # ================================================================
@@ -250,7 +327,7 @@ class MCTSEngineV3:
 
         # 0. 默认选择策略（含 prior_fn 挂点；构造期 selection=None 时在此落位）
         if self.selection is None:
-            self.selection = BayesianUCB(prior_fn=self._pending_prior_fn)
+            self.selection = self._build_default_selection()
         # 1. 初始化树（每种子一棵树）
         self.trees = [MCTSTree(str(s.expression)) for s in self.seeds]
         self._evaluate_seeds()
@@ -406,13 +483,19 @@ class MCTSEngineV3:
     # ── 池验证 ──
 
     def _verify_pool(self):
-        """候选池 IC 检验（如果 validator 注入）——v2 对齐"""
+        """候选池验证（validator 真接线）。
+
+        [修复] 2026-10-09：v2/v3 原先只把 validator 当开关
+        （`is not None` ⇒ 改调 `fitness.verify`），validator 对象从不被调用
+        ——AlphaCFG L_sem 的映射表接线位实际不存在。现直接调
+        `validator.verify(tree)`；构造期协议闸已保证 validator 带 verify。
+        try/except 防御保留（v2 口径：验证器异常不中断搜索结论）。
+        """
         if self.validator is None:
             return
-        if hasattr(self.fitness, 'verify'):
+        for node in self.best_tracker.top():
             try:
-                for node in self.best_tracker.top():
-                    self.fitness.verify(node.tree)
+                self.validator.verify(node.tree)
             except Exception:
                 pass
 

@@ -71,6 +71,27 @@ utils/mcts/v3/ — MCTS 搜索引擎 v3（**ast v4 原生**；MCTS 主力）
   · `forest_policy`   = **引擎可替换点**（树间选树，默认 v2 出度感知）。
   三者默认均为 v2 语义 ⇒ 默认装配 = v2 搜索（方案 §五.7）。
 
+── 2026-10-09 审核修复（用户复核后拍板）─────────────────────────────
+  ① **构造期协议闸补齐**（engine._assert_protocols，照 gp/v53 形制——
+     计划 §五.3 的验收项当时漏装；注入组件不满足协议 → 构造期 TypeError，
+     不拖到运行期）。闸内：selection / action_space / monitor / cache /
+     validator；best_tracker / diversity / archive 鸭子面不入闸（理由见
+     engine.py 注释）。
+  ② **validator 假槽真接线**：原先只当开关（`is not None` ⇒ 调
+     `fitness.verify`），对象本身从不被调用——方案 §4.3 声称的
+     "AlphaCFG L_sem → validator 槽"实际不存在。现 `_verify_pool` 直接
+     调 `validator.verify(tree)`，并新增 `ValidationStrategy` 协议。
+  ③ **EngineConfig 死字段接线**：`selection_mode`/`ucb_constant`/`gamma`/
+     `beta`（v2 遗产，v2/v3 均不消费、配置静默不生效）接线到
+     `run()` 的默认策略构造；默认值与 BayesianUCB 形参默认逐位相同
+     ⇒ 默认装配行为零变化。未知 mode 显式报错。
+  ④ **死字段/死配置清理**：删 `MCTSNode.expression_str`（写两次、全库
+     零读取；文本以 `expression` 为唯一字段）；`similarity_threshold`/
+     `top_k_similar` 标注**预留·未接线**（实现硬编码 0.8/Top-5，默认值
+     已改写为真实口径 0.8/5，避免配置说谎）。
+  回归 40 → 42 项（新增 d05 选择接线 / d06 协议闸）；D 组同 seed
+  复现测试锁定默认装配行为零变化。
+
 ── 挂账清单（不阻塞 v3；search/llm 层议题，须单独讨论）──────────────
   ① `utils/search/diversity.py` StructuralDiversity / TreeEditDiversity
     绑 Python ast——v3 引擎内已用 IRStructuralDiversity 替代，但契约5
@@ -104,7 +125,7 @@ from .tracking import (BestTracker, structural_key, structural_subtree_keys,
                        structural_signature, IRStructuralDiversity)
 from .monitor import SubtreeMonitor, FrequentSubtreeMonitor
 from .evaluator import EvaluationPipeline
-from .engine import MCTSEngineV3, outdegree_weighted_forest
+from .engine import MCTSEngineV3, outdegree_weighted_forest, ValidationStrategy
 from .scope_adapter import default_scope_spec, to_flat_pool
 
 __all__ = [
@@ -118,6 +139,7 @@ __all__ = [
     'SubtreeMonitor', 'FrequentSubtreeMonitor',
     'FitnessCache', 'SimpleFitnessCache',
     'BestTracker', 'EvaluationPipeline',
+    'ValidationStrategy',
     # ── 默认动作组件（可单独替换/增删）──
     'ChangeParam', 'ChangeVariable', 'ChangeFunction',
     'WrapFunction', 'UnwrapFunction', 'AddCondition', 'Graft',

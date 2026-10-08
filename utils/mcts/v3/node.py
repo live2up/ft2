@@ -43,7 +43,9 @@ class MCTSNode:
     depth: int = 0                           # 树深度（根=0）
     is_seed: bool = False                    # 是否是种子节点
     generation: int = 0                      # 创建时的代数
-    expression_str: str = ''                 # expr_str 缓存
+    # [删除] 2026-10-09 `expression_str` 死字段：写两次（tree.py 构造处）、
+    #   全库零读取；表达式文本以 `expression` 为唯一字段（IndividualLike
+    #   协议口径）。需要现算文本时用 v4 `expr_str(node.tree)`。
 
     # ── 去重签名（精确键：canonical_key；结构键另见 tracking.structural_signature）──
     signature: str = ''

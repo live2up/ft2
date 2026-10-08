@@ -121,7 +121,12 @@ class EvaluationPipeline:
 
     def _discount(self, node: MCTSNode, best_pool: List,
                   alpha: float = 0.5) -> float:
-        """基于结构键 Jaccard 相似度：池≥3 才算；<80% 不扣，≥80% 轻度扣。"""
+        """基于结构键 Jaccard 相似度：池≥3 才算；<80% 不扣，≥80% 轻度扣。
+
+        [口径] 阈值 0.8 / Top-5 为硬编码（v1/v2 逐行对齐）；EngineConfig 的
+        `similarity_threshold` / `top_k_similar` 是**预留未接线**的调参旋钮
+        （见 config.py 注释），接线时替换这两处字面量。
+        """
         if len(best_pool) < 3:
             return 1.0
         if self._diversity is not None:

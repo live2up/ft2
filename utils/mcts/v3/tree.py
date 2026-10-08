@@ -45,7 +45,6 @@ class MCTSTree:
             tree=root_tree,
             depth=0,
             is_seed=True,
-            expression_str=expr_str(root_tree),
             signature=canonical_key(root_tree),
         )
         self.all_nodes: Dict[str, MCTSNode] = {}
@@ -148,7 +147,6 @@ class MCTSTree:
                 parent=node,
                 depth=node.depth + 1,
                 generation=self.total_evaluations + len(children) + 1,
-                expression_str=expr_str(new_tree),
                 signature=sig,
                 edge=action_name,
             )

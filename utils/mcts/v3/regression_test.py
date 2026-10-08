@@ -92,11 +92,11 @@ def _node(text: str, depth: int = 0, fitness: float = 1.0) -> MCTSNode:
 
 
 def _engine(seed_exprs=('cs_rank(ts_mean(CLOSE, 20))',), random_seed=0,
-            n_iterations=4, fitness=None, **kw) -> MCTSEngineV3:
+            n_iterations=4, fitness=None, config=None, **kw) -> MCTSEngineV3:
     return MCTSEngineV3(
         _evaluator, fitness if fitness is not None else MeanFitness(), _ac(),
-        config=EngineConfig(n_iterations=n_iterations, n_branches=2,
-                            verbose=False),
+        config=config or EngineConfig(n_iterations=n_iterations, n_branches=2,
+                                      verbose=False),
         seeds=[SeedSpec(expression=s) for s in seed_exprs],
         random_seed=random_seed, **kw)
 
@@ -352,22 +352,67 @@ def test_d03_early_stop():
 
 
 def test_d04_verify_pool():
-    class VerifyFitness(MeanFitness):
+    """validator 真接线（2026-10-09 修复）：池成员逐个过 validator.verify。
+    修复前 validator 只是开关、实际调 fitness.verify（v2 遗产假槽）。"""
+    class SpyValidator:
         def __init__(self):
             self.verified = []
 
         def verify(self, tree):
             self.verified.append(tree)
 
-    fit = VerifyFitness()
+    validator = SpyValidator()
     engine = MCTSEngineV3(
-        _evaluator, fit, _ac(),
-        validator='on',
+        _evaluator, MeanFitness(), _ac(),
+        validator=validator,
         config=EngineConfig(n_iterations=3, n_branches=2, verbose=False),
         seeds=[SeedSpec(expression='cs_rank(ts_mean(CLOSE, 20))')],
         random_seed=7)
     engine.run()
-    assert fit.verified                     # 池节点全部过了 verify
+    assert validator.verified               # 池节点全部过了 validator.verify
+
+
+def test_d05_default_selection_from_config():
+    """selection_mode / ucb_constant 接线（2026-10-09）：默认策略按配置构造。"""
+    from utils.mcts.v3 import PUCT, StandardUCB, BayesianUCB
+    # puct
+    e = _engine(config=EngineConfig(n_iterations=2, n_branches=2,
+                                    selection_mode='puct', verbose=False),
+                random_seed=21)
+    e.run()
+    assert isinstance(e.selection, PUCT)
+    # standard_ucb + 自定义 C
+    e = _engine(config=EngineConfig(n_iterations=2, n_branches=2,
+                                    selection_mode='standard_ucb',
+                                    ucb_constant=3.0, verbose=False),
+                random_seed=22)
+    e.run()
+    assert isinstance(e.selection, StandardUCB) and e.selection.C == 3.0
+    # 默认 = bayesian_ucb，参数默认与 config 默认逐位相同
+    e = _engine(random_seed=23, n_iterations=2)
+    e.run()
+    assert isinstance(e.selection, BayesianUCB)
+    assert (e.selection.C, e.selection.gamma, e.selection.beta) == (1.414, 0.05, 0.01)
+    # 未知 mode → 显式报错（不静默回退）
+    e = _engine(config=EngineConfig(n_iterations=2, n_branches=2,
+                                    selection_mode='nope', verbose=False),
+                random_seed=24)
+    with pytest.raises(ValueError):
+        e.run()
+
+
+def test_d06_protocol_gate():
+    """构造期协议闸（2026-10-09 补，照 gp/v53 形制）：不满足协议的注入组件
+    在构造期显式 TypeError，不拖到运行期。"""
+    from utils.mcts.v3 import MCTSEngineV3 as _E
+    # cache 缺 __len__/__contains__
+    with pytest.raises(TypeError, match='契约闸'):
+        _E(_evaluator, MeanFitness(), _ac(), cache=object())
+    # validator 缺 verify（修复前的"开关式假槽"形态现在直接被拒）
+    with pytest.raises(TypeError, match='契约闸'):
+        _E(_evaluator, MeanFitness(), _ac(), validator='on')
+    # 合法组件照常通过
+    _engine(cache=SimpleFitnessCache(), random_seed=25)
 
 
 # ============================================================
