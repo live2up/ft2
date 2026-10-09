@@ -27,9 +27,15 @@ def 逐字同 v2 注册行 lambda（原 adapters.py 全部内容，见文件尾�
      declarations.py DECLARATIONS 的 description 字段, 此处只给导航,
      两处不得各自演化 —— v2 descriptions.py 的 granger_f 死文本即双源漂移教训）
 
-  · 内部工具    _rolling / _expanding（1D 防护滚动/扩展窗框架, P3 挂账疑似
-                死代码, 见《astv2升级.md》）、_persist_core / _persist（持续性）、
-                _validate_window（窗口参数校验 d≥1 整数）
+  · 内部工具    _as_1d_expanding（1D 守卫，服务 expanding_*）、_persist_core /
+                _persist（持续性）、_validate_window（窗口参数校验 d≥1 整数）
+                [删除] 2026-10-09: _rolling / _expanding —— v2 时代 1D 通用
+                滚动/扩展窗框架（原"P3 挂账疑似死代码"），实测 core 内外零引用
+                后删除（用户拍板）；v2 副本仍保留同名 fallback（分家纪律，
+                见《astv2升级.md》）。
+                [包袱登记] 残留 2 处报错文案仍引用旧框架名（`_feature_hv` 与
+                `_as_1d_expanding` 的 1D 守卫文案）—— 刻意保留以维持历史报错
+                行为；后期版本逐步清理时同步更新为 `hv` / `expanding_*`。
   · 时序统计    _ts_*_core numba 内核 + ts_* 公共包装:
                   基础统计  ts_mean / ts_std / ts_sum / ts_max / ts_min / ts_median
                   排序分位  ts_rank / ts_argmax / ts_argmin / ts_quantile
@@ -90,44 +96,25 @@ from typing import Any, Callable, Dict, List, Optional, Union
 # 模块一: 内部工具函数 (1D 安全防护)
 # ============================================================
 
-def _rolling(x: np.ndarray, window: int, func, *a, **kw):
-    """[修复] 2026-06-22 加 2D 防护: 时序函数只接受 1D, 误传 2D 会静默错误
+def _as_1d_expanding(x):
+    """expanding_* 系列的 1D 守卫。
 
-    设计选择: 不过滤 NaN, 由各 func 自行处理 (各函数语义不同: nanmean/argmax 等)
-    调用方约定: func 应使用 nan 安全版本 (np.nanmean, np.nanmax 等)
-    [对齐] WQ标准: NaN=缺失数据应忽略, 不应污染窗口"""
-    x = np.asarray(x, dtype=float)
-    if x.ndim != 1:
-        raise ValueError(
-            f"_rolling 只接受 1D 数组, 收到 {x.ndim}D shape={x.shape}。"
-            f"2D 面板需逐列调用。"
-        )
-    r = np.full_like(x, np.nan)
-    for i in range(window - 1, len(x)):
-        r[i] = func(x[i - window + 1 : i + 1], *a, **kw)
-    return r
-
-
-def _expanding(x: np.ndarray, func, min_p: int = 20, *a, **kw):
-    """扩展窗口计算，自动跳过 NaN（与 v3 _expanding_mean 语义一致）
-
-    [修复] 2026-06-22 加 2D 防护
-    [修正] 2026-09-29 P3-N14: min_p 实为「输出起始位置」——前 min_p-1 期
-      不输出; 此后只要有 >=1 个有效值即输出 (此前 descriptions 旧述为
-      "最少样本数", 语义不符: 有效值不足 min_p 个时依然会输出)。"""
+    [优化] 2026-09-30 为绕开 _expanding 的通用循环抽出。**沿用原报错文案**
+           (含函数名 `_expanding`), 以免改变历史错误行为。
+    [删除] 2026-10-09: `_expanding` 本体已随死代码清理删除；文案中的函数名
+           属历史沿革，不再指代现存函数（保留下方文案以维持历史报错行为）。
+    [归位] 2026-10-09: 自模块四移至模块一 —— 守卫属内部工具；仍只服务
+           expanding_* 四原语（调用点按名解析，与定义位置无关）。
+    [包袱登记] 后期版本清理历史包袱时，下方文案同步更新为
+           `expanding_* 只接受 1D 数组…`（族名，服务 4 原语，无歧义）。
+    """
     x = np.asarray(x, dtype=float)
     if x.ndim != 1:
         raise ValueError(
             f"_expanding 只接受 1D 数组, 收到 {x.ndim}D shape={x.shape}。"
             f"2D 面板需逐列调用。"
         )
-    r = np.full_like(x, np.nan)
-    for i in range(min_p - 1, len(x)):
-        valid = x[:i + 1]
-        valid = valid[~np.isnan(valid)]
-        if len(valid) > 0:
-            r[i] = func(valid, *a, **kw)
-    return r
+    return x
 
 
 @njit(cache=True)
@@ -1104,7 +1091,8 @@ def _cs_rank_core(panel):
 # ============================================================
 
 # [修正] 2026-06-25 改用 nan* 版本, 对齐 WQ NaN=缺失数据应忽略的规范
-# [重构] 2026-07-06 改用 numba @njit 加速, _rolling 作为 fallback 保留
+# [重构] 2026-07-06 改用 numba @njit 加速
+# [删除] 2026-10-09: 原 fallback `_rolling` 随死代码清理删除（本区全走 numba 内核）
 
 # ── 基础统计 ──
 def ts_mean(x, d):       return _ts_mean_core(np.asarray(x, float), _validate_window(d, 'ts_mean'))
@@ -1610,21 +1598,6 @@ def _expanding_std_core(x, min_p):
                 dev[k] = d * d
             out[i] = np.sqrt(_pairwise_sum(dev, 0, cnt, ws) / (cnt - 1))
     return out
-
-
-def _as_1d_expanding(x):
-    """expanding_* 系列的 1D 守卫。
-
-    [优化] 2026-09-30 为绕开 _expanding 的通用循环抽出。**沿用原报错文案**
-           (含函数名 `_expanding`), 以免改变历史错误行为。
-    """
-    x = np.asarray(x, dtype=float)
-    if x.ndim != 1:
-        raise ValueError(
-            f"_expanding 只接受 1D 数组, 收到 {x.ndim}D shape={x.shape}。"
-            f"2D 面板需逐列调用。"
-        )
-    return x
 
 
 # 二阶矩量级阈值: |x| 超过此值则 x*x 溢出 float64 (sqrt(1.7977e308)≈1.34e154)
@@ -2167,6 +2140,9 @@ def _feature_hv(close: np.ndarray, period: int = 20) -> np.ndarray:
     """
     c = np.asarray(close, float)
     if c.ndim != 1:
+        # 文案沿革: `_rolling` 是已删的历史框架函数（2026-10-09 死代码清理）。
+        # [包袱登记] 保留原文案以免改变历史报错行为；后期版本清理历史包袱时,
+        #   此处文案同步更新为 `hv`（DSL 原语名，与 granger_f 守卫同风格）。
         raise ValueError(
             f"_rolling 只接受 1D 数组, 收到 {c.ndim}D shape={c.shape}。"
             f"2D 面板需逐列调用。"
