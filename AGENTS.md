@@ -46,7 +46,7 @@
 
 | | 版本 | 说明 |
 |---|---|---|
-| **主力** | `utils/mcts/v3` | `MCTSEngineV3`；**AST v4 原生**（2026-10-08 v10 建成转正，gp/v53 后第二个 v4 消费端）；**组件可替换架构**（动作/选择/签名/多样性/监控/缓存/最优追踪全 Protocol 化 + `prior_fn`/`partial_scorer`/`forest_policy` 三挂点，默认 None ⇒ v2 语义对齐——论文方法→组件映射见 `.trae/documents/mcts-v3-astv4适配方案.md` §4.3）；**断代**（canonical_key 键形 / rng 顺序 / 手术语义三处切点，不与 v2 同 seed 复现；验收 = 自身同 seed 可复现 + 语义正确）；回归 **40 项全绿**（A 造树 / B 七动作 / C 三键分工 / D 装配面 / E 注入槽 / F 协议 / G 验证闸）+ 真实 31 行业面板端到端 + relay 与 gp/v53 互喂冒烟；模块分工、断代声明、三键分工（Y5"三键并一"改判为"分工显式化"）、挂账清单（search/llm 的 IR 适配、orchestrator 私有名）见 `v3/__init__.py` 头注释 |
+| **主力** | `utils/mcts/v3` | `MCTSEngineV3`；**AST v4 原生**（2026-10-08 v10 建成转正，gp/v53 后第二个 v4 消费端）；**组件可替换架构**（动作/选择/签名/多样性/监控/缓存/最优追踪全 Protocol 化 + `prior_fn`/`partial_scorer`/`forest_policy` 三挂点，默认 None ⇒ v2 语义对齐——论文方法→组件映射见 `.trae/documents/mcts-v3-astv4适配方案.md` §4.3）；**断代**（canonical_key 键形 / rng 顺序 / 手术语义三处切点，不与 v2 同 seed 复现；验收 = 自身同 seed 可复现 + 语义正确）；回归 **44 项全绿**（A 造树 / B 七动作 / C 三键分工 / D 装配面 / E 注入槽 / F 协议 / G 验证闸含深度闸+类型闸）+ 真实 31 行业面板端到端 + relay 与 gp/v53 互喂冒烟；模块分工、断代声明、三键分工（Y5"三键并一"改判为"分工显式化"）、挂账清单（search/llm 的 IR 适配、orchestrator 私有名）见 `v3/__init__.py` 头注释 |
 | **维护** | `utils/mcts/v2` | `MCTSEngine`；绑 ast v2 + surgery 私有名（P2-20 在 v2 侧维持现状）。**转维护**：对照基线与回退路径，既有调用（experiment.py `mcts_v2` 工厂、外部 k02 脚本）继续可用、缺陷可修，不再接收新功能/新消费端；与 v3 存在键形/rng 断代 |
 | 其他 | `v1` 冻结只读 | 单体 MCTS，复现历史成果 |
 

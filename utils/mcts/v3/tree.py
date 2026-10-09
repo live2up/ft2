@@ -15,15 +15,23 @@ utils/mcts/v3/tree.py — MCTS 树管理（ast v4 原生）
     rng 消耗口径不变：不频繁不耗 rng）；
   · 动作执行经 `ActionSpace` 协议（可整体替换；v2 是模块函数直调）。
 
-[登记] `max_depth` 形参自 v2 原样保留但 v2 expand 体内未消费
-  （v2 的深度控制实际不在 expand 层）——为 v2 行为对齐不改语义，
-  留作未来扩展位。
+[接线] 2026-10-10（M3-01）：`max_depth` 形参自 v2 原样保留但 v2/v3 的
+  expand 体内长期未消费（v2 的深度控制在外部注入的 ConstraintManager，
+  换代时闸丢失）——现已在 expand 验证链接线为**表达式深度硬闸**
+  （v4 `depth()` 口径，叶=1，与 GP v53 `operators.py` 的交叉/变异
+  后置校验同口径）；`None` = 显式不限。注意与 `MCTSNode.depth`
+  （动作层数）是两个量纲。
 """
 
 import random
+from collections import Counter
 from typing import Dict, List, Optional
 
-from utils.ast.v4 import Node, canonical_key, expr_str, parse_expression, simplify
+from utils.ast.v4 import (Node, canonical_key, const_data_sites,
+                          # [新增] 2026-10-10 M3-01：表达式深度（叶=1）——
+                          #   别名以区别于 MCTSNode.depth（动作层数）
+                          depth as _expr_depth,
+                          expr_str, parse_expression, simplify)
 
 from .node import MCTSNode
 from .actions import ActionContext, ActionSpace, DefaultActionSpace
@@ -54,6 +62,11 @@ class MCTSTree:
         self.best_node: MCTSNode = self.root
         self.best_path_nodes: List[MCTSNode] = []
         self.total_evaluations: int = 0
+        # [新增] 2026-10-10（M3-01/02 配套）：expand 拒绝原因计数器
+        #   （dup/depth/scope/type/avoid）。动机：闸收紧后拒绝是静默的
+        #   （实测深度闸拦 97.8% 候选），无计数则"闸太紧掐死搜索"不可见；
+        #   纯观测设施，不影响搜索行为。
+        self.expand_rejects: Counter = Counter()
 
         if self.root.signature:
             self.all_nodes[self.root.signature] = self.root
@@ -83,7 +96,7 @@ class MCTSTree:
     def expand(self, node: MCTSNode,
                action_config: ActionConfig,
                n_branches: int = 3,
-               max_depth: int = 6,
+               max_depth: Optional[int] = 6,
                scope_facts=None,            # ScopeFacts（None=不约束；v2 cm 同位）
                subtree_monitor: Optional[SubtreeMonitor] = None,
                best_pool: Optional[List[MCTSNode]] = None,
@@ -95,7 +108,9 @@ class MCTSTree:
 
         [对齐 v2] 动作序列长 2×n_branches、逐个尝试直到取满；动作异常
         吞掉换下一个（v2 try/except 同）；查重先查 signature_index 再查
-        本次 tried；闸序：查重 → violations → 回避（v2：查重 → cm → 回避）。
+        本次 tried；闸序：查重 → **深度** → violations → **类型** → 回避
+        （v2：查重 → cm → 回避；v2 的深度/类型约束靠注入 cm，2026-10-10
+        接线为内建两道闸，见 M3-01/M3-02）。
         """
         if rng is None:
             rng = random.Random()
@@ -133,13 +148,31 @@ class MCTSTree:
             # 动作侧已 simplify（Action 协议约定）；此处只做查重与闸
             sig = canonical_key(new_tree)
             if sig in self.signature_index or sig in tried_signatures:
+                self.expand_rejects['dup'] += 1
                 continue
             tried_signatures.add(sig)
+            # [新增] 2026-10-10 深度闸（M3-01）：表达式深度（v4 depth()，
+            #   叶=1）超 max_depth ⇒ 拒。与 GP v53 的交叉/变异后置校验同口径；
+            #   None = 显式不限。为何放在查重后：同签名超深树在本次 expand 内
+            #   只计一次拒绝，且 dedup 命中优先归因 dup。
+            if max_depth is not None and _expr_depth(new_tree) > max_depth:
+                self.expand_rejects['depth'] += 1
+                continue
             # 验证闸（v2 cm.check 同位）：白名单 / 变量闭集 / arity
             if scope_facts is not None and scope_facts.violations(new_tree):
+                self.expand_rejects['scope'] += 1
+                continue
+            # [新增] 2026-10-10 类型闸（M3-02/03）：已注册原语/宏的数据位
+            #   不得为裸 Const（求值必炸的废子：Const → 0-D，内核要 1D）。
+            #   渠道无关（graft 供体 Const、change_function 跨 data_args 互换
+            #   都拦），与范围闸独立：即使 scope_facts=None 也生效；算子/ifelse
+            #   的常量不在注册表，天然豁免。
+            if const_data_sites(new_tree):
+                self.expand_rejects['type'] += 1
                 continue
             if subtree_monitor is not None \
                     and subtree_monitor.should_avoid(new_tree, rng):
+                self.expand_rejects['avoid'] += 1
                 continue
             child = MCTSNode(
                 expression=expr_str(new_tree),

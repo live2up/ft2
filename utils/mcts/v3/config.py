@@ -40,7 +40,13 @@ class EngineConfig:
     n_iterations: int = 500          # 总迭代次数
     n_trees: int = 1                 # 并行树数（多树=多线程评估，默认单树串行）
     early_stop_rounds: int = 0       # 早停轮数（0=不停）
-    max_depth: int = 6               # 最大树深度
+    # [修复] 2026-10-10（M3-01）：本字段此前是死参数（v2/v3 的 expand 均不消费，
+    #   v2 的深度控制靠外部注入 ConstraintManager，换代时闸丢失——实测声明
+    #   max_depth=2 下 86.5% 节点越界）。现已接线为**表达式深度**硬闸
+    #   （v4 `depth()` 口径，叶=1，与 GP v53 同）；None = 显式不限。
+    #   注意与 `MCTSNode.depth`（动作层数，BayesianUCB 深度折扣所用）是两个
+    #   量纲，勿混。默认值维持 6（声明口径一贯是 6，此前只是未执行）。
+    max_depth: Optional[int] = 6     # 最大表达式深度（None=不限）
 
     # ── 选择策略参数（2026-10-09 起**已接线**：run() 起始按这三个字段
     #   构造默认策略，见 engine._build_default_selection；此前是 v2 遗产
@@ -78,8 +84,9 @@ class EngineConfig:
     def __post_init__(self):
         if self.n_iterations < 1:
             raise ValueError("n_iterations 必须 >= 1")
-        if self.max_depth < 1:
-            raise ValueError("max_depth 必须 >= 1")
+        # [修复] 2026-10-10（M3-01）：None = 显式不限，须先判 None 再比较
+        if self.max_depth is not None and self.max_depth < 1:
+            raise ValueError("max_depth 必须 >= 1（或 None 表示不限）")
         if self.n_trees < 1:
             raise ValueError("n_trees 必须 >= 1")
 

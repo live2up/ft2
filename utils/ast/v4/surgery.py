@@ -38,7 +38,7 @@ from .ir import (Node, Var, Const, Call, Hole, BOOL_NAMES,
                  walk, walk_opaque_macros, same)
 
 __all__ = [
-    'Path', 'get', 'sites', 'param_sites',
+    'Path', 'get', 'sites', 'param_sites', 'const_data_sites',
     'replace', 'swap', 'prune', 'mask', 'simplify',
 ]
 
@@ -149,6 +149,44 @@ def param_sites(tree: Node, space=None) -> List[Tuple[Path, int]]:
                         out.append((path, i - spec.data_args))
             if spec is not None and spec.is_macro:
                 return                       # 宏体不透明
+            for i, a in enumerate(node.args):
+                _rec(a, path + (i,))
+
+    _rec(tree, ())
+    return out
+
+
+def const_data_sites(tree: Node) -> List[Path]:
+    """已注册原语/宏的**数据位**上裸 `Const` 的路径列表（DFS 左→右确定性序）。
+
+    [新增] 2026-10-10（MCTS v3 M3-02/03 修复的类型闸判定事实；首个消费方 =
+    mcts/v3 expand 验证链）。不变量：**数据位（`args[:spec.data_args]`）不得
+    是裸 `Const`** —— `Const` 编译为 size-1 数组、`_unwrap` 后成 0-D 标量，
+    而注册内核一律要 1D 序列（实测 `persist(3, 5)` → ValueError），故这类树
+    是求值必炸的废子。本谓词与既有 `replace` 参数位护栏互为镜像：
+    一个管"参数位只收合法 Const"，一个管"数据位不收 Const"。
+
+    口径：
+      · 恒走全局注册表 `CALLABLES`（类型不变量是声明层事实，与搜索范围无关，
+        故不设 space 形参；未注册函数/越界 arity 由 `ScopeFacts.violations`
+        负责，不在此查）；
+      · 算子（`__op_*` / `__op_ifelse`）是保留名、**不在注册表** ⇒ 天然豁免
+        （`CLOSE * 2`、`x if c else 0` 走 numpy 广播，合法且常用）；
+      · 宏的**表层**数据位受约束（`beta(3, CLOSE, 60)` 展开后内核同样必炸）；
+        实参内部的嵌套 Call 照常下钻（IR 树里只有实参，宏体模板不在树中）；
+      · 整树为裸 `Const`（无父 Call、无数据位归属）不算违例——那是退化
+        表达式问题（截面区分度为零），不属本不变量。
+    """
+    from .registry import CALLABLES
+    out: List[Path] = []
+
+    def _rec(node: Node, path: Path) -> None:
+        if isinstance(node, Call):
+            spec = CALLABLES.get(node.name)
+            if spec is not None:
+                for i in range(min(spec.data_args, len(node.args))):
+                    if isinstance(node.args[i], Const):
+                        out.append(path + (i,))
             for i, a in enumerate(node.args):
                 _rec(a, path + (i,))
 

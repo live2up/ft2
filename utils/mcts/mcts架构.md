@@ -5,7 +5,7 @@
 >   手术 + `SampleSpace` 采样 + `ScopeFacts` 验证闸），**组件可替换架构**
 >   （动作/选择/签名/多样性/监控/缓存/最优追踪全 Protocol 化 + DI 槽；
 >   另有 `prior_fn` / `partial_scorer` / `forest_policy` 三个论文对照挂点，
->   默认 None ⇒ 行为与 v2 语义对齐）。回归 40 项全绿；断代声明、模块分工、
+>   默认 None ⇒ 行为与 v2 语义对齐）。回归 44 项全绿；断代声明、模块分工、
 >   三键分工决策与挂账清单见 `v3/__init__.py` 头注释；论文方法→组件映射见
 >   `.trae/documents/mcts-v3-astv4适配方案.md` §4.3。
 > - **维护**：`v2` 转维护（对照基线与回退路径：绑 ast v2 + surgery 私有名，

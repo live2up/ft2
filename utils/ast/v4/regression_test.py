@@ -416,6 +416,45 @@ def test_simplify_idempotent_nesting_and_log_excluded():
         assert v4.same(v4.simplify(t), t), e
 
 
+def test_surgery_const_data_sites():
+    """类型层事实：已注册原语/宏的**数据位**上的裸 `Const` 路径列表。
+
+    [新增] 2026-10-10（消费方 = mcts/v3 expand 类型闸，M3-02/03 修复）。
+    背景：v2→v3 换代丢了 TypeConstraint ⇒ MCTS 的 graft/change_function 可把
+    常量送进数据位（`ts_cov(CLOSE, 0.5, 20)`），求值期才炸（Const 编译为
+    size-1 数组、`_unwrap` 后成 0-D，内核要 1D）。本谓词是类型闸的判定事实。
+    口径：
+      · 数据位 = `args[:spec.data_args]`（注册表声明），参数位 Const 不检；
+      · 算子（`__op_*`/`__op_ifelse`）**不在注册表** ⇒ 自动豁免
+        （`CLOSE * 2`、`x if c else 0` 走 numpy 广播，合法）；
+      · 宏的**表层**数据位受约束（`beta(3, CLOSE, 60)` 展开后内核必炸），
+        实参内部的嵌套 Call 照常下钻（树里只有实参，无模板体）；
+      · 恒走全局注册表（类型不变量与搜索范围无关，故无 space 形参）。
+    """
+    # ① 注册原语数据位收 Const ⇒ 检出（路径精确，DFS 左→右）
+    t1 = v4.Call(name='ts_delta', args=(v4.Const(value=5), v4.Const(value=10)))
+    assert v4.const_data_sites(t1) == [(0,)]
+    t2 = v4.Call(name='ts_cov', args=(v4.make_var('CLOSE'),
+                                      v4.Const(value=0.5),
+                                      v4.Const(value=20)))
+    assert v4.const_data_sites(t2) == [(1,)]
+    # ② 宏的表层数据位同样受约束（beta 数据位 2 个：x, y）
+    t3 = v4.Call(name='beta', args=(v4.Const(value=3),
+                                    v4.make_var('CLOSE'),
+                                    v4.Const(value=60)))
+    assert v4.const_data_sites(t3) == [(0,)]
+    # ③ 嵌套 Call 照常下钻（ts_cov 在 (0,)，其数据位常量在 (0,1)）
+    t4 = v4.Call(name='ts_mean', args=(t2, v4.Const(value=10)))
+    assert v4.const_data_sites(t4) == [(0, 1)]
+    # ④ 正对照：参数位 Const 合法不检；算子/三元常量豁免（不在注册表）
+    assert v4.const_data_sites(v4.parse_expression('ts_mean(CLOSE, 20)')) == []
+    assert v4.const_data_sites(v4.parse_expression('CLOSE * 2')) == []
+    assert v4.const_data_sites(
+        v4.parse_expression('CLOSE if CLOSE > 0 else 0')) == []
+    # ⑤ 整树为 Const（无父 Call ⇒ 无数据位归属）不算违例
+    assert v4.const_data_sites(v4.Const(value=1.0)) == []
+
+
 # ============================================================
 # G. 投影（printer）—— to_ast / expr_str 的算子还原（2026-10-08 波一新增）
 # ============================================================

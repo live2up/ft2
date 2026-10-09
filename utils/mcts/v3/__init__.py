@@ -92,6 +92,25 @@ utils/mcts/v3/ — MCTS 搜索引擎 v3（**ast v4 原生**；MCTS 主力）
   回归 40 → 42 项（新增 d05 选择接线 / d06 协议闸）；D 组同 seed
   复现测试锁定默认装配行为零变化。
 
+── 2026-10-10 换代丢闸修复（M3-01/02/03，AI_tez2 exp5 探针暴露）─────
+  背景：v2 的深度/类型约束靠**外部注入** ConstraintManager（cm 位），
+  v3 换代把该位换成 scope_facts（只查范围）⇒ 两道闸同时丢失。
+  ① **M3-01 深度闸接线**：`EngineConfig.max_depth` 原系死参数（实测声明
+     =2 下 86.5% 节点越界、冠军本身越界）。现 expand 验证链消费之
+     （v4 `depth()` 口径叶=1，与 GP v53 同）；`None`=显式不限；默认
+     维持 6。种子超深不拒但 run() 起始打印告警（其扩展子代必全灭）。
+  ② **M3-02/03 类型闸新增**：v4 侧新增 `const_data_sites` 谓词
+     （已注册原语/宏的数据位不得为裸 Const——求值必炸的废子），
+     expand 验证链渠道无关拦截（graft 供体 Const + change_function
+     同元数跨 data_args 互换两条通道同闸关闭）。实测 graft 开关间
+     失败率落差 8.7× → 消除（25.2%→0.0% / 6.1%→0.5%）。
+  ③ **拒绝可观测**：`MCTSTree.expand_rejects`（dup/depth/scope/type/
+     avoid 五桶 Counter）——闸收紧后拒绝是静默的，无计数则"闸太紧
+     掐死搜索"不可见。
+  回归 42 → 44 项（新增 g04 深度闸 / g05 类型闸）；类型闸与范围闸
+  独立（scope_facts=False 不关闭类型闸）。GP v53 侧同族欠债
+  （`reg_predict(0.0, CLOSE, 60)` 类）可复用同一谓词清偿，未接线（另案）。
+
 ── 挂账清单（不阻塞 v3；search/llm 层议题，须单独讨论）──────────────
   ① `utils/search/diversity.py` StructuralDiversity / TreeEditDiversity
     绑 Python ast——v3 引擎内已用 IRStructuralDiversity 替代，但契约5

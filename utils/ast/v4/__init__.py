@@ -78,6 +78,11 @@ from .surgery import (
     #   取位点子树、`replace` 换），只有 replace 无法让消费端检视/筛选位点
     #   （v53 变异要按位点节点的类型/算子名分流）。
     get, sites, param_sites, replace, swap, prune, mask, simplify,
+    # [新增] 2026-10-10 `const_data_sites`（R-d 消费方 = mcts/v3 expand 类型闸，
+    #   M3-02/03）：类型层事实谓词"已注册原语/宏的数据位不得为裸 Const"，
+    #   与 replace 的参数位护栏互为镜像。未来 GP v53 变异后置校验可复用同一
+    #   谓词清偿同族欠债（reg_predict(0.0, CLOSE, 60) 类）。
+    const_data_sites,
 )
 # parse 已就绪 → 内置宏数据转 IR 模板（beta / ts_var）
 _registry_mod._load_core_macros()
@@ -131,7 +136,10 @@ CONTRACT_CALLS = (
     # ── 结构事实 ──
     'walk', 'depth', 'node_count', 'same',
     # ── 手术（路径寻址 · 纯函数返回新树）──
-    'get', 'sites', 'param_sites', 'replace', 'swap', 'prune', 'mask', 'simplify',
+    #   [新增] 2026-10-10 const_data_sites（26→27，带宽 26±4 内）：类型层事实
+    #   谓词（数据位裸 Const 检出），消费方 mcts/v3 expand 类型闸（M3-02/03）
+    'get', 'sites', 'param_sites', 'const_data_sites', 'replace', 'swap',
+    'prune', 'mask', 'simplify',
     # ── 签名（原料 + 默认键；口径族在消费侧）──
     'canonical_key', 'subtree_keys',
     # ── 求值（2D 面板 + 1D 单品种）──

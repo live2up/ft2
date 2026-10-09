@@ -59,6 +59,11 @@
 > 守卫断言按新名同步。caveat：v3 仍是**数值/行为语义** parity 锚（§14），
 > 本次独立的是**命名**，不是求值语义。
 
+> **[新增] 2026-10-10 `const_data_sites`（调用面 26→27，带宽内）**：类型层
+> 事实谓词"已注册原语/宏的数据位不得为裸 `Const`"（R-d 消费方 = mcts/v3
+> expand 类型闸，M3-02/03）。与 `replace` 的参数位护栏互为镜像（一个管
+> "参数位只收合法 Const"，一个管"数据位不收 Const"）。
+
 **被移出 `__all__` 的名字没有删除**，仍在子模块可直接取：
 
 ```python
@@ -202,6 +207,7 @@ frozen 子树共享只发生在**对象层面** ⇒ 内存可 DAG、**值层面�
 | `get(tree, path)` | 取路径处子树 |
 | `sites(tree, mode='any')` | 可替换位点路径（`any`/`value`/`bool`；**参数位不排除**，由 replace 护栏兜底） |
 | `param_sites(tree, space=None)` | 标量参数位 `(path, 槽序号0基)`；**宏整块不透明** |
+| `const_data_sites(tree)` | **类型闸谓词**（2026-10-10 新增）：已注册原语/宏的数据位上裸 `Const` 的路径列表；算子不在注册表天然豁免；恒走全局注册表。消费方 = mcts/v3 expand 类型闸（M3-02/03） |
 | `replace(tree, path, new, *, guard=None)` | 返回新树；被护栏拒绝返回 **`None`** |
 | `swap / prune / mask / simplify` | 交换 / 剪枝（终端默认 `Var('CLOSE')`）/ 掩码为 `Hole` / 恒等化简（含 **同名 `and`/`or` 嵌套展平**，见 §10 波三） |
 

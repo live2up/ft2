@@ -6,7 +6,7 @@ utils/mcts/ — MCTS 树搜索引擎（价值驱动的路径搜索，与 GP 互�
     + SampleSpace 采样 + ScopeFacts 验证闸；组件可替换架构——
     动作/选择/签名/多样性/监控/缓存/最优追踪全 Protocol 化，
     另有 prior_fn / partial_scorer / forest_policy 三个论文对照挂点；
-    回归 40 项全绿，断代声明与模块分工见 `v3/__init__.py` 头注释）
+    回归 44 项全绿，断代声明与模块分工见 `v3/__init__.py` 头注释）
   · v2 = **转维护**（对照基线与回退路径：绑 ast v2 + surgery 私有名，
     既有调用继续可用、缺陷可修，不再接收新功能/新消费端）
   · v1 = 冻结只读（复现历史成果）

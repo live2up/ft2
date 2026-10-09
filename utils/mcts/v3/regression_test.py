@@ -16,7 +16,8 @@ utils/mcts/v3/regression_test.py — MCTS v3 回归（A–G 七组）
   D 装配面（同 seed 复现 / SearchReport / 早停 / verify_pool）
   E 注入槽（槽位自定义实现真被调用 + prior_fn + Hole-ready 骨架冒烟）
   F 协议守卫（SearchEngine / IndividualLike / lineage 透传）
-  G 验证闸（violations 拒越界函数 / 变量；含正对照）
+  G 验证闸（violations 拒越界函数 / 变量；含正对照；
+    **g04 深度闸（M3-01）/ g05 类型闸（M3-02/03），2026-10-10 新增**）
 
 运行：OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 python -m pytest utils/mcts/v3/regression_test.py -q
 """
@@ -33,6 +34,9 @@ from utils.ast.v4 import (
     parse_expression, expr_str, canonical_key, same, eval_panel,
     sites, get, mask, make_var, walk,
     DSLError, Var, Const, Call, IF_NAME,
+    # [新增] 2026-10-10 g04：表达式深度（叶=1）——别名避免与 MCTSNode.depth
+    #   （动作层数）混淆，两者是不同量纲
+    depth as expr_depth,
 )
 from utils.mcts.v3 import (
     MCTSEngineV3, EngineConfig, ActionConfig, MCTSNode, MCTSTree,
@@ -715,3 +719,72 @@ def test_g03_gate_accepts_in_scope():
     assert len(children) >= 1
     assert children[0].parent is not None
     assert children[0].edge == 'fixed'
+
+
+def test_g04_depth_gate():
+    """M3-01：expand 消费 max_depth —— 表达式深度硬闸（v4 `depth()` 口径，叶=1）。
+
+    [新增] 2026-10-10。背景：v2→v3 换代把 expand 的 `cm` 注入位换成
+    scope_facts（只查范围），深度语义没有对应物 ⇒ `EngineConfig.max_depth`
+    成为死参数（实测 600 iter / 声明 max_depth=2 下 86.5% 节点越界、
+    冠军本身越界）。修复后闸序：查重 → **深度闸** → violations →
+    类型闸（g05）→ 回避。
+    """
+    ac = _ac()
+    # ① 确定性闸：固定动作空间产出 depth=3 的树，max_depth=2 ⇒ 全拒
+    space = _FixedSpace(
+        lambda: parse_expression('ts_mean(ts_roc(CLOSE, 5), 20)'))
+    assert expr_depth(space.factory()) == 3
+    tree = MCTSTree('CLOSE')
+    children = tree.expand(tree.root, action_config=ac, n_branches=3,
+                           max_depth=2, scope_facts=ac.facts,
+                           rng=random.Random(0), action_space=space)
+    assert children == [] and space.applied >= 1
+    assert tree.expand_rejects['depth'] >= 1     # 拒绝原因可观测
+    # ② 边界含等号：max_depth=3 放行同一候选
+    tree2 = MCTSTree('CLOSE')
+    children2 = tree2.expand(tree2.root, action_config=ac, n_branches=3,
+                             max_depth=3, scope_facts=ac.facts,
+                             rng=random.Random(0), action_space=space)
+    assert len(children2) >= 1
+    # ③ None = 显式不限（config 校验不得把 None 当 int 比较）
+    assert EngineConfig(max_depth=None).max_depth is None
+    tree3 = MCTSTree('CLOSE')
+    children3 = tree3.expand(tree3.root, action_config=ac, n_branches=3,
+                             max_depth=None, scope_facts=ac.facts,
+                             rng=random.Random(0), action_space=space)
+    assert len(children3) >= 1
+    # ④ 引擎级端到端：全程产物深度 ≤ max_depth，且闸确实拦过
+    eng = _engine(seed_exprs=('CLOSE',), random_seed=7,
+                  config=EngineConfig(n_iterations=30, n_branches=3,
+                                      max_depth=2, verbose=False, seed=7))
+    eng.run()
+    for t in eng.trees:
+        for n in t.all_nodes.values():
+            assert expr_depth(n.tree) <= 2, \
+                f'越界节点 depth={expr_depth(n.tree)}: {n.expression}'
+    assert sum(t.expand_rejects['depth'] for t in eng.trees) >= 1
+
+
+def test_g05_type_gate_const_in_data_slot():
+    """M3-02/03：已注册原语/宏的数据位收裸 Const ⇒ expand 类型闸拒。
+
+    [新增] 2026-10-10。这类树求值必炸（内核要 1D、Const 编译成 0-D），
+    是永远浪费评估预算的废子；graft（供体 Const → 数据位）与
+    change_function（同元数不同 data_args 的 siblings 互换把窗口常量
+    搬进新函数数据位）两条通道共用本闸 —— 闸挂 expand 验证链（渠道无关），
+    不依赖逐个动作自检。算子/三元常量走 numpy 广播合法、不在注册表 ⇒
+    天然豁免（正对照③）。
+    """
+    ac = _ac()
+    # ① 数据位常量 ⇒ 拒（ts_delta 数据位 1 个：x）
+    children, space = _expand_with(
+        lambda: Call('ts_delta', (Const(5), Const(10))), ac)
+    assert children == [] and space.applied >= 1
+    # ② 正对照：数据位 Var + 参数位 Const ⇒ 放行（闸不误杀合法参数位）
+    children2, _ = _expand_with(
+        lambda: Call('ts_delta', (make_var('CLOSE'), Const(10))), ac)
+    assert len(children2) >= 1
+    # ③ 算子豁免：__op_mul 不在注册表 ⇒ `CLOSE * 2` 放行
+    children3, _ = _expand_with(lambda: parse_expression('CLOSE * 2'), ac)
+    assert len(children3) >= 1

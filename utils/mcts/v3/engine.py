@@ -29,7 +29,10 @@ import random
 import time
 from typing import Callable, List, Optional, Protocol, Tuple, runtime_checkable
 
-from utils.ast.v4 import canonical_key, node_count
+from utils.ast.v4 import (canonical_key, node_count,
+                          # [新增] 2026-10-10 M3-01 配套：种子超深告警用
+                          #   （别名以区别于 MCTSNode.depth 动作层数）
+                          depth as _expr_depth)
 
 from utils.search import SearchReport, SeedSpec, ExpressionRecord
 
@@ -330,6 +333,17 @@ class MCTSEngineV3:
             self.selection = self._build_default_selection()
         # 1. 初始化树（每种子一棵树）
         self.trees = [MCTSTree(str(s.expression)) for s in self.seeds]
+        # [新增] 2026-10-10（M3-01 配套）：种子超深告警。种子是用户显式输入，
+        #   不过 expand 深度闸（不拒）；但超深种子的所有子代都会被闸死、
+        #   该树沦为死树——必须让调用方可见（不静默浪费迭代预算）。
+        _md = self.config.max_depth
+        if _md is not None:
+            for _t in self.trees:
+                _d = _expr_depth(_t.root.tree)
+                if _d > _md:
+                    print(f"[MCTS v3] 警告: 种子表达式深度 {_d} > "
+                          f"max_depth={_md}，其扩展子代将全被深度闸拒绝: "
+                          f"{_t.root.expression[:60]}")
         self._evaluate_seeds()
 
         # 2. 主迭代（v2 对齐）
