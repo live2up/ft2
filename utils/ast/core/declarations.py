@@ -163,7 +163,11 @@ DECLARATIONS = {
     'ts_mean': dict(slots=(('d', 'int', None, None, (5, 10, 20, 40, 60), False),), func='ts_mean', category='stats', param_pool=(5, 10, 20, 40, 60), description='滚动均值。用途：平滑去噪、趋势基线（价格相对均线偏离）。前 w-1 期 NaN。'),
     'ts_median': dict(slots=(('d', 'int', None, None, (10, 20, 40, 60), False),), func='ts_median', category='stats', param_pool=(10, 20, 40, 60), description='窗口内中位数。用途：抗极值的稳健中枢。'),
     'ts_min': dict(slots=(('d', 'int', None, None, (10, 20, 40, 60), False),), func='ts_min', category='location', param_pool=(10, 20, 40, 60), description='窗口内最小值。用途：区间低点。'),
-    'ts_predict': dict(slots=(('window', 'int', None, None, (10, 20, 40, 60), False),), func='ts_predict', category='trend', param_pool=(10, 20, 40, 60), description='序列对时间回归的线性外推值（下一期预测）。'),
+    # [修复] 2026-10-09 原描述"线性外推值（下一期预测）"与实现矛盾 ——
+    #   ts_predict 走 _ts_linear_reg_core(rettype=3) 返回 a+b*(window-1)，即**当期**拟合值
+    #   （实测与 linearreg 等价，maxdiff=8e-12）；"外推下一期"是 tsf（talib.TSF，a+b*window）。
+    #   错描述会让人把两者当同义（同一因子用 tsf / ts_predict 平滑，排名与 SR 均不同），故按实现改写。
+    'ts_predict': dict(slots=(('window', 'int', None, None, (10, 20, 40, 60), False),), func='ts_predict', category='trend', param_pool=(10, 20, 40, 60), description='序列对时间回归的当前期拟合值（≡ linearreg；外推下一期请用 tsf）。'),
     'ts_product': dict(slots=(('d', 'int', None, None, (10, 20, 40, 60), False),), func='ts_product', category='stats', param_pool=(10, 20, 40, 60), description='窗口内连乘。用途：区间复利因子。'),
     'ts_quantile': dict(slots=(('d', 'int', None, None, (5, 10, 20, 40, 60), False), ('p', 'float', 0.0, 1.0, None, True)), func='ts_quantile', category='location', param_pool=(5, 10, 20, 40, 60), param_ranges=(dict(name='p', dtype='float', min_val=0.0, max_val=1.0, pool=None, hard=True),), description='窗口内 p 分位数值（p=0.5 即中位数）。用途：稳健刻度、通道边界。'),
     'ts_rank': dict(slots=(('d', 'int', None, None, (5, 10, 20, 40, 60), False),), func='ts_rank', category='location', param_pool=(5, 10, 20, 40, 60), description='当前值在窗口内的分位排名 (0,1]。用途：相对位置（高分位=近期高位）。'),
@@ -177,7 +181,7 @@ DECLARATIONS = {
     'ts_step': dict(slots=(('d', 'int', None, None, (5, 10, 20, 40, 60), False),), func='ts_step', category='stats', param_pool=(5, 10, 20, 40, 60), description='窗口内符号持续性：是否从未翻负（全部 ≥0）。输出 0/1。'),
     'ts_sum': dict(slots=(('d', 'int', None, None, (5, 10, 20, 40, 60), False),), func='ts_sum', category='stats', param_pool=(5, 10, 20, 40, 60), description='滚动求和。用途：区间累计（如 n 日累计量）。'),
     'ts_zscore': dict(slots=(('d', 'int', None, None, (10, 20, 40, 60), False),), func='ts_zscore', category='location', param_pool=(10, 20, 40, 60), description='(当前值 − 窗口均值) / 标准差。用途：标准化偏离幅度。'),
-    'tsf': dict(slots=(('period', 'int', None, None, (10, 20, 40, 60), False),), func='_feature_tsf', category='trend', param_pool=(10, 20, 40, 60), description='时序预测（滚动线性回归外推下一期）。'),
+    'tsf': dict(slots=(('period', 'int', None, None, (10, 20, 40, 60), False),), func='_feature_tsf', category='trend', param_pool=(10, 20, 40, 60), description='时序预测：滚动线性回归外推下一期（= ts_predict + ts_slope，talib.TSF 对齐；仅用窗口内历史数据，无未来成分）。'),
     'var': dict(slots=(('period', 'int', None, None, (10, 20), False),), func='_feature_var', category='volatility', param_pool=(10, 20), description='滚动方差（talib 对齐版）。'),
     'vol_ratio': dict(slots=(('short', 'int', None, None, (5,), False), ('long', 'int', None, None, (20,), False)), func='_feature_vol_ratio', category='momentum', data_args=1, data_vars=('VOLUME',), param_pool=((5, 20),), description='量比 = 短期均量 / 长期均量（默认 5/20）。用途：放量/缩量识别。'),
     'wilder_smooth': dict(slots=(('period', 'int', None, None, (10, 20, 40, 60), False),), func='_wilder_smooth', category='trend', param_pool=(10, 20, 40, 60), description='Wilder 平滑（递归 S=(S_prev×(p−1)+x)/p，初始值 SMA）。ATR/RSI 同款平滑。'),

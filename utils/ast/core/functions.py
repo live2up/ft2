@@ -51,11 +51,16 @@ def 逐字同 v2 注册行 lambda（原 adapters.py 全部内容，见文件尾�
   · 安全数学    safe_abs / log / sqrt / sign / exp / tanh / sigmoid / relu /
                 neg / gauss / p4 / softsign / square_sigmoid / max / min、
                 signed_power（域收缩防 inf/NaN 扩散）
-  · TA 特征族   _feature_*（TA-Lib 封装; _wilder_core / _wilder_smooth /
-                _ema_core / _hv_core 为自实现内核）:
+  · TA 特征族   _feature_*（20 个; 每个 docstring 首行末尾带 [impl] 实现来源标记,
+                [新增] 2026-10-09 —— 原说明只写"TA-Lib 封装", 掩盖了内部三种
+                实现混装的事实, 手写复现/移植时须逐行读代码才能分辨）:
+                  [impl] talib      = 直通 TA-Lib（12 个）
+                  [impl] talib+self = TA-Lib 出基础量 + ft2 自研二次加工（3 个）
+                  [impl] self       = 完全 ft2 自研 numba 内核（5 个）
                 rsi / atr / atr_sma / ema / bbwidth / stddev / adx / cci /
                 macd / trima / tsf / kama / wma / dema / hv / natr / var /
                 linearreg / vol_ratio / amt_ratio
+                （_wilder_core / _wilder_smooth / _ema_core / _hv_core 为自实现内核）
   · 诊断族      _accum_row / _solve_normal_eq / _granger_f_core → granger_f
                 （Granger 因果 F 统计量; 引擎侧归 diagnostic 类做隔离）
   · 组合原语    logret / reg_slope / reg_intercept / reg_resid /
@@ -1915,7 +1920,7 @@ def persist(x, n=3):
 # ============================================================
 
 def _feature_rsi(close: np.ndarray, period: int = 14) -> np.ndarray:
-    """RSI 中心化: (RSI-50)/50, 值域 [-1,1]. talib 对齐.
+    """RSI 中心化: (RSI-50)/50, 值域 [-1,1]. talib 对齐. [impl] talib+self
     [修复] 2026-07-06 保留冷启动期 NaN (原 nan_to_num 填充 50.0 掩盖缺失数据, 与冷启动保护原则冲突)"""
     c = np.asarray(close, float)
     result = talib.RSI(c, timeperiod=period)
@@ -1923,13 +1928,13 @@ def _feature_rsi(close: np.ndarray, period: int = 14) -> np.ndarray:
 
 
 def _feature_atr(high: np.ndarray, low: np.ndarray, close: np.ndarray, period: int = 14) -> np.ndarray:
-    """ATR - Wilder 平滑. talib 对齐."""
+    """ATR - Wilder 平滑. talib 对齐. [impl] talib"""
     h, l, c = np.asarray(high, float), np.asarray(low, float), np.asarray(close, float)
     return talib.ATR(h, l, c, timeperiod=period)
 
 
 def _feature_atr_sma(high: np.ndarray, low: np.ndarray, close: np.ndarray, period: int = 14) -> np.ndarray:
-    """ATR-SMA: TR 的简单滚动均值 (V4 原始版本，保留兼容)
+    """ATR-SMA: TR 的简单滚动均值 (V4 原始版本，保留兼容) [impl] self
     [修复] 2026-07-06 用 shift 替代 roll, 避免首位引入末尾数据 (NaN 安全)"""
     h, l, c = np.asarray(high, float), np.asarray(low, float), np.asarray(close, float)
     prev_c = np.empty_like(c)
@@ -2001,7 +2006,7 @@ def _ema_core(x, seed, period, k):
 
 
 def _feature_ema(x: np.ndarray, period: int = 20) -> np.ndarray:
-    """EMA: 递归计算. k=2/(p+1), 初始值=SMA.
+    """EMA: 递归计算. k=2/(p+1), 初始值=SMA. [impl] self
 
     [核实] 2026-09-30 与 `talib.EMA` 逐位对拍 (T=300):
              干净数据 / 中段 NaN  → **逐位一致, max|diff| = 0.0**
@@ -2033,7 +2038,7 @@ def _feature_ema(x: np.ndarray, period: int = 20) -> np.ndarray:
 
 
 def _feature_bbwidth(close: np.ndarray, period: int = 20) -> np.ndarray:
-    """布林带宽度 = (上轨-下轨)/中轨. talib 对齐.
+    """布林带宽度 = (上轨-下轨)/中轨. talib 对齐. [impl] talib+self
     [修复] 2026-07-09 NaN 透传, 对齐 WQ 规范: talib 在停牌/冷启动返回 NaN, 不应被填 0
            伪装成"最窄布林带"; middle 为 NaN 或 <=0 时返回 NaN (NaN=缺失, 不参与截面排名)."""
     c = np.asarray(close, float)
@@ -2044,38 +2049,38 @@ def _feature_bbwidth(close: np.ndarray, period: int = 20) -> np.ndarray:
 
 
 def _feature_stddev(close: np.ndarray, period: int = 20) -> np.ndarray:
-    """标准差. talib 对齐."""
+    """标准差. talib 对齐. [impl] talib"""
     c = np.asarray(close, float)
     return talib.STDDEV(c, timeperiod=period, nbdev=1)
 
 
 def _feature_adx(high: np.ndarray, low: np.ndarray, close: np.ndarray, period: int = 14) -> np.ndarray:
-    """ADX - 平均趋向指数. talib 对齐."""
+    """ADX - 平均趋向指数. talib 对齐. [impl] talib"""
     h, l, c = np.asarray(high, float), np.asarray(low, float), np.asarray(close, float)
     return talib.ADX(h, l, c, timeperiod=period)
 
 
 def _feature_cci(high: np.ndarray, low: np.ndarray, close: np.ndarray, period: int = 14) -> np.ndarray:
-    """CCI - 商品通道指数. talib 对齐."""
+    """CCI - 商品通道指数. talib 对齐. [impl] talib"""
     h, l, c = np.asarray(high, float), np.asarray(low, float), np.asarray(close, float)
     return talib.CCI(h, l, c, timeperiod=period)
 
 
 def _feature_macd(close: np.ndarray, fast: int = 12, slow: int = 26, signal: int = 9) -> np.ndarray:
-    """MACD 柱状图 = 2*(DIF-DEA). talib 对齐."""
+    """MACD 柱状图 = 2*(DIF-DEA). talib 对齐. [impl] talib+self"""
     c = np.asarray(close, float)
     dif, dea, hist = talib.MACD(c, fastperiod=fast, slowperiod=slow, signalperiod=signal)
     return 2 * (dif - dea)
 
 
 def _feature_trima(close: np.ndarray, period: int = 40) -> np.ndarray:
-    """TRIMA - 三角移动平均. talib 对齐."""
+    """TRIMA - 三角移动平均. talib 对齐. [impl] talib"""
     c = np.asarray(close, float)
     return talib.TRIMA(c, timeperiod=period)
 
 
 def _feature_tsf(close: np.ndarray, period: int = 20) -> np.ndarray:
-    """TSF - 时间序列预测. talib 对齐.
+    """TSF - 时间序列预测. talib 对齐. [impl] talib
 
     [调整] 2026-10-07 严格口径附带修复：默认值原为 7，**不在**声明池
       (10, 20, 60) 内（全表唯一的"内核默认 ∉ 声明域"样本，实测 v2 的
@@ -2090,19 +2095,19 @@ def _feature_tsf(close: np.ndarray, period: int = 20) -> np.ndarray:
 
 
 def _feature_kama(close: np.ndarray, period: int = 30) -> np.ndarray:
-    """KAMA - 卡夫曼自适应移动平均. talib 对齐."""
+    """KAMA - 卡夫曼自适应移动平均. talib 对齐. [impl] talib"""
     c = np.asarray(close, float)
     return talib.KAMA(c, timeperiod=period)
 
 
 def _feature_wma(close: np.ndarray, period: int = 20) -> np.ndarray:
-    """WMA - 加权移动平均. talib 对齐."""
+    """WMA - 加权移动平均. talib 对齐. [impl] talib"""
     c = np.asarray(close, float)
     return talib.WMA(c, timeperiod=period)
 
 
 def _feature_dema(close: np.ndarray, period: int = 20) -> np.ndarray:
-    """DEMA - 双指数移动平均. talib 对齐."""
+    """DEMA - 双指数移动平均. talib 对齐. [impl] talib"""
     c = np.asarray(close, float)
     return talib.DEMA(c, timeperiod=period)
 
@@ -2138,7 +2143,7 @@ def _hv_core(rets, period):
 
 
 def _feature_hv(close: np.ndarray, period: int = 20) -> np.ndarray:
-    """历史波动率: 日收益率年化标准差 x100.
+    """历史波动率: 日收益率年化标准差 x100. [impl] self
     [修复] 2026-07-09 np.std→nanstd, 对齐 WQ 规范: 窗口内 NaN(停牌)应跳过, 用剩余有效值计算;
            与 ts_std(numba nan-aware core) 行为一致, 不再因单日停牌丢弃整段波动率.
     [核实] 2026-09-30 TA-Lib **无对应导出**。⚠ `talib.VOLATILITY` 名字相近但
@@ -2170,25 +2175,25 @@ def _feature_hv(close: np.ndarray, period: int = 20) -> np.ndarray:
 
 
 def _feature_natr(high: np.ndarray, low: np.ndarray, close: np.ndarray, period: int = 14) -> np.ndarray:
-    """NATR - 归一化 ATR. talib 对齐."""
+    """NATR - 归一化 ATR. talib 对齐. [impl] talib"""
     h, l, c = np.asarray(high, float), np.asarray(low, float), np.asarray(close, float)
     return talib.NATR(h, l, c, timeperiod=period)
 
 
 def _feature_var(close: np.ndarray, period: int = 20) -> np.ndarray:
-    """方差. talib 对齐."""
+    """方差. talib 对齐. [impl] talib"""
     c = np.asarray(close, float)
     return talib.VAR(c, timeperiod=period)
 
 
 def _feature_linearreg(close: np.ndarray, period: int = 20) -> np.ndarray:
-    """线性回归值. talib 对齐."""
+    """线性回归值. talib 对齐. [impl] talib"""
     c = np.asarray(close, float)
     return talib.LINEARREG(c, timeperiod=period)
 
 
 def _feature_vol_ratio(volume: np.ndarray, short: int = 5, long: int = 20) -> np.ndarray:
-    """量比 = SMA(成交量,短期) / SMA(成交量,长期). 无 talib 等价.
+    """量比 = SMA(成交量,短期) / SMA(成交量,长期). 无 talib 等价. [impl] self
     [重构] 2026-07-06 改用 ts_mean (numba @njit 加速)
     [修复] 2026-10-03 P1-16: 删除死形参 close（函数体从未引用, 原被静默忽略）。
         声明同步收窄为 data_vars=['VOLUME']（registry.py）。旧 4 实参表达式
@@ -2205,7 +2210,7 @@ def _feature_vol_ratio(volume: np.ndarray, short: int = 5, long: int = 20) -> np
 
 
 def _feature_amt_ratio(amount: np.ndarray, short: int = 5, long: int = 20) -> np.ndarray:
-    """额比 = 短期均值 / 长期均值
+    """额比 = 短期均值 / 长期均值 [impl] self
     [重构] 2026-07-06 改用 ts_mean (numba @njit 加速)"""
     a = np.asarray(amount, float)
     # [重构] 2026-07-06 改用 ts_mean (numba @njit 加速)
