@@ -41,14 +41,14 @@ def is_numeric_const(node: Node) -> bool:
 
 
 def data_args_of(facts: ScopeFacts, name: str) -> int:
-    """数据实参数（= n_max − 槽总数；v4 严格元数口径下恒成立）。
+    """数据实参数（2026-10-10 起 = `facts.data_args(name)` 的一行委托）。
 
-    [说明] 契约面不直接暴露 data_args；严格元数（n_min == n_max）下
-    n_args = data_args + len(slots) 是注册表构造保证的恒等式，
-    gp/v53 的 wrap 类操作同用此推导。
+    [调整] 原实现靠 `n_max − len(slots)` 反推（严格元数口径下的恒等式）——
+    反推把注册表结构不变量复制进消费端；v4 `ScopeFacts.data_args` 直出后
+    改为委托。保留本函数名是因为包内已有 4 处调用点（actions.py ×3 +
+    numeric_const_sites ×1）。
     """
-    _n_min, n_max = facts.arity(name)
-    return n_max - len(facts.slots(name))
+    return facts.data_args(name)
 
 
 def numeric_const_sites(tree: Node, facts: ScopeFacts

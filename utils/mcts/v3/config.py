@@ -234,7 +234,7 @@ class ActionConfig:
 
     @property
     def facts(self):
-        """范围事实面（ScopeFacts）：arity / slots / siblings / violations / check。
+        """范围事实面（ScopeFacts）：arity / slots / data_args / siblings / violations / check。
 
         [新增] 2026-10-08 v3：验证闸与动作事实的唯一来源 —— **不再需要**
         `constraints.ConstraintManager`（那族约束器绑 Python ast，喂 IR 静默

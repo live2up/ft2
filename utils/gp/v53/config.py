@@ -222,7 +222,7 @@ class TreeGenConfig:
 
     @property
     def facts(self) -> ScopeFacts:
-        """范围事实面（arity / slots / siblings / violations / check）。
+        """范围事实面（arity / slots / data_args / siblings / violations / check）。
 
         [新增] 2026-10-08 波二：验证侧的正典 —— **不再需要
         `constraints.ConstraintManager`**（那族约束器绑 Python ast，喂 IR 会

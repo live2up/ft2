@@ -168,6 +168,10 @@ class SampleSpace:
         """标量槽声明序列（采样侧按它决定常量类型）。"""
         return self.facts.slots(name)
 
+    def data_args(self, name: str) -> int:
+        """数据实参数（委托 `ScopeFacts`；2026-10-10 随事实面直出补齐镜像）。"""
+        return self.facts.data_args(name)
+
     def siblings(self, name: str, *, exclude_self: bool = True) -> tuple:
         """同元数函数（换函数用）：范围内 arity 相同者，按名排序。"""
         return self.facts.siblings(name, exclude_self=exclude_self)

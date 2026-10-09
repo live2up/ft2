@@ -163,7 +163,7 @@ from notebook import Notebook
 > from utils.ast.v4 import (SampleSpace, ScopeFacts, Expression, parse_expression,
 >                           eval_panel, expr_str, sites, param_sites, get, replace, ...)
 > ```
-> 事实面 = `ScopeFacts`（`arity` / `slots` / `siblings` / `check` / `check_call` / `violations`）
+> 事实面 = `ScopeFacts`（`arity` / `slots` / `data_args` / `siblings` / `check` / `check_call` / `violations`）
 > ＋ 采样面 `SampleSpace`。完整出口名单见 `utils/ast/v4/__init__.py` 的
 > `CONTRACT_CALLS` / `CONTRACT_DECLS`（守卫测试锁定，增删皆红），手册见 `utils/ast/v4/AI.md`。
 > 照旧例写 `from utils.ast.v4 import ... SearchSpace` 会 `ImportError`。

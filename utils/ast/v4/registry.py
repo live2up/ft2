@@ -756,6 +756,17 @@ class ScopeFacts:
         """标量槽声明序列（事实查询；采样侧按它决定常量类型）。"""
         return self._spec(name).slots
 
+    def data_args(self, name: str) -> int:
+        """数据实参数（声明一手事实；与 `slots()` 合起来完整划分 args）。
+
+        [新增] 2026-10-10：此前契约面不直出，消费端（如 mcts/v3 的
+        change_function / wrap / unwrap，原 `ops.data_args_of`）靠
+        `n_max − len(slots)` 反推——恒等式依赖严格元数假设，反推把
+        注册表结构不变量复制进消费端（声明层一旦引入可选槽/可变数据位
+        即静默算错）。直出后消费端零假设依赖。
+        """
+        return self._spec(name).data_args
+
     def siblings(self, name: str, *, exclude_self: bool = True) -> tuple:
         """同元数函数（换函数用）：范围内 arity 相同者，按名排序。"""
         n_min, n_max = self.arity(name)

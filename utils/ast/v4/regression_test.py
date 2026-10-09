@@ -315,6 +315,30 @@ def test_facts_violations_match_v3():
         v4.unregister_variable('ZZTEST')
 
 
+def test_facts_data_args():
+    """`ScopeFacts.data_args(name)`：数据实参数直出（2026-10-10 新增）。
+
+    [新增] 消费方 = mcts/v3 的 change_function / wrap / unwrap（原
+    `ops.data_args_of` 靠 `n_max − len(slots)` 反推——恒等式依赖严格元数
+    假设，反推把注册表结构不变量复制进消费端）。直出后消费端零假设依赖；
+    与 `slots()` 合起来完整划分 args（数据区 | 参数区）。
+    """
+    sf = v4.ScopeFacts()
+    assert sf.data_args('ts_mean') == 1
+    assert sf.data_args('ts_cov') == 2
+    assert sf.data_args('cs_rank') == 1
+    assert sf.data_args('beta') == 2              # 宏：数据位 = 形参前 2 个
+    # 全量一致性：data_args + len(slots) == n_max（严格元数口径下的恒等式）
+    for name in sf.functions:
+        assert sf.data_args(name) + len(sf.slots(name)) == sf.arity(name)[1], name
+    # 未知函数：与 arity/slots 同形态抛 ScopeError（明确，不静默）
+    try:
+        sf.data_args('no_such_func')
+        raise AssertionError('未知函数未抛 ScopeError')
+    except v4.ScopeError:
+        pass
+
+
 # ============================================================
 # E. 签名（交换律 + 宏≡手写展开式键等价）
 # ============================================================

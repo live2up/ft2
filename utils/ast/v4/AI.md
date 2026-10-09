@@ -286,12 +286,15 @@ SampleSpace(functions, *, variables=None, facts=None, allow_diagnostics=False)
 ```python
 ScopeFacts(functions=None, variables=None, allow_diagnostics=False)
 #   .functions: Dict[str, FuncSpec]      .variables: Optional[frozenset]
-#   arity(name) / slots(name) / siblings(name, *, exclude_self=True)
+#   arity(name) / slots(name) / data_args(name) / siblings(name, *, exclude_self=True)
 #   check_call(name, n) / violations(tree) / check(tree)   ← 有违约抛 ScopeError
 ```
 
 - **只有事实，没有采样、没有 rng**（采样见 §6）。
 - `functions=None` ⇒ 全部已注册函数（默认排除 `diagnostic` 类）。
+- **`data_args(name)` 直出数据实参数**（2026-10-10 新增）：与 `slots()` 合起来
+  完整划分 `args`（数据区 | 参数区）；此前消费端靠 `n_max − len(slots)` 反推
+  （依赖严格元数假设），直出后零假设依赖。`SampleSpace` 有同名委托。
 - `violations` 静态扫树：函数白名单 / 变量闭集 / arity 三类违约一并返回。
   **[修复] 2026-10-08 波二**：**跳过归约算子**（`__op_add` 等）—— 原实现把算子 Call
   与注册原语同等对待 ⇒ 任何含运算符的表达式都被误报 `函数 '__op_add' 越界`
