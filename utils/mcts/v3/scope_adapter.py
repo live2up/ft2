@@ -23,14 +23,21 @@ def default_scope_spec(*, allow_diagnostics: bool = False):
     [设计] 形态选择（契约7 §8.3）：分层式（只声明分类、不点名原语），
     语义 = "默认范围" ⇒ 变量不适配的原语**静默剔除**（§8.5 规则2），
     而不是报错。分类成员取自 v4 事实面 ScopeFacts（经顶层契约面）。
+
+    [新增] 2026-10-09 同义去重: 默认池排除 `core.SYNONYM_PAIRS` 的 talib 版
+    （linearreg / wma —— 与自研版 ts_predict / ts_decay_linear 数值等价），
+    避免同一语义被重复探索。**仅作用于默认池**：`weights` / `scope` 显式入口
+    不受此 blacklist 影响。维护版 mcts/v2、gp/v52b 不跟随（保持对照基线）。
     """
     from utils.ast.constraints import CategoryScope, ScopeSpec
+    from utils.ast.core import SYNONYM_PAIRS
     from utils.ast.v4 import ScopeFacts
 
     facts = ScopeFacts(allow_diagnostics=allow_diagnostics)
     categories = sorted({spec.category for spec in facts.functions.values()})
     return ScopeSpec(
-        categories={cat: CategoryScope(weight=1.0) for cat in categories})
+        categories={cat: CategoryScope(weight=1.0) for cat in categories},
+        blacklist=frozenset(SYNONYM_PAIRS))
 
 
 def to_flat_pool(resolved) -> Tuple[Dict[str, float], Dict[str, float]]:

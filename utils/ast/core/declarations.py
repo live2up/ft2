@@ -119,7 +119,10 @@ DECLARATIONS = {
     'granger_f': dict(slots=(('d', 'int', None, None, (60, 120), False), ('lag', 'int', None, None, (5, 10), False)), func='granger_f', category='diagnostic', data_args=2, param_pool=((60, 5), (120, 5), (60, 10), (120, 10)), description='滚动 Granger 因果检验 (x 是否为 y 的因), 返回 -log10(p), 越大因果证据越强; NaN=冷启动/样本不足'),
     'hv': dict(slots=(('period', 'int', None, None, (20, 40, 60), False),), func='_feature_hv', category='volatility', param_pool=(20, 40, 60), description='历史波动率（对数收益的滚动标准差）。'),
     'kama': dict(slots=(('period', 'int', None, None, (10, 20, 30), False),), func='_feature_kama', category='trend', param_pool=(10, 20, 30), description='自适应移动平均（按效率比自动调节平滑系数）。'),
-    'linearreg': dict(slots=(('period', 'int', None, None, (10, 20), False),), func='_feature_linearreg', category='trend', param_pool=(10, 20), description='滚动线性回归的拟合值（当前期）。'),
+    # [新增] 2026-10-09 补同义关系说明: 与 ts_predict 数值等价（无缺口全窗口 rel≤4e-15，
+    #   实测），差异仅在**缺口行为** —— talib 版窗口内含 NaN 即输出 NaN（缺口滞留 w-1 期），
+    #   自研版跳过 NaN 继续。默认搜索池保留 ts_predict（见文件末 SYNONYM_PAIRS）。
+    'linearreg': dict(slots=(('period', 'int', None, None, (10, 20), False),), func='_feature_linearreg', category='trend', param_pool=(10, 20), description='滚动线性回归的拟合值（当前期）。≡ ts_predict（无缺口等价；缺口时本函数窗口含 NaN 即输出 NaN）。'),
     'log': dict(slots=(), func='safe_log', category='math', description='自然对数。⚠️ 非正输入 → NaN（先取 abs 或偏移）。'),
     'logret': dict(slots=(), func='logret', category='momentum', description='对数收益 log(x / x[d−1])（隐含延迟 1 期）。用途：标准化收益。'),
     'macd': dict(slots=(('fast', 'int', None, None, (12,), False), ('slow', 'int', None, None, (26,), False), ('signal', 'int', None, None, (9,), False)), func='_feature_macd', category='momentum', param_pool=((12, 26, 9),), description='MACD 柱 = 2 × (DIF − DEA)（非 DIF 本身）。用途：动量加速/衰竭。'),
@@ -185,7 +188,9 @@ DECLARATIONS = {
     'var': dict(slots=(('period', 'int', None, None, (10, 20), False),), func='_feature_var', category='volatility', param_pool=(10, 20), description='滚动方差（talib 对齐版）。'),
     'vol_ratio': dict(slots=(('short', 'int', None, None, (5,), False), ('long', 'int', None, None, (20,), False)), func='_feature_vol_ratio', category='momentum', data_args=1, data_vars=('VOLUME',), param_pool=((5, 20),), description='量比 = 短期均量 / 长期均量（默认 5/20）。用途：放量/缩量识别。'),
     'wilder_smooth': dict(slots=(('period', 'int', None, None, (10, 20, 40, 60), False),), func='_wilder_smooth', category='trend', param_pool=(10, 20, 40, 60), description='Wilder 平滑（递归 S=(S_prev×(p−1)+x)/p，初始值 SMA）。ATR/RSI 同款平滑。'),
-    'wma': dict(slots=(('period', 'int', None, None, (5, 10, 20, 40, 60), False),), func='_feature_wma', category='trend', param_pool=(5, 10, 20, 40, 60), description='加权移动平均（线性权重，近端权重大）。'),
+    # [新增] 2026-10-09 补同义关系: 与 ts_decay_linear 数值等价（无缺口全窗口 rel≤4e-13），
+    #   差异仅在缺口行为（talib 窗口含 NaN 即 NaN vs 自研跳过）。默认池保留 ts_decay_linear。
+    'wma': dict(slots=(('period', 'int', None, None, (5, 10, 20, 40, 60), False),), func='_feature_wma', category='trend', param_pool=(5, 10, 20, 40, 60), description='加权移动平均（线性权重，近端权重大）。≡ ts_decay_linear（无缺口等价；缺口时本函数窗口含 NaN 即输出 NaN）。'),
 }
 
 # 变量前缀（63 个；前缀_后缀 形态合法）
@@ -277,3 +282,16 @@ TS_VAR_MACRO = dict(
     description='滚动方差（std 的平方）。',
     slots=(('d', 'int', None, None, (10, 20, 40, 60), False),),
 )
+
+
+# ── 同义重复原语（数值等价，仅实现来源不同）─────────────────────────────────
+# [新增] 2026-10-09 搜索池去重依据。两对原语在无缺口数据上数值等价（实测全窗口
+#   rel ≤ 4e-15 / 4e-13），同时在池会让 GP 重复探索同一语义、因子库出现两种签名。
+#   处置: **默认池只保留自研版**（缺口更鲁棒、参数池不更小），talib 版仅从默认池
+#   排除 —— 仍可求值、仍可用 `weights` / `scope` 显式启用（不报错）。
+#   消费方: gp/v53 与 mcts/v3 的 `default_scope_spec()` → `ScopeSpec(blacklist=…)`。
+#   注: 维护版（gp/v52b 等）**不消费**本表，以保持与历史实验对照的基线口径。
+SYNONYM_PAIRS = {
+    'linearreg': 'ts_predict',        # talib.LINEARREG ≡ ts_predict（当期回归拟合值）
+    'wma': 'ts_decay_linear',         # talib.WMA       ≡ ts_decay_linear（线性加权均值）
+}

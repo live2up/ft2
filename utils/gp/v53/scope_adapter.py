@@ -41,14 +41,22 @@ def default_scope_spec(*, allow_diagnostics: bool = False):
 
     分类成员取自 v4 事实面 `ScopeFacts`（经顶层契约面），故**不 import
     `utils/ast/v4/registry` 等内部件**。
+
+    [新增] 2026-10-09 同义去重: 默认池排除 `core.SYNONYM_PAIRS` 的 talib 版
+    （linearreg / wma —— 与自研版 ts_predict / ts_decay_linear 数值等价），
+    避免 GP 对同一语义重复探索、因子库出现两种签名。**仅作用于默认池**：
+    `weights` / `scope` 两个显式入口走另一条路径，不受此 blacklist 影响
+    （显式声明即照用）。维护版 gp/v52b 不跟随，以保持历史实验的对照基线。
     """
     from utils.ast.constraints import CategoryScope, ScopeSpec
+    from utils.ast.core import SYNONYM_PAIRS
     from utils.ast.v4 import ScopeFacts
 
     facts = ScopeFacts(allow_diagnostics=allow_diagnostics)
     categories = sorted({spec.category for spec in facts.functions.values()})
     return ScopeSpec(
-        categories={cat: CategoryScope(weight=1.0) for cat in categories})
+        categories={cat: CategoryScope(weight=1.0) for cat in categories},
+        blacklist=frozenset(SYNONYM_PAIRS))
 
 
 def to_flat_pool(resolved) -> Tuple[Dict[str, float], Dict[str, float]]:

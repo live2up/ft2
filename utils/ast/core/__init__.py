@@ -28,12 +28,15 @@ utils/ast/core — 版本中立原语层（跨引擎版本共享的领域资产�
 from . import functions as _functions_mod
 from .declarations import (
     DECLARATIONS, VARIABLES, BETA_MACRO, TS_VAR_MACRO,
-    VALID_FUNC_CATEGORIES,
+    VALID_FUNC_CATEGORIES, SYNONYM_PAIRS,
 )
 
 __all__ = [
     'DECLARATIONS', 'VARIABLES', 'BETA_MACRO', 'TS_VAR_MACRO',
     'VALID_FUNC_CATEGORIES',
+    # [新增] 2026-10-09 同义重复原语表（默认搜索池去重依据；两个主力引擎的
+    #   scope_adapter 消费，见 declarations.SYNONYM_PAIRS 处说明）
+    'SYNONYM_PAIRS',
     'resolve_primitive', 'functions',
 ]
 

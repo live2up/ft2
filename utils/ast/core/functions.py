@@ -43,6 +43,9 @@ def 逐字同 v2 注册行 lambda（原 adapters.py 全部内容，见文件尾�
                 （一元滚动回归五态）、ts_ar_resid（AR 残差）、
                 regression（通用入口, rettype 选态; reg_* 五个组合原语
                 是其具名出口, 见模块十二）
+                [新增] 2026-10-09 同义提醒: ts_predict ≡ linearreg（后者为
+                talib.LINEARREG 直通，仅缺口行为不同）；默认搜索池只留自研版，
+                见 declarations.SYNONYM_PAIRS（另一对: ts_decay_linear ≡ wma）
   · 扩展窗族    expanding_mean / median / std / percentile（自起点累计统计,
                 min_p 为输出起始位置; _pairwise_sum / _pw_* 为百分位数
                 精度块; _warn_degenerate 为退化输入告警）

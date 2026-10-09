@@ -279,6 +279,8 @@ def simplify(tree: Node) -> Node:
       自反: x-x → 0
       布尔展平: and(a, and(b, c)) → and(a, b, c)（同名 and/or 嵌套展平）
       **幂等原语嵌套**: f(f(x)) → f(x)（f ∈ `_IDEMPOTENT_UNARY` = cs_rank / abs / sign）
+      **负常量折叠**: neg(数值常量) → 负常量（[新增] 2026-10-09；与 parse 的带符号
+        字面量折叠对齐 —— printer 把 neg(Const(x)) 打成 `-x`、回收即 Const(-x)）
     只做语义等价化简，不改数值语义（NaN/inf/±0 下亦等价）。
 
     [新增] 2026-10-08 v9（幂等嵌套）: 规则**准入判据 = 数值实测恒等**，不是照搬
@@ -311,6 +313,14 @@ def simplify(tree: Node) -> Node:
     if name == '__op_neg' and isinstance(node.args[0], Call) \
             and node.args[0].name == '__op_neg':
         return node.args[0].args[0]
+    if name == '__op_neg' and _is_numeric_const(node.args[0]):
+        # [新增] 2026-10-09 一元负号作用于数值常量 → 折叠为负常量，与 `parse._lower`
+        #   的"带符号字面量折叠"口径对齐。缺口背景: printer 把 `__op_neg(Const(0.05))`
+        #   打印成 `-0.05`，而 `parse('-0.05')` 折叠为 `Const(-0.05)` ⇒ 原形态经
+        #   "打印→回收"后 same=False（结构不闭合、canonical_key 漂移）。造树/变异会
+        #   产出该形态（gp/v53 `_mutate_subtree` 采样一元算子命中 neg + 数值常量），
+        #   故在 canonical 点收敛。数值逐位等价（含 ±0），不改语义。
+        return Const(value=-node.args[0].value)
     if name in _IDEMPOTENT_UNARY and len(node.args) == 1 \
             and isinstance(node.args[0], Call) and node.args[0].name == name:
         return node.args[0]

@@ -996,19 +996,31 @@ def resolve_scope(spec: ScopeSpec, *,
                 dropped[f"<分类 {cat}>"] = "变量适配后无可用原语（全部与变量声明冲突）"
                 del merged[cat]
 
-    # ── ③ 诊断类硬黑名单（优先于任何显式集合）──
-    banned: Set[str] = {str(b).lower() for b in spec.blacklist}
+    # ── ③ 黑名单（优先于任何显式集合）──
+    #   [调整] 2026-10-09 区分两类来源: `spec.blacklist`（**调用方声明的默认排除**，
+    #   如同义去重 linearreg/wma）与 `_NON_SEARCHABLE_CATEGORIES`（诊断/评价类硬隔离）。
+    #   原实现统一按"诊断类"措辞报错/记账，对前者语义不准 —— 同义去重项并非
+    #   "不可搜索类别"，只是默认不占池，用户显式声明时应能启用（提示措辞据此分开）。
+    user_banned: Set[str] = {str(b).lower() for b in spec.blacklist}
+    diag_banned: Set[str] = set()
     for cat in _NON_SEARCHABLE_CATEGORIES:
-        banned.update(str(f).lower() for f in func_categories.get(cat, ()))
+        diag_banned.update(str(f).lower() for f in func_categories.get(cat, ()))
+    banned: Set[str] = user_banned | diag_banned
     for cat in list(merged):
         for f in list(merged[cat]):
             if f not in banned:
                 continue
+            is_diag = f in diag_banned
             if f in explicit:
-                errors.append(f"显式聚焦的原语 {f} 属于不可搜索类别（诊断/评价类永不进池）")
+                errors.append(
+                    f"显式聚焦的原语 {f} 属于不可搜索类别（诊断/评价类永不进池）"
+                    if is_diag else
+                    f"显式聚焦的原语 {f} 被调用方列入黑名单（默认排除项；"
+                    f"如需启用请从 ScopeSpec.blacklist 移除）")
                 continue
             del merged[cat][f]
-            dropped[f] = "黑名单（诊断/评价类永不进池）"
+            dropped[f] = ("黑名单（诊断/评价类永不进池）" if is_diag
+                          else "黑名单（调用方声明的默认排除项）")
 
     # ── ④ 空集校验 ──
     for cat in list(merged):
