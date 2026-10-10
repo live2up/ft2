@@ -868,6 +868,48 @@ def test_vm_min_n_threshold_and_small_panel_safety():
         v4.eval_panel(t, wide, executor='colwise').tobytes()
 
 
+def test_vm_parity_np_step_outparam_and_where():
+    """P2-A/B 回归（2026-10-10）：`_np_step` 改走 `out=` / `out=+where=` 后仍逐位一致。
+
+    覆盖本次改动引入的**新风险面**（普通面板测不出来）：
+    ① `where=` 分支的 **NaN 位置** —— 底数/分母无效时必须保持 NaN，不得残留中间值
+       （`roc` 分支曾因"分子先写进输出缓冲"产生 63 例 NaN 位置不一致，见该分支注释）；
+    ② 比较算子改 `np.less(..., out=float_buf)`（bool → float64 cast）；
+    ③ `log`/`logret` 的负值 / 0 / 极小值掩码边界；
+    ④ 组合型 E0（sigmoid/gauss/p4/softsign/square_sigmoid/signed_power）的全链 out=。
+    依据：tmp/probe_e0_outparam_parallel_20261010.py。
+    """
+    harsh = {k: v.copy() for k, v in DATA2D.items()}
+    harsh['CLOSE'][:, 2] = 1e-15          # 触发 |x| <= 1e-10 分支
+    harsh['VOLUME'][3, :] = 0.0           # 分母为 0
+    harsh['AMOUNT'][:, 4] = -1e-16        # 负的极小值
+    harsh['HIGH'][10, 1] = np.nan         # NaN 洞
+    exprs = (
+        'ts_roc(CLOSE, 5)', 'ts_delta(CLOSE, 5)', 'ts_delay(CLOSE, 5)',
+        'CLOSE / VOLUME', 'CLOSE // VOLUME', 'CLOSE % VOLUME',
+        'log(CLOSE)', 'logret(CLOSE)', 'sqrt(CLOSE)',
+        'CLOSE < VOLUME', 'CLOSE <= VOLUME', 'CLOSE > VOLUME',
+        'CLOSE >= VOLUME', 'CLOSE == VOLUME', 'CLOSE != VOLUME', 'not CLOSE',
+        '(CLOSE > OPEN) and (VOLUME > AMOUNT)',
+        '(CLOSE > OPEN) or (LOW < HIGH)',
+        'CLOSE ** 2', 'CLOSE ** 0.5', 'abs(CLOSE - VOLUME) + 1.0',
+        'sigmoid(CLOSE)', 'gauss(CLOSE)', 'p4(CLOSE)', 'softsign(CLOSE)',
+        'square_sigmoid(CLOSE)', 'signed_power(CLOSE, 0.5)',
+        'exp(CLOSE)', 'tanh(CLOSE)', 'sign(CLOSE)', 'sin(CLOSE)', 'cos(CLOSE)',
+        'max(CLOSE, VOLUME)', 'min(CLOSE, VOLUME)',
+        'CLOSE if CLOSE > VOLUME else VOLUME',
+    )
+    for e in exprs:
+        _assert_vm_parity(e, harsh)
+    # 其中最关键的四类再做 tobytes 级锁定（_assert_vm_parity 用 equal_nan）
+    for e in ('ts_roc(CLOSE, 5)', 'CLOSE / VOLUME', 'log(CLOSE)',
+              'CLOSE < VOLUME', 'not CLOSE'):
+        t = v4.parse_expression(e)
+        a = v4.eval_panel(t, harsh, executor='colwise')
+        b = v4.eval_panel(t, harsh, executor='vm')
+        assert a.tobytes() == b.tobytes(), f'非位级一致: {e}'
+
+
 # ============================================================
 # main 入口（与 pytest 双兼容）
 # ============================================================

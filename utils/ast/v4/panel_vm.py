@@ -349,114 +349,157 @@ def _compact(steps: List[tuple], out_slot: int) -> Program:
 # ============================================================
 
 def _np_step(op, bufs, B, out, a, b, p1):
-    """E0/算子的 2D numpy 执行（与 compile 算子表/包装层逐位镜像）。"""
+    """E0/算子的 2D numpy 执行（与 compile 算子表/包装层逐位镜像）。
+
+    [优化] 2026-10-10（P2-A/B，用户拍板"按 A+B 实施"）：全部改走 ufunc 的
+    `out=` 原地写入，消除"先分配临时数组、再整体拷回缓冲"的开销；log/logret
+    另把 boolean-mask 索引（`r[m] = np.log(x[m])`）换成 `out=+where=`。
+    实测单步收益（tmp/probe_e0_outparam_parallel_20261010.py，B=256/T=1700）：
+    abs 5.34× / add 7.91× / sqrt 1.87× / exp 1.47× / tanh 1.12×；
+    log 1.75× / logret 1.64×（tmp/probe_e0_impl_opt_20261010.py）。
+    红线不变：**逐位一致**（同一 ufunc、同一输入，仅改写出位置）——由回归套件
+    与独立对拍 4031 用例锁定。需要保留 NaN 洞的分支统一改法 = "先填 nan +
+    `where=` 只写有效位"（`where=` 不写的位置保持预填的 nan，与旧写法同值）。
+    """
+    ob = bufs[out][:B]                  # 输出视图（只取一次）
     xa = bufs[a][:B]
     if op == 'abs':
-        bufs[out][:B] = np.abs(xa)
+        np.abs(xa, out=ob)
     elif op == 'log':
-        r = np.full_like(xa, np.nan)
-        m = xa > 1e-10
-        r[m] = np.log(xa[m])
-        bufs[out][:B] = r
+        # 旧写法 r=full_like(nan); m=x>1e-10; r[m]=log(x[m])（临时数组+掩码索引）
+        ob[:] = np.nan
+        np.log(xa, out=ob, where=xa > 1e-10)
     elif op == 'sqrt':
-        bufs[out][:B] = np.sqrt(np.maximum(xa, 0.0))
+        np.maximum(xa, 0.0, out=ob)
+        np.sqrt(ob, out=ob)
     elif op == 'sign':
-        bufs[out][:B] = np.sign(xa)
+        np.sign(xa, out=ob)
     elif op == 'exp':
-        bufs[out][:B] = np.exp(np.clip(xa, -50, 50))
+        np.clip(xa, -50, 50, out=ob)
+        np.exp(ob, out=ob)
     elif op == 'tanh':
-        bufs[out][:B] = np.tanh(xa)
+        np.tanh(xa, out=ob)
     elif op == 'sigmoid':
-        bufs[out][:B] = 1.0 / (1.0 + np.exp(-np.clip(xa, -500, 500)))
+        np.clip(xa, -500, 500, out=ob)
+        np.negative(ob, out=ob)
+        np.exp(ob, out=ob)
+        np.add(ob, 1.0, out=ob)
+        np.divide(1.0, ob, out=ob)
     elif op == 'relu':
-        bufs[out][:B] = np.maximum(xa, 0.0)
+        np.maximum(xa, 0.0, out=ob)
     elif op == 'neg':
-        bufs[out][:B] = -xa
+        np.negative(xa, out=ob)
     elif op == 'pos':
-        bufs[out][:B] = +xa
+        np.positive(xa, out=ob)
     elif op == 'gauss':
-        bufs[out][:B] = np.exp(-xa ** 2)
+        # -x**2 的幂保持与旧写法同一调用形态（np.power 标量指数），只加 out=
+        np.power(xa, 2, out=ob)
+        np.negative(ob, out=ob)
+        np.exp(ob, out=ob)
     elif op == 'p4':
-        bufs[out][:B] = np.exp(-xa ** 4)
+        np.power(xa, 4, out=ob)
+        np.negative(ob, out=ob)
+        np.exp(ob, out=ob)
     elif op == 'softsign':
-        bufs[out][:B] = xa / (1.0 + np.abs(xa))
+        np.abs(xa, out=ob)
+        np.add(ob, 1.0, out=ob)
+        np.divide(xa, ob, out=ob)
     elif op == 'square_sigmoid':
-        bufs[out][:B] = xa ** 2 / (1.0 + xa ** 2)
+        # [说明] 分子分母同含 x**2，保留一个中间量（无法只用单一缓冲）
+        sq = np.power(xa, 2)
+        np.add(sq, 1.0, out=ob)
+        np.divide(sq, ob, out=ob)
     elif op == 'sin':
-        bufs[out][:B] = np.sin(xa)
+        np.sin(xa, out=ob)
     elif op == 'cos':
-        bufs[out][:B] = np.cos(xa)
+        np.cos(xa, out=ob)
     elif op == 'signed_power':
-        bufs[out][:B] = np.sign(xa) * np.power(np.abs(xa), p1)
+        # [说明] 需 |x|^p 与 sign(x) 两个中间量，保留一个临时（sign 侧）
+        np.abs(xa, out=ob)
+        np.power(ob, p1, out=ob)
+        np.multiply(np.sign(xa), ob, out=ob)
     elif op == 'logret':
         # logret = safe_log(x / ts_delay(x,1))（内层是普通除法，与包装层同）
-        r = np.full_like(xa, np.nan)
+        ob[:] = np.nan
         q = xa[:, 1:] / xa[:, :-1]
-        m = q > 1e-10
-        r[:, 1:][m] = np.log(q[m])
-        bufs[out][:B] = r
+        np.log(q, out=ob[:, 1:], where=q > 1e-10)
     elif op in ('delta', 'delay', 'roc'):
         d = int(p1)
-        r = np.full_like(xa, np.nan)
+        ob[:] = np.nan
         if op == 'delta':
-            r[:, d:] = xa[:, d:] - xa[:, :-d]
+            np.subtract(xa[:, d:], xa[:, :-d], out=ob[:, d:])
         elif op == 'delay':
-            r[:, d:] = xa[:, :-d]
+            ob[:, d:] = xa[:, :-d]
         else:
-            r[:, d:] = (xa[:, d:] - xa[:, :-d]) / np.where(
-                np.abs(xa[:, :-d]) > 1e-10, xa[:, :-d], np.nan)
-        bufs[out][:B] = r
+            # [修复] 2026-10-10 P2-B 自查发现的坑：分子必须用独立临时。
+            #   若把分子先写进 ob[:, d:] 再用 where= 做除法，分母无效位会**残留
+            #   分子值**，而旧写法（np.where(..., nan) 当分母）那里是 NaN —— 实测
+            #   在 extreme 面板（含 1e-15）暴露 63 例 NaN 位置不一致。故此处回到
+            #   "临时分子 + where= 只写有效位"（ob[:, d:] 仍是预填的整块 nan）。
+            num = xa[:, d:] - xa[:, :-d]
+            np.divide(num, xa[:, :-d], out=ob[:, d:],
+                      where=np.abs(xa[:, :-d]) > 1e-10)
     elif op == 'maximum':
-        bufs[out][:B] = np.maximum(xa, bufs[b][:B])
+        np.maximum(xa, bufs[b][:B], out=ob)
     elif op == 'minimum':
-        bufs[out][:B] = np.minimum(xa, bufs[b][:B])
+        np.minimum(xa, bufs[b][:B], out=ob)
     elif op == 'add':
-        bufs[out][:B] = xa + bufs[b][:B]
+        np.add(xa, bufs[b][:B], out=ob)
     elif op == 'sub':
-        bufs[out][:B] = xa - bufs[b][:B]
+        np.subtract(xa, bufs[b][:B], out=ob)
     elif op == 'mul':
-        bufs[out][:B] = xa * bufs[b][:B]
+        np.multiply(xa, bufs[b][:B], out=ob)
     elif op == 'div':
         xb = bufs[b][:B]
-        bufs[out][:B] = xa / np.where(np.abs(xb) > 1e-10, xb, np.nan)
+        ob[:] = np.nan
+        np.divide(xa, xb, out=ob, where=np.abs(xb) > 1e-10)
     elif op == 'floordiv':
         xb = bufs[b][:B]
-        bufs[out][:B] = np.floor(xa / np.where(np.abs(xb) > 1e-10, xb, np.nan))
+        ob[:] = np.nan
+        np.divide(xa, xb, out=ob, where=np.abs(xb) > 1e-10)
+        np.floor(ob, out=ob)
     elif op == 'mod':
         xb = bufs[b][:B]
+        ob[:] = np.nan
         with np.errstate(invalid='ignore', divide='ignore'):
-            bufs[out][:B] = np.where(np.abs(xb) > 1e-10, xa % xb, np.nan)
+            np.mod(xa, xb, out=ob, where=np.abs(xb) > 1e-10)
     elif op == 'pow':
-        bufs[out][:B] = np.power(np.clip(xa, -1e6, 1e6),
-                                 np.clip(bufs[b][:B], -10, 10))
+        np.power(np.clip(xa, -1e6, 1e6), np.clip(bufs[b][:B], -10, 10),
+                 out=ob)
     elif op == 'pow_const':
         # [修复] 2026-10-10 pow 特化的执行侧（见 build_program 处说明）：
         #   指数用 **size-1 数组**形态传入，与 colwise 的 Const（np.array([v])）
         #   逐字一致 ⇒ numpy 走标量指数专用内核 ⇒ 与 colwise 逐位一致。
-        bufs[out][:B] = np.power(np.clip(xa, -1e6, 1e6),
-                                 np.clip(np.array([p1]), -10, 10))
+        #   [注意] 加 out= 不影响该特化（写出位置与计算路径无关），
+        #   切忌把指数改成 Python 标量以外的形态。
+        np.power(np.clip(xa, -1e6, 1e6), np.clip(np.array([p1]), -10, 10),
+                 out=ob)
     elif op == 'not':
-        bufs[out][:B] = np.where(xa == 0, 1.0, 0.0)
+        np.equal(xa, 0.0, out=ob)
     elif op == 'eq':
-        bufs[out][:B] = np.where(np.abs(xa - bufs[b][:B]) < 1e-10, 1.0, 0.0)
+        np.subtract(xa, bufs[b][:B], out=ob)
+        np.abs(ob, out=ob)
+        np.less(ob, 1e-10, out=ob)
     elif op == 'ne':
-        bufs[out][:B] = np.where(np.abs(xa - bufs[b][:B]) >= 1e-10, 1.0, 0.0)
+        np.subtract(xa, bufs[b][:B], out=ob)
+        np.abs(ob, out=ob)
+        np.greater_equal(ob, 1e-10, out=ob)
     elif op == 'lt':
-        bufs[out][:B] = np.where(xa < bufs[b][:B], 1.0, 0.0)
+        np.less(xa, bufs[b][:B], out=ob)
     elif op == 'le':
-        bufs[out][:B] = np.where(xa <= bufs[b][:B], 1.0, 0.0)
+        np.less_equal(xa, bufs[b][:B], out=ob)
     elif op == 'gt':
-        bufs[out][:B] = np.where(xa > bufs[b][:B], 1.0, 0.0)
+        np.greater(xa, bufs[b][:B], out=ob)
     elif op == 'ge':
-        bufs[out][:B] = np.where(xa >= bufs[b][:B], 1.0, 0.0)
+        np.greater_equal(xa, bufs[b][:B], out=ob)
     elif op == 'and_start':
-        bufs[out][:B] = np.minimum(1.0, xa)
+        np.minimum(1.0, xa, out=ob)
     elif op == 'or_start':
-        bufs[out][:B] = np.maximum(0.0, xa)
+        np.maximum(0.0, xa, out=ob)
     elif op == 'and':
-        bufs[out][:B] = np.minimum(xa, bufs[b][:B])
+        np.minimum(xa, bufs[b][:B], out=ob)
     elif op == 'or':
-        bufs[out][:B] = np.maximum(xa, bufs[b][:B])
+        np.maximum(xa, bufs[b][:B], out=ob)
     else:
         raise DSLError(f'panel_vm: 未知 np op {op!r}')
 
