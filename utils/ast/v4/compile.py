@@ -5,6 +5,9 @@ utils/ast/v4/compile.py — 编译管线后段（IR 闭包编译 + cs 提升 + �
 [新增] 2026-10-06 astv4 阶段 1。**求值语义逐位镜像 v3 compiler.py**（阶段 1
 验收红线 = 字符串级 parity：同一表达式串 → 同值）；拍板 D3-a 的面板原生
 求值（E-c）是阶段 2 的事，本模块是它的前置（IR 闭包版）。
+[新增] 2026-10-10 阶段 2 落地：`eval_panel` 增 `executor` 开关，面板 VM 执行体
+在 `v4/panel_vm.py`（指令流 + 列块 + numba/prange 分发器，详见
+ft2/面板原生求值方案.md；逐位一致由回归 J 组锁定）。
 
 逐位一致契约（与 v3 compiler 头注释逐条对齐，勿改数值）:
   · 常量 → np.array([float(v)])（size-1 数组；bool → 1.0/0.0）
@@ -291,15 +294,20 @@ def _is_outer_cs_rank(node: Node) -> bool:
 
 
 def _hoist(node: Node, data: Dict[str, Array], T: int, N: int,
-           strict: bool, counter: List[int]) -> Node:
+           strict: bool, counter: List[int],
+           allow_vm: bool = False) -> Node:
     """bottom-up 把 cs_* 调用提升为预计算面板变量（镜像 v3 _CSHoister）。
 
     IR 纯函数版: 返回重写后的新树；预计算面板写入 data（'_CS_RESOLVED_n'，
     与 v3 同名——_colwise 的 2D 列切片对注入变量同样生效）。
+
+    [新增] 2026-10-10（阶段 2）：`allow_vm=True` 时 cs 内层子树优先走
+    面板 VM（逐位一致已由 J 组矩阵锁定），消除"cs 内层仍逐列"的结构性
+    慢点；内层不适配 VM 时自动回落 colwise（结果不变）。
     """
     if not isinstance(node, Call):
         return node
-    new_args = tuple(_hoist(a, data, T, N, strict, counter)
+    new_args = tuple(_hoist(a, data, T, N, strict, counter, allow_vm)
                      for a in node.args)
     node = Call(name=node.name, args=new_args)
     if not node.name.startswith('cs_'):
@@ -307,7 +315,12 @@ def _hoist(node: Node, data: Dict[str, Array], T: int, N: int,
     if not node.args:
         raise DSLSecurityError(
             f"{node.name}() 缺少参数: 截面函数至少需要 1 个数据参数")
-    inner = _colwise(node.args[0], data, T, N, strict)
+    inner = None
+    if allow_vm:
+        from .panel_vm import try_eval_vm
+        inner = try_eval_vm(node.args[0], data, T, N)
+    if inner is None:
+        inner = _colwise(node.args[0], data, T, N, strict)
     fn = CALLABLES[node.name].func
     extra_args = [_eval_raw(a, data) for a in node.args[1:]]
     result = np.asarray(fn(inner, *extra_args), dtype=float)
@@ -334,11 +347,19 @@ def evaluate(tree: Node, data: Dict[str, Array]) -> Array:
 
 
 def eval_panel(tree: Node, data: Dict[str, Array], *,
-               ranked: bool = False, strict: bool = False) -> Array:
+               ranked: bool = False, strict: bool = False,
+               executor: str = 'auto') -> Array:
     """面板求值唯一入口（政策与 v2/v3 eval_panel 一致）。
 
     编译一次闭包 + cs 提升 + 逐列执行；1D 数据直通；inf→NaN；
     ranked 剥最外层 cs_rank 由最终排名替代。
+
+    [新增] 2026-10-10 `executor`（阶段 2 / E-c，方案见 ft2/面板原生求值方案.md）：
+      · 'auto'（默认）：N ≥ VM_MIN_N 且全树适配 ⇒ 面板 VM；否则 colwise
+        （回落静默但**结果逐位一致**——VM 每条 E1 指令调用与 colwise 相同
+        的 1D 内核、E0/算子跑同一 numpy ufunc；回归 J 组矩阵锁定）；
+      · 'colwise'：强制逐列闭包（阶段 1 路径，对拍锚）；
+      · 'vm'：强制 VM——树不适配则 DSLError（红线 2：显式失败）。
     """
     data_norm = normalize_data_keys(data)
     T = N = 0
@@ -360,11 +381,26 @@ def eval_panel(tree: Node, data: Dict[str, Array], *,
     if ranked and _is_outer_cs_rank(tree):
         work = tree.args[0]
 
+    # ── 阶段 2：面板 VM 执行体（不适配回落见 panel_vm.try_eval_vm 文档）──
+    _try_vm = None
+    _force = False
+    if executor != 'colwise':
+        from .panel_vm import VM_MIN_N, try_eval_vm
+        if executor == 'vm' or N >= VM_MIN_N:
+            _try_vm = try_eval_vm
+            _force = (executor == 'vm')
+
     if _has_cs(work):
         data_work = dict(data_norm)
-        work = _hoist(work, data_work, T, N, strict, [0])
+        work = _hoist(work, data_work, T, N, strict, [0],
+                      allow_vm=_try_vm is not None)
     else:
         data_work = data_norm
+
+    if _try_vm is not None:
+        vals = _try_vm(work, data_work, T, N, force=_force)
+        if vals is not None:
+            return cross_sectional_rank(vals) if ranked else vals
 
     vals = _colwise(work, data_work, T, N, strict)
     return cross_sectional_rank(vals) if ranked else vals

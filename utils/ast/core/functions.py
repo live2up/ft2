@@ -88,7 +88,11 @@ import warnings
 import numpy as np
 import talib
 from dataclasses import dataclass, field
-from numba import njit
+from numba import njit, prange
+# [优化] 2026-10-10（面板原生求值方案 P1）：4 个 2D cs 内核
+#   （_cs_rank/_cs_zscore/_cs_scale/_cs_winsorize_core）行循环 prange 化
+#   （行独立 ⇒ 数值逐位不变，仅多核并行；cs_quantile 是纯 Python 不涉及）。
+#   动机：cs 系成为面板 VM 时代的剩余地板（hoist 内层已走 VM）。
 from typing import Any, Callable, Dict, List, Optional, Union
 
 
@@ -946,7 +950,7 @@ def _ts_linear_reg_core(x, window, rettype, fill_value):
     return r
 
 
-@njit(cache=True)
+@njit(cache=True, parallel=True)
 def _cs_zscore_core(x):
     """2D 截面 Z-score: (x - mean) / std, 样本标准差 ddof=1。
 
@@ -956,7 +960,7 @@ def _cs_zscore_core(x):
     [重构] 2026-07-06 numba @njit 加速 (2D)"""
     n_rows, n_cols = x.shape
     r = np.full((n_rows, n_cols), np.nan)
-    for i in range(n_rows):
+    for i in prange(n_rows):
         s = 0.0
         sq = 0.0
         cnt = 0
@@ -980,7 +984,7 @@ def _cs_zscore_core(x):
     return r
 
 
-@njit(cache=True)
+@njit(cache=True, parallel=True)
 def _cs_scale_core(x, scale):
     """2D 截面缩放: sum(|x|) = scale。
 
@@ -990,7 +994,7 @@ def _cs_scale_core(x, scale):
     [重构] 2026-07-06 numba @njit 加速 (2D)"""
     n_rows, n_cols = x.shape
     r = np.full((n_rows, n_cols), np.nan)
-    for i in range(n_rows):
+    for i in prange(n_rows):
         s = 0.0
         cnt = 0
         for j in range(n_cols):
@@ -1009,7 +1013,7 @@ def _cs_scale_core(x, scale):
     return r
 
 
-@njit(cache=True)
+@njit(cache=True, parallel=True)
 def _cs_winsorize_core(x, std_n):
     """2D 截面缩尾 (Winsorize): 按 +/-std_n*std 截尾。
 
@@ -1019,7 +1023,7 @@ def _cs_winsorize_core(x, std_n):
     [重构] 2026-07-06 numba @njit 加速 (2D)"""
     n_rows, n_cols = x.shape
     r = x.copy()
-    for i in range(n_rows):
+    for i in prange(n_rows):
         s = 0.0
         sq = 0.0
         cnt = 0
@@ -1045,7 +1049,7 @@ def _cs_winsorize_core(x, std_n):
     return r
 
 
-@njit(cache=True)
+@njit(cache=True, parallel=True)
 def _cs_rank_core(panel):
     """2D 截面 min-rank (竞争排名): 每行独立排名, 并列值取最小排名, 归一化到 (0, 1]。
 
@@ -1058,7 +1062,7 @@ def _cs_rank_core(panel):
     [重构] 2026-07-06 numba @njit 加速 (~28x), 替代 scipy rankdata"""
     n_days, n_stocks = panel.shape
     out = np.full((n_days, n_stocks), np.nan)
-    for i in range(n_days):
+    for i in prange(n_days):
         vals = np.empty(n_stocks)
         idxs = np.empty(n_stocks, dtype=np.int64)
         cnt = 0

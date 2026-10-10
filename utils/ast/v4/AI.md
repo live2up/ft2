@@ -261,8 +261,16 @@ SampleSpace(functions, *, variables=None, facts=None, allow_diagnostics=False)
 
 | 出口 | 说明 |
 |---|---|
-| `eval_panel(tree, data, *, ranked=False, strict=False)` | 面板求值唯一入口（1D/2D 自动分流） |
+| `eval_panel(tree, data, *, ranked=False, strict=False, executor='auto')` | 面板求值唯一入口（1D/2D 自动分流）；`executor`：`'auto'` 默认（N≥64 且全树适配 ⇒ 面板 VM，**与 colwise 逐位一致**，J 组矩阵锁定）/ `'colwise'`（阶段 1 锚）/ `'vm'`（强制，不适配显式 DSLError） |
 | `evaluate(tree, data)` | 1D 直接求值（表达式不得含 `cs_*`） |
+
+> **[新增] 2026-10-10 阶段 2（E-c）落地**：面板 VM 在 `v4/panel_vm.py`（内部实现，
+> 不上契约面）——IR → 指令流 → 列块驱动；E0/算子跑 2D numpy（同一 ufunc ⇒
+> 构造性逐位一致），E1 滚动内核进单次预编译的 numba/prange 分发器
+> （`core/panel_kernels.py`，复用同一 1D 内核）；执行类分派表 `EXEC_CLASS`
+> （E0/E1/E1b/E2/cs）完备性由 `test_panel_exec_class_complete` 锁定。
+> 适配面 P1 = E0/E1 + 算子 + 宏（自动展开）；E1b/E2/动态槽/数据位裸 Const
+> ⇒ auto 回落 colwise（结果不变）。E2(talib) 子树提升为 P2 挂账。
 
 - 面板格式 `dict[str, ndarray]`，值按 `np.asarray(float)`（键转大写）；**2D = (T, N)**。
 - `cs_*` 在**编译期**提升（IR 纯函数改写 + 注入解析列），不逐次改写树。
@@ -413,7 +421,8 @@ OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 python utils/ast/v4/regression_test.py
 
 用例组：A 求值 parity（v3↔v4）· B round-trip + 跨引擎字符串 parity · B2 严格参数/枚举槽 ·
 C 契约闸 · D 事实面 · E 签名 · F 手术冒烟 · **G 投影（printer）** ·
-**H 采样层** · **I 契约面冻结**（末三组为 2026-10-08 波一新增）。
+**H 采样层** · **I 契约面冻结**（末三组为 2026-10-08 波一新增）·
+**J 面板 VM**（2026-10-10 阶段 2：E0/E1 全原语 bit 对拍矩阵 + 组合/回落）。
 
 ---
 

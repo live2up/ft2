@@ -339,6 +339,32 @@ def test_facts_data_args():
         pass
 
 
+def test_panel_exec_class_complete():
+    """面板 VM 执行类分派表的**完备性闸**（面板原生求值方案 P0，2026-10-10）。
+
+    规则：每个已注册非宏原语必须恰好在 E0/E1/E1b/E2/cs 五类之一；
+    新增原语未分类 ⇒ 本测试红（防 drift：declarations 加了名字但
+    panel_kernels 没跟上，VM 会静默回落 colwise 而不被察觉——保守默认
+    是安全网，但 drift 必须可见）。
+    """
+    from utils.ast.core.panel_kernels import EXEC_CLASS, VM_CLASSES
+    names = {n for n, s in v4.ScopeFacts(allow_diagnostics=True).functions.items()
+             if not s.is_macro}
+    classified = set(EXEC_CLASS)
+    assert not (classified - names), \
+        f'分派表含未注册名: {sorted(classified - names)}'
+    assert not (names - classified), \
+        f'未分类原语（会静默回落 colwise）: {sorted(names - classified)}'
+    assert set(EXEC_CLASS.values()) <= set(VM_CLASSES), '类名超出五类'
+    # 语义抽查：talib 系必须在 E2（进不了 numba VM）
+    for n in ('rsi', 'adx', 'macd', 'kama', 'bb_width'):
+        assert EXEC_CLASS[n] == 'E2', n
+    for n in ('ts_mean', 'ts_corr', 'reg_resid', 'expanding_mean', 'persist'):
+        assert EXEC_CLASS[n] == 'E1', n
+    for n in ('ema', 'wilder_smooth', 'hv'):
+        assert EXEC_CLASS[n] == 'E1b', n
+
+
 # ============================================================
 # E. 签名（交换律 + 宏≡手写展开式键等价）
 # ============================================================
@@ -682,6 +708,110 @@ def test_contract_face_frozen():
     # ③ 每个名字都能从顶层解析（防拼写错误的名混入契约面）
     for n in v4.__all__:
         assert hasattr(v4, n), f'契约面名 {n!r} 无法从顶层解析'
+
+
+# ============================================================
+# J. 面板 VM（compile 阶段 2 / E-c，2026-10-10 拍板实施，方案见 ft2/面板原生求值方案.md）
+# ============================================================
+
+def _vm_matrix_exprs():
+    """E0/E1 全原语 × 代表参数（槽有 pool 取中位值，否则 kind 缺省）。"""
+    from utils.ast.core.panel_kernels import EXEC_CLASS
+    sf = v4.ScopeFacts(allow_diagnostics=True)
+    exprs = []
+    for name in sorted(n for n, c in EXEC_CLASS.items() if c in ('E0', 'E1')):
+        spec = sf.functions[name]
+        args = ['CLOSE' if i == 0 else 'VOLUME' for i in range(spec.data_args)]
+        for slot in spec.slots:
+            if slot.pool:
+                val = slot.pool[len(slot.pool) // 2]
+            elif slot.choices:
+                val = slot.choices[0]
+            elif slot.kind == 'float':
+                val = 0.5
+            else:
+                val = 5
+            args.append(str(val))
+        exprs.append(f"{name}({', '.join(args)})")
+    return exprs
+
+
+def _assert_vm_parity(expr_text, data=None):
+    data = DATA2D if data is None else data
+    t = v4.parse_expression(expr_text)
+    r_col = v4.eval_panel(t, data, executor='colwise')
+    r_vm = v4.eval_panel(t, data, executor='vm')
+    assert r_vm.shape == r_col.shape
+    assert np.array_equal(r_vm, r_col, equal_nan=True), \
+        f'VM vs colwise 不逐位一致: {expr_text} | {_maxdiff(r_vm, r_col)}'
+
+
+def test_vm_parity_primitives_matrix():
+    """红线：E0/E1 全原语 VM vs colwise **bit 全等**（含 NaN 洞面板）。
+
+    构造性保证：E0/算子在 Python 驱动里跑 2D numpy（与逐列同一 ufunc）；
+    E1 调**同一个** 1D @njit 内核。本矩阵是该构造性论断的实测兜底。
+    """
+    exprs = _vm_matrix_exprs()
+    assert len(exprs) >= 50, f'矩阵覆盖不足: {len(exprs)}'
+    for e in exprs:
+        _assert_vm_parity(e)
+
+
+def test_vm_parity_composite_and_edges():
+    """组合形态对拍：嵌套/算子/ifelse/布尔链/宏/cs 提升/E2 提升/共享子树/ranked。"""
+    for e in ('ts_mean(ts_roc(CLOSE, 5), 20) + ts_zscore(VOLUME, 60) * 0.1',
+              'cs_rank(ts_roc(CLOSE, 20)) + cs_zscore(ts_std(VOLUME, 10))',
+              'beta(CLOSE, VOLUME, 60)',                    # 宏展开后全 E1/E0
+              'ts_rank(CLOSE - -1.0, 60) if (CLOSE > OPEN) else -1.0',
+              '(CLOSE > OPEN) and (VOLUME > ts_mean(VOLUME, 20)) or (LOW < HIGH)',
+              # 'rsi(CLOSE, 14) + ts_mean(CLOSE, 5)',   # E2(talib) 提升 → P2 补回
+              'logret(CLOSE) * sign(ts_delta(VOLUME, 3))'):
+        _assert_vm_parity(e)
+    # 共享子树（frozen IR 同一对象两处引用 ⇒ VM 只算一次，值不变）
+    m = v4.parse_expression('ts_mean(CLOSE, 20)')
+    shared = v4.Call(name='__op_mul', args=(m, m))
+    r_col = v4.eval_panel(shared, DATA2D, executor='colwise')
+    r_vm = v4.eval_panel(shared, DATA2D, executor='vm')
+    assert np.array_equal(r_vm, r_col, equal_nan=True), '共享子树不逐位一致'
+    # ranked 路径（剥最外 cs_rank + 末尾截面排名）
+    t = v4.parse_expression('cs_rank(ts_roc(CLOSE, 20))')
+    r_col = v4.eval_panel(t, DATA2D, ranked=True, executor='colwise')
+    r_vm = v4.eval_panel(t, DATA2D, ranked=True, executor='vm')
+    assert np.array_equal(r_vm, r_col, equal_nan=True), 'ranked 路径不逐位一致'
+    # 恶劣面板：常量列 + inf 点
+    harsh = {k: v.copy() for k, v in DATA2D.items()}
+    harsh['CLOSE'][:, 1] = 3.14
+    harsh['VOLUME'][5, 2] = np.inf
+    harsh['AMOUNT'][:, 3] = np.nan
+    for e in ('ts_zscore(CLOSE, 20)', 'cs_rank(ts_roc(VOLUME, 10))',
+              'exp(CLOSE)', 'logret(CLOSE)'):
+        _assert_vm_parity(e, harsh)
+
+
+def test_vm_fallback_explicit_and_auto_smoke():
+    """不适配形态：auto 静默回落 colwise（结果一致）；executor='vm' 显式报错（红线2）。
+
+    动态槽（参数位是子树而非 Const）是 VM 无法参数化的代表形态。
+    """
+    from utils.ast.v4.errors import DSLError
+    # 动态槽：ts_mean 的 d = max(20, 10)（子树求值为 size-1 → colwise 经
+    # _unwrap 得标量 20，合法；VM 不做运行期槽校验 ⇒ 拒绝构建）
+    dyn = v4.Call(name='ts_mean', args=(v4.make_var('CLOSE'),
+                                        v4.parse_expression('max(20, 10)')))
+    r_auto = v4.eval_panel(dyn, DATA2D)                    # auto → 回落 colwise
+    r_col = v4.eval_panel(dyn, DATA2D, executor='colwise')
+    assert np.array_equal(np.nan_to_num(r_auto), np.nan_to_num(r_col))
+    # executor='vm' 强制 ⇒ 显式报错（红线 2；本文件直跑兼容，不用 pytest.raises）
+    try:
+        v4.eval_panel(dyn, DATA2D, executor='vm')
+        raise AssertionError('动态槽在 executor=vm 下未显式拒绝')
+    except DSLError:
+        pass
+    # auto 在小面板（N=6 < 阈值）走 colwise：结果与两路一致（冒烟）
+    t = v4.parse_expression('ts_mean(ts_roc(CLOSE, 5), 20)')
+    assert np.array_equal(v4.eval_panel(t, DATA2D),
+                          v4.eval_panel(t, DATA2D, executor='vm'), equal_nan=True)
 
 
 # ============================================================
