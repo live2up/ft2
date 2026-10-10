@@ -814,6 +814,60 @@ def test_vm_fallback_explicit_and_auto_smoke():
                           v4.eval_panel(t, DATA2D, executor='vm'), equal_nan=True)
 
 
+def test_vm_pow_specialization_bit_exact():
+    """pow 特化回归（2026-10-10）：指数为 Const 时 VM 必须与 colwise 位级一致。
+
+    根因：VM 的 'const' 步把标量参数物化成 (B,T) 连续缓冲，numpy 对"两操作数
+    同形连续"的 power 调通用 libm pow（≤1 ULP 误差）；colwise 的 Const 是
+    size-1 数组（stride 0），numpy 走标量指数专用内核（expo=2→x*x、0.5→sqrt、
+    -1→倒数）。实测暴露点正是 expo ∈ {-1, 0.5, 2}（{0,1} 数值恒等、其余指数
+    两边都走 libm pow）。修法 = build_program 发 'pow_const'，执行侧用 size-1
+    形态复刻 colwise。依据：tmp/probe_vm_pow_mech_20261010.py。
+    """
+    for e in ('CLOSE ** 2',          # square     —— 暴露点
+              'CLOSE ** 0.5',        # sqrt       —— 暴露点
+              'CLOSE ** -1.0',       # reciprocal —— 暴露点
+              'CLOSE ** 3',          # 无特化（对照）
+              'CLOSE ** 1.0',        # 恒等（对照）
+              'CLOSE ** VOLUME',     # 非 Const 指数 ⇒ 通用 pow 分支
+              '(CLOSE ** 2) + ts_min(LOW, 20) / ts_roc(CLOSE, 10)'):
+        _assert_vm_parity(e)
+    # 指令流必须出现 pow_const（而非通用 pow），且 tobytes 位级全等
+    from utils.ast.v4.panel_vm import build_program
+    t = v4.parse_expression('CLOSE ** 2')
+    prog = build_program(t)
+    assert prog is not None, 'pow 特化不得导致构建失败'
+    ops = [st[1] for st in prog.steps if st[0] == 'np']
+    assert 'pow_const' in ops, f'常量指数未走 pow_const 特化: {ops}'
+    a = v4.eval_panel(t, DATA2D, executor='colwise')
+    b = v4.eval_panel(t, DATA2D, executor='vm')
+    assert a.tobytes() == b.tobytes(), 'pow 特化后仍非位级一致'
+
+
+def test_vm_min_n_threshold_and_small_panel_safety():
+    """auto 阈值 8（2026-10-10 由 64 下调）回归 + 小面板数值安全。
+
+    [调整] 依据 tmp/probe_vm_minN_crossover_20261010.py（T=1700）：四种表达式
+    形态（E1 重 / E1 轻 / 含 pow / 含 cs）的 vm 胜出交叉点都落在 N=8；N≤6 时
+    含 pow、含 cs 的仍是 colwise 更快，N=1 全部 colwise 胜。
+    数值安全前提 = pow 特化已落地，故降阈值不改变任何结果（下方三方对拍锁定）。
+    """
+    from utils.ast.v4.panel_vm import VM_MIN_N, build_program
+    assert VM_MIN_N == 8, f'VM_MIN_N 被改动: {VM_MIN_N}'
+    # N=4 < 阈值 ⇒ auto 必须与显式 colwise 位级一致
+    small = {k: v[:, :4] for k, v in DATA2D.items()}
+    t = v4.parse_expression('CLOSE ** 2 + ts_mean(CLOSE, 5)')
+    assert v4.eval_panel(t, small).tobytes() == \
+        v4.eval_panel(t, small, executor='colwise').tobytes()
+    # N=12 >= 阈值且全树适配 ⇒ auto 走 VM；auto/vm/colwise 三方位级一致
+    wide = {k: np.repeat(v, 2, axis=1) for k, v in DATA2D.items()}
+    assert build_program(t) is not None, '该表达式应适配面板 VM'
+    assert v4.eval_panel(t, wide).tobytes() == \
+        v4.eval_panel(t, wide, executor='vm').tobytes()
+    assert v4.eval_panel(t, wide).tobytes() == \
+        v4.eval_panel(t, wide, executor='colwise').tobytes()
+
+
 # ============================================================
 # main 入口（与 pytest 双兼容）
 # ============================================================

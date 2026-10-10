@@ -35,9 +35,15 @@ from .registry import CALLABLES, SAFE_CONSTANTS
 
 __all__ = ['try_eval_vm', 'build_program', 'VM_MIN_N']
 
-#: auto 模式的列数阈值（低于此 colwise 的 Python 调度开销本来就小；
-#: 校准依据见 tmp/probe_panel_eval_cost_20261010.py 系列）
-VM_MIN_N = 64
+#: auto 模式的列数阈值。
+#: [调整] 2026-10-10 64 → 8。原值依据"小面板 Python 调度开销本来就小"这一
+#:   假设，已被实测推翻（tmp/probe_vm_minN_crossover_20261010.py，T=1700）：
+#:   N=31 时 colwise→vm，轻表达式 8.1→1.5ms（5.2×）、重表达式 249→27ms（9.1×）；
+#:   四种形态（E1 重 / E1 轻 / 含 pow / 含 cs）的 vm 胜出交叉点都落在 N=8
+#:   （N≤6 时含 pow、含 cs 的表达式仍是 colwise 更快；N=1 全部 colwise 胜）。
+#:   前置条件：pow 特化已落地（见 build_program 的 'pow_const'），VM 与 colwise
+#:   逐位一致，故降阈值零数值风险。
+VM_MIN_N = 8
 
 _BLOCK = 256          # 列块宽度（内存上限与内核友好性的平衡）
 
@@ -173,6 +179,24 @@ def build_program(tree: Node) -> Optional[Program]:
                           else float(v)))
             return slot
         name = node.name
+        # [修复] 2026-10-10 pow 特化：指数为数值 Const 时走 'pow_const' 标量路径。
+        #   原因：VM 的 'const' 步把标量参数物化成完整 (B,T) 缓冲，numpy 对
+        #   "两操作数同形连续"的 power 调通用 libm pow（≤1 ULP 误差）；而 colwise
+        #   的 Const 是 size-1 数组（stride 0），numpy 走标量指数专用内核
+        #   （expo=2→x*x、0.5→sqrt、-1→倒数），两者在少数输入上差 1 ULP。
+        #   实测（tmp/probe_vm_pow_mech_20261010.py）：`CLOSE ** 2` 差 1 ULP，
+        #   且 size-1 侧精确；expo ∈ {-1, 0.5, 2} 有差异、{0, 1} 数值恒等、
+        #   其余指数两边都走 libm pow 无差异（可证伪判据全部命中）。
+        #   修法 = 用 size-1 形态复刻 colwise，恢复逐位一致（不改任何数值口径）。
+        if name == '__op_pow' and isinstance(node.args[1], Const) \
+                and isinstance(node.args[1].value,
+                               (int, float, np.integer, np.floating, bool)):
+            s0 = emit(node.args[0])
+            if s0 is None:
+                return None
+            steps.append(('np', 'pow_const', slot, s0, -1,
+                          float(node.args[1].value)))
+            return slot
         child_slots = []
         for a in node.args:
             s = emit(a)
@@ -405,6 +429,12 @@ def _np_step(op, bufs, B, out, a, b, p1):
     elif op == 'pow':
         bufs[out][:B] = np.power(np.clip(xa, -1e6, 1e6),
                                  np.clip(bufs[b][:B], -10, 10))
+    elif op == 'pow_const':
+        # [修复] 2026-10-10 pow 特化的执行侧（见 build_program 处说明）：
+        #   指数用 **size-1 数组**形态传入，与 colwise 的 Const（np.array([v])）
+        #   逐字一致 ⇒ numpy 走标量指数专用内核 ⇒ 与 colwise 逐位一致。
+        bufs[out][:B] = np.power(np.clip(xa, -1e6, 1e6),
+                                 np.clip(np.array([p1]), -10, 10))
     elif op == 'not':
         bufs[out][:B] = np.where(xa == 0, 1.0, 0.0)
     elif op == 'eq':

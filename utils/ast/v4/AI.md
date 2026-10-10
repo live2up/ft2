@@ -261,7 +261,7 @@ SampleSpace(functions, *, variables=None, facts=None, allow_diagnostics=False)
 
 | 出口 | 说明 |
 |---|---|
-| `eval_panel(tree, data, *, ranked=False, strict=False, executor='auto')` | 面板求值唯一入口（1D/2D 自动分流）；`executor`：`'auto'` 默认（N≥64 且全树适配 ⇒ 面板 VM，**与 colwise 逐位一致**，J 组矩阵锁定）/ `'colwise'`（阶段 1 锚）/ `'vm'`（强制，不适配显式 DSLError） |
+| `eval_panel(tree, data, *, ranked=False, strict=False, executor='auto')` | 面板求值唯一入口（1D/2D 自动分流）；`executor`：`'auto'` 默认（**N≥8** 且全树适配 ⇒ 面板 VM，**与 colwise 逐位一致**，J 组矩阵 + pow 特化用例锁定）/ `'colwise'`（阶段 1 锚）/ `'vm'`（强制，不适配显式 DSLError） |
 | `evaluate(tree, data)` | 1D 直接求值（表达式不得含 `cs_*`） |
 
 > **[新增] 2026-10-10 阶段 2（E-c）落地**：面板 VM 在 `v4/panel_vm.py`（内部实现，
@@ -269,6 +269,20 @@ SampleSpace(functions, *, variables=None, facts=None, allow_diagnostics=False)
 > 构造性逐位一致），E1 滚动内核进单次预编译的 numba/prange 分发器
 > （`core/panel_kernels.py`，复用同一 1D 内核）；执行类分派表 `EXEC_CLASS`
 > （E0/E1/E1b/E2/cs）完备性由 `test_panel_exec_class_complete` 锁定。
+>
+> **[修复/调整] 2026-10-10 同日两项收敛**：
+> ① **pow 特化**（`build_program` 发 `'pow_const'`，执行侧用 size-1 指数）：
+>    VM 的 `const` 步把标量参数物化成 (B,T) 连续缓冲，numpy 对"两操作数同形
+>    连续"的 power 调**通用 libm pow**（≤1 ULP 误差）；colwise 的 Const 是
+>    size-1 数组（stride 0），走**标量指数专用内核**（expo=2→`x*x`、0.5→`sqrt`、
+>    -1→倒数）—— 故仅 `**` 曾差 1 ULP（暴露点 expo ∈ {-1, 0.5, 2}；{0,1}
+>    数值恒等；其余指数两边都走 libm pow 无差异）。修法 = size-1 形态复刻
+>    colwise，**恢复全原语逐位一致**（独立对拍 4031 用例：语义差异 171 → 0）。
+> ② **`VM_MIN_N` 64 → 8**：原值依据"小面板 Python 调度开销本来就小"的假设，
+>    被实测推翻（`tmp/probe_vm_minN_crossover_20261010.py`，T=1700：E1 重 /
+>    E1 轻 / 含 pow / 含 cs 四种形态的 vm 胜出交叉点都落在 N=8；N=31 时
+>    重表达式 249→27ms = 9.1×、轻表达式 8.1→1.5ms = 5.2×）。前提①已落地 ⇒
+>    降阈值**零数值变化**，31 行业 / 124 二级工作面直接受益。
 > 适配面 P1 = E0/E1 + 算子 + 宏（自动展开）；E1b/E2/动态槽/数据位裸 Const
 > ⇒ auto 回落 colwise（结果不变）。E2(talib) 子树提升为 P2 挂账。
 
@@ -422,7 +436,8 @@ OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 python utils/ast/v4/regression_test.py
 用例组：A 求值 parity（v3↔v4）· B round-trip + 跨引擎字符串 parity · B2 严格参数/枚举槽 ·
 C 契约闸 · D 事实面 · E 签名 · F 手术冒烟 · **G 投影（printer）** ·
 **H 采样层** · **I 契约面冻结**（末三组为 2026-10-08 波一新增）·
-**J 面板 VM**（2026-10-10 阶段 2：E0/E1 全原语 bit 对拍矩阵 + 组合/回落）。
+**J 面板 VM**（2026-10-10 阶段 2：E0/E1 全原语 bit 对拍矩阵 + 组合/回落 +
+pow 特化位级用例 + `VM_MIN_N=8` 阈值与小面板安全）。
 
 ---
 
