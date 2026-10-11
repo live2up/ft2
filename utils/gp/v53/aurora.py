@@ -364,13 +364,16 @@ class AuroraArchive:
     混合距离 = α×φ距离 + (1-α)×签名距离（冷启动 α 小，编码器成熟后 →1）。
     """
 
-    def __init__(self, config: AuroraConfig, rng: np.random.Generator):
-        self.config = config
+    # [调整] 2026-10-11 参数命名对齐 v53 规范（参数名跟类型走）：
+    #   `config` 在 v53 全引擎专指 EvolutionConfig，AuroraConfig 形参/属性
+    #   改名 aurora_config / self._ac（与 AuroraPopulationManager 同写法）。
+    def __init__(self, aurora_config: AuroraConfig, rng: np.random.Generator):
+        self._ac = aurora_config
         self._rng = rng
         self._entries: List[ArchiveEntry] = []
         self._phi_cache: Optional[np.ndarray] = None
         self._sig_counts: Dict[str, int] = {}
-        self.mix_alpha: float = config.mix_alpha_schedule[0]
+        self.mix_alpha: float = aurora_config.mix_alpha_schedule[0]
 
     def __len__(self) -> int:
         return len(self._entries)
@@ -401,7 +404,7 @@ class AuroraArchive:
         if phi is None:
             return False
         entry = ArchiveEntry(individual, np.asarray(phi, dtype=float), stats)
-        if len(self._entries) < self.config.archive_size:
+        if len(self._entries) < self._ac.archive_size:
             self._entries.append(entry)
             sig = entry.signature
             self._sig_counts[sig] = self._sig_counts.get(sig, 0) + 1
@@ -419,7 +422,7 @@ class AuroraArchive:
                 self._sig_counts.get(cand.signature, 0) + 1
             return True
 
-        quota = self.config.sig_quota
+        quota = self._ac.sig_quota
         cand_sig = cand.signature
         cand_count = self._sig_counts.get(cand_sig, 0)
 
@@ -436,7 +439,7 @@ class AuroraArchive:
             dists = alpha * phi_norm + (1.0 - alpha) * sig_dists
         else:
             dists = phi_dists
-        k = min(self.config.dns_k_neighbors, len(dists))
+        k = min(self._ac.dns_k_neighbors, len(dists))
         neighbor_idx = np.argpartition(dists, k - 1)[:k]
 
         neighbor_sigs: Dict[str, List[int]] = {}
@@ -516,7 +519,7 @@ class AuroraArchive:
             return
         best = self.get_best()
         retain_n = max(2, int(len(self._entries)
-                              * self.config.extinction_retention))
+                              * self._ac.extinction_retention))
         others = [e for e in self._entries if e is not best]
         survivors = [best]
         if others and retain_n > 1:
