@@ -77,6 +77,12 @@ utils/gp/v53/__init__.py — GP v53 公开 API（**ast v4 原生**；**2026-10-0
   selection/island/stagnation  纯标量策略（自 v52b 原样搬入）
   evaluator       QuickFilter / Evaluator·Fitness 协议 / 两段式评估编排
   engine          GPEngineV53 薄编排器
+
+── 可选策略件（**不进契约面**，深层导入 `from .aurora import ...`）──────────
+  aurora          [新增] 2026-10-11 AURORA 算法组件（gp v6 组件化融入）：
+                  FactorEncoder / BehaviorRegistry / AuroraArchive(DNS) /
+                  AuroraPopulationManager(稳态 PopulationStrategy)。
+                  落地"统一维护一个 GP 引擎、特色算法靠组件组合"的拍板。
 """
 
 from .config import EvolutionConfig, Individual, TreeGenConfig

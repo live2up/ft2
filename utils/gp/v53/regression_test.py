@@ -847,6 +847,172 @@ def test_s1_6_target_size_is_honoured():
 
 
 # ============================================================
+# G. AURORA 组件（gp v6 算法组件化融入，2026-10-11）
+# ============================================================
+
+def test_aurora_stats_shape_and_finite():
+    """8 维行为统计：形状正确 + 全部有限（NaN 面板输入也不许泄漏 NaN）。"""
+    from utils.gp.v53.aurora import extract_factor_stats
+    panel = np.random.RandomState(0).randn(60, 4)
+    panel[0, 0] = np.nan
+    stats = extract_factor_stats(panel)
+    assert stats.shape == (8,), stats.shape
+    assert np.all(np.isfinite(stats)), stats
+    # 退化输入（全常数）不许炸
+    assert np.all(np.isfinite(extract_factor_stats(np.ones((10, 3)))))
+    assert np.all(np.isfinite(extract_factor_stats(np.array([[1.0]]))))
+
+
+def test_aurora_encoder_reproducible_and_fit():
+    """同 seed 编码逐位一致；MSE 自编码器训练后 loss 下降。"""
+    from utils.gp.v53.aurora import FactorEncoder
+    e1, e2 = FactorEncoder(seed=7), FactorEncoder(seed=7)
+    stats = np.random.RandomState(1).randn(20, 8)
+    np.testing.assert_array_equal(e1.encode(stats), e2.encode(stats))
+    before = float(np.mean((e1.decode(e1.encode(stats)) - stats) ** 2))
+    e1.fit_stats(stats, steps=30, lr=0.01)
+    after = float(np.mean((e1.decode(e1.encode(stats)) - stats) ** 2))
+    assert after < before, (before, after)
+
+
+def test_aurora_registry_wrap_fills_stats():
+    """BehaviorRegistry.wrap 后的 evaluator：评估即登记，键 = canonical_key。"""
+    from utils.gp.v53.aurora import BehaviorRegistry
+    from utils.ast.v4 import canonical_key
+    reg = BehaviorRegistry()
+    ev = reg.wrap(_evaluator)
+    tree = parse_expression('ts_mean(CLOSE, 10)')
+    panel = ev(tree)
+    assert panel is not None
+    stats = reg.get(canonical_key(tree))
+    assert stats is not None and stats.shape == (8,)
+
+
+def test_aurora_archive_capacity_dns_and_extinction():
+    """archive 容量闸 + DNS 局部竞争 + 灭绝保留 best。"""
+    from utils.gp.v53.aurora import AuroraArchive, AuroraConfig
+    ac = AuroraConfig(archive_size=10, dns_k_neighbors=3, sig_quota=2,
+                      extinction_retention=0.3)
+    arch = AuroraArchive(ac, rng=np.random.default_rng(0))
+    for i in range(30):
+        ind = Individual(
+            tree=parse_expression('ts_mean(CLOSE, %d)' % (i + 2)),
+            fitness=float(i))
+        arch.try_add(ind, stats=np.full(8, float(i) * 0.01),
+                     phi=np.array([float(i) * 0.01, 0.0]))
+    assert len(arch) <= 10, len(arch)
+    assert arch.get_best().fitness >= 20.0
+    n_before = len(arch)
+    arch.extinction()
+    assert 2 <= len(arch) <= max(2, int(n_before * 0.3)) + 1, len(arch)
+    # 灭绝后 best 必在
+    best_fit = arch.get_best().fitness
+    assert best_fit == max(e.individual.fitness for e in arch.entries())
+
+
+def test_aurora_archive_rejects_missing_phi():
+    """无 phi 的条目必须被拒（DNS 无从计算距离）——静默收进会污染邻域。"""
+    from utils.gp.v53.aurora import AuroraArchive, AuroraConfig
+    arch = AuroraArchive(AuroraConfig(archive_size=5),
+                         rng=np.random.default_rng(0))
+    ind = Individual(tree=parse_expression('ts_mean(CLOSE, 5)'), fitness=1.0)
+    assert arch.try_add(ind, stats=np.zeros(8), phi=None) is False
+    assert len(arch) == 0
+
+
+def test_aurora_pm_is_population_strategy():
+    from utils.gp.v53.aurora import AuroraPopulationManager, BehaviorRegistry
+    pm = AuroraPopulationManager(
+        tree_config=_cfg(11), rng=np.random.default_rng(11),
+        evaluator=_evaluator, fitness=_Fitness(), quick_filter=None,
+        behavior=BehaviorRegistry())
+    assert isinstance(pm, PopulationStrategy)
+
+
+def _aurora_engine(seed, **ackw):
+    """小预算 AURORA 引擎（合成数据自包含）。"""
+    from utils.gp.v53.aurora import (AuroraConfig, AuroraPopulationManager,
+                                     BehaviorRegistry)
+    reg = BehaviorRegistry()
+    ac = AuroraConfig(archive_size=24, children_per_gen=8,
+                      encoder_update_every=1, extinction_period=2, **ackw)
+    tc = _cfg(seed)
+    pm = AuroraPopulationManager(
+        tree_config=tc, rng=np.random.default_rng(seed),
+        evaluator=reg.wrap(_evaluator), fitness=_Fitness(), quick_filter=None,
+        behavior=reg, aurora_config=ac, max_depth=3)
+    return GPEngineV53(
+        evaluator=reg.wrap(_evaluator), fitness=_Fitness(),
+        tree_config=tc, population_manager=pm,
+        evo_config=EvolutionConfig(population_size=16, generations=3,
+                                   max_depth=3, motif_enabled=False),
+        random_seed=seed, metric='regression')
+
+
+def test_aurora_engine_end_to_end():
+    """端到端：v53 + AuroraPM 跑通；best 非空；archive 不超容量。"""
+    engine = _aurora_engine(5)
+    engine.run(verbose=False)
+    assert engine.best() is not None
+    assert engine.best().fitness > -900
+    assert len(engine.population.archive) <= 24
+
+
+def test_aurora_same_seed_reproducible():
+    """断代口径：v53+AURORA 自身同 seed 逐位复现（最优表达式 + fitness）。"""
+    e1, e2 = _aurora_engine(9), _aurora_engine(9)
+    e1.run(verbose=False)
+    e2.run(verbose=False)
+    assert e1.best().expression_str == e2.best().expression_str
+    assert e1.best().fitness == e2.best().fitness
+
+
+def test_aurora_next_generation_gen_idempotent():
+    """同 gen 重复调用 next_generation（岛屿循环场景）必须是幂等空操作。"""
+    engine = _aurora_engine(13)
+    pm = engine.population
+    engine.run(verbose=False)
+    pop = [e.individual for e in pm.archive.entries()]
+    n_eval = pm.evaluation_count
+    out1 = pm.next_generation(pop, engine.evo_config, engine.selection,
+                              engine.crossover, engine.mutation, gen=999)
+    n_after_first = pm.evaluation_count
+    out2 = pm.next_generation(pop, engine.evo_config, engine.selection,
+                              engine.crossover, engine.mutation, gen=999)
+    assert n_after_first > n_eval, '首次调用必须真实进化'
+    assert pm.evaluation_count == n_after_first, '同 gen 二次调用不得再评估'
+    assert len(out1) == len(out2)
+
+
+def test_aurora_fill_caps_at_archive_size():
+    """初始化填充数 = min(target_size, archive_size)，不为超容候选浪费评估。"""
+    from utils.gp.v53.aurora import (AuroraConfig, AuroraPopulationManager,
+                                     BehaviorRegistry)
+    reg = BehaviorRegistry()
+    pm = AuroraPopulationManager(
+        tree_config=_cfg(17), rng=np.random.default_rng(17),
+        evaluator=reg.wrap(_evaluator), fitness=_Fitness(), quick_filter=None,
+        behavior=reg, aurora_config=AuroraConfig(archive_size=10), max_depth=3)
+    pm.fill_population(target_size=50)
+    assert pm.evaluation_count == 10, pm.evaluation_count
+    # 容量上限不破（评估无效的个体会被 DNS 拒收，故是 ≤ 而非 ==）
+    assert 0 < len(pm.archive) <= 10, len(pm.archive)
+
+
+def test_aurora_last_gen_resets_on_refill():
+    """同一 PM 二次 run()：fill_population 必须重置 _last_gen，否则首轮 gen=0 被跳过。"""
+    engine = _aurora_engine(21)
+    engine.evo_config.generations = 1     # 只跑 1 代 ⇒ _last_gen 停在 0
+    pm = engine.population
+    engine.run(verbose=False)
+    pm.fill_population(target_size=16)
+    n_eval = pm.evaluation_count
+    pm.next_generation([], engine.evo_config, engine.selection,
+                       engine.crossover, engine.mutation, gen=0)
+    assert pm.evaluation_count > n_eval, '重填充后 gen=0 不得被幂等守卫误跳'
+
+
+# ============================================================
 # main 入口（与 pytest 双兼容）
 # ============================================================
 
