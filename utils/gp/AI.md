@@ -25,6 +25,40 @@
 > - **下文的 §1~§11 描述的是 `v5` 的用法**（原文档主体），v52b/v53 的 API 以各自
 >   `__init__.py` 头注释为准；两代的关键差异见 `v53/__init__.py` 的「与 v52b 的关系」。
 
+> ## v53 组件模式（2026-10-11 拍板：**统一维护一个 GP 引擎**，特色算法靠组件组合）
+>
+> **新算法机制一律写成 v53 的 Protocol 组件，不开新 GP 版本号**（表示层没换）。
+> v53 = 薄编排器 + 12 注入槽位（评估管道 2 / 策略 5 / 可选组件 4 / 状态管理 2），
+> 不同特色算法 = 不同组件组合，组合是乘积关系：
+>
+> | 算法 | 组件组合 |
+> |---|---|
+> | 经典代际 GP（默认装配） | TournamentSelection + PopulationManager + 可选 Motif/岛屿/停滞 |
+> | **AURORA**（QD 稳态，原 gp v6 算法） | `aurora.AuroraPopulationManager`（DNS archive + 行为编码器 + 周期灭绝 + 方向感知选择内嵌），其余槽位默认 |
+> | ε-Lexicase 变体 | 换 `selection=LexicaseSelection(...)` |
+> | 岛屿模型 | `EvolutionConfig(num_islands>1)`（AURORA 稳态 PM **不支持多岛**——archive 是全局单态） |
+> | 叠加示例 | AURORA × `weight_provider` 自适应聚焦 × 停滞检测动态算子概率 |
+>
+> AURORA 用法（深层导入——策略件**不进顶层 `__all__`**）：
+>
+> ```python
+> from utils.gp.v53.aurora import AuroraConfig, AuroraPopulationManager, BehaviorRegistry
+> registry = BehaviorRegistry()
+> evaluator = registry.wrap(make_evaluator_ir(data))   # 评估即登记 8 维行为统计
+> pm = AuroraPopulationManager(tree_config=tc, rng=np.random.default_rng(seed),
+>                              evaluator=evaluator, fitness=fitness, quick_filter=None,
+>                              behavior=registry, aurora_config=AuroraConfig(...))
+> engine = GPEngineV53(evaluator=evaluator, fitness=fitness,
+>                      tree_config=tc, population_manager=pm, ...)
+> ```
+>
+> **组件沉淀规则**：策略件放 `v53/` 平铺单文件（不建子目录）；不进 `__all__`
+> 契约面，但必须在 `v53/__init__.py` 头注释模块分工表登记；回归测试并入
+> `v53/regression_test.py`（AURORA 批次后共 46 项）。设计细节（三个摩擦点
+> 处置：行为面板闭包登记 / 方向选择内嵌 / stats·phi 挂 ArchiveEntry）见
+> `v53/aurora.py` 模块头注释。
+
+
 > 本目录是**遗传编程引擎的共享基础设施**，供 `factor` 和 `signals` 模块复用。
 > 当前实现为 **v5**，核心代码在 `v5/` 子目录（`engine.py` / `config.py` / `tree_gen.py` / `ast_utils.py` / `cache.py`）。
 > 本文只讲「怎么用」，行为一律以 `v5/` 当前代码为准。

@@ -25,6 +25,22 @@ utils/mcts/v3/actions.py — 动作组件（7 种局部变换，ast v4 原生）
 
 rng 消耗顺序与 v2 不同（SampleSpace v4 基线 + 路径枚举序）——断代，
 见包 __init__.py 头注释；同 seed 自复现由 v3 回归锁定。
+
+── 挂账构想：记忆的层级 2「算子内感知」（2026-10-12 登记，暂不实施）────
+  现状：失败记忆（utils/search/failure_memory.py）的消费在**生成后统一
+  过滤**（整树结构键，quick_filter / expand 验证链）——只能拦「整棵树
+  键命中」的坑；「新整树 + 旧子结构」型局部坑（失败根因在某子结构，
+  换外层包装即成新键）拦不住。
+  构想：把失败记忆的查询下沉到**动作内部**——change_param / wrap /
+  graft 等在「选位点 / 选函数 / 选参数」时查失败簇的**子树键集合**
+  （FailureMemory 已存 `subtree_keys` 并建倒排索引；候选子树键与失败
+  子树键相交 = 局部踩坑），命中则换点重试或放弃——从源头不生成会
+  失败的组合。
+  形态：`MemoryAwareAction(Action)` 装饰器包装现有 7 动作（零引擎改动，
+  槽位注入制；键口径消费侧组装——注入 ops.structural_subtree_keys）。
+  **实施判据（数据驱动）**：影子模式跑后看 FailureMemory.summary() 的
+  `仅子树命中`（subtree_only_hits）——该计数即层级 2 能拦而层级 1
+  拦不住的次数；占比显著才立项，否则维持层级 1。
 """
 
 import random

@@ -17,6 +17,13 @@ utils/gp/v53/operators.py — 遗传算子（交叉 / 变异）：协议 + 默�
 [保留的已知限制] `DefaultCrossoverOperator` 的第二个子代仍是 **donor 原树**
 （v52b 语义）。真双向交换需要 `swap`（v4 已提供，见 `surgery.swap`）；
 本次**不顺手改语义** —— 保持与 v52b 同题可对照，双向化留作独立议题。
+
+── 挂账构想：记忆的层级 2「算子内感知」（2026-10-12 登记，暂不实施）────
+  失败记忆（utils/search/failure_memory.py）现状消费在生成后统一过滤
+  （整树结构键）；构想 = 变异/交叉管线内查失败簇的**子树键集合**
+  （MemoryAwareMutationPipeline 包装，零引擎改动），从源头不生成
+  局部踩坑的组合。实施判据 = 影子轮 FailureMemory.summary() 的
+  `仅子树命中` 计数占比（详见 mcts/v3/actions.py 头注释同款挂账）。
 """
 
 from __future__ import annotations
