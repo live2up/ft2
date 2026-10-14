@@ -2483,6 +2483,312 @@ def granger_f(x, y, d=60, lag=5):
     return out
 
 
+# ============================================================
+# [新增] 2026-10-14 第一梯队"时序结构量"（diagnostic — 不进 GP 默认搜索池）
+# ------------------------------------------------------------
+# 背景: AI_tez2 exp6「概率化探索」需要判断市场的自回归阶数 / 长记忆 / 方差结构，
+#       而既有原语只有 ts_autocorr（ACF）—— PACF / 方差比 / Hurst 三类结构量缺失。
+#
+# 口径纪律（三个原语共用，逐条对齐 _ts_autocorr_core）:
+#   · 窗口 [i-d+1, i] 含当前 bar；i < d-1 恒 NaN（不采用"用可用数据"口径）
+#   · 配对口径同 ts_autocorr: 引用窗口左界之外的 x[j-k] 是允许的（因果，只读 <=t）
+#   · 槽序 (lag|k, d)：延迟/周期参数在前 —— 与 ts_autocorr(x, lag, d) 家族一致；
+#     **勿与 granger_f(x, y, d, lag) 的 (d, lag) 序混淆**（两家族并存是现状，
+#     刻意选择与本家族对齐，因为 ACF/PACF 会被并排读写）
+#   · 失败一律 NaN（不静默给值）：样本不足 / 退化（分母≈0）
+#   · 只读 <=t 数据（前视防护自查 —— 引擎无自动防护，见 ft2优化方案.md §七）
+#
+# 独立调用: 本层为纯函数（numpy 进 → numpy 出），可绕开 DSL 直调
+#   （`from utils.ast.core.functions import pacf`）；包装层带 1D 守卫 ——
+#   独立调用场景下 2D 误传必须给明确报错，而不是 numba TypingError 长堆栈。
+#   [登记] 声明与 EXEC_CLASS 见 core/declarations.py 与 core/panel_kernels.py；
+#   何时该用/不该用（×进 GP 池）见 ft2优化方案.md §P1·GP。
+# ============================================================
+
+@njit(cache=True)
+def _pacf_core(x, lag, d):
+    """滚动偏自相关（PACF, 阶数 = lag）: 窗口 d 内 AR(lag) 模型第 lag 项系数。
+
+    算法: 窗口内按 _ts_autocorr_core 同款配对口径算 ρ_1..ρ_lag
+          → Levinson-Durbin 递推 → 取第 lag 阶系数 φ_{lag,lag}。
+          （免矩阵求逆，比解 Yule-Walker 正规方程更稳且更便宜: 每窗 O(lag·d)）
+    返回: 理论值域 [-1, 1]; 任一阶配对 < 3 或递推分母 |1-Σφρ| < 1e-10 → NaN
+    [新增] 2026-10-14 诊断类原语（人工/分析层调用为主）
+    """
+    n = len(x)
+    r = np.full(n, np.nan)
+    rho = np.zeros(lag + 1)
+    phi = np.zeros(lag + 1)
+    new_phi = np.zeros(lag + 1)
+    for i in range(d - 1, n):
+        ok = True
+        for k in range(1, lag + 1):
+            sx = 0.0
+            sy = 0.0
+            sxy = 0.0
+            sxx = 0.0
+            syy = 0.0
+            cnt = 0
+            for j in range(i - d + 1, i + 1):
+                m = j - k
+                if m < 0:
+                    continue
+                if not (np.isnan(x[j]) or np.isnan(x[m])):
+                    sx += x[j]
+                    sy += x[m]
+                    sxy += x[j] * x[m]
+                    sxx += x[j] * x[j]
+                    syy += x[m] * x[m]
+                    cnt += 1
+            if cnt < 3:
+                ok = False
+                break
+            mx = sx / cnt
+            my = sy / cnt
+            cov = (sxy - cnt * mx * my) / (cnt - 1)
+            vx = (sxx - cnt * mx * mx) / (cnt - 1)
+            vy = (syy - cnt * my * my) / (cnt - 1)
+            if vx < 0.0:
+                vx = 0.0
+            if vy < 0.0:
+                vy = 0.0
+            sd = np.sqrt(vx) * np.sqrt(vy)
+            if sd <= 1e-10:
+                ok = False
+                break
+            rho[k] = cov / sd
+        if not ok:
+            continue
+        # ── Levinson-Durbin 递推（k=1 时直接等于 ρ_1）──
+        phi[1] = rho[1]
+        for k in range(2, lag + 1):
+            s1 = 0.0
+            s2 = 0.0
+            for j in range(1, k):
+                s1 += phi[j] * rho[k - j]
+                s2 += phi[j] * rho[j]
+            den = 1.0 - s2
+            if np.abs(den) < 1e-10:
+                ok = False
+                break
+            pk = (rho[k] - s1) / den
+            for j in range(1, k):
+                new_phi[j] = phi[j] - pk * phi[k - j]
+            new_phi[k] = pk
+            for j in range(1, k + 1):
+                phi[j] = new_phi[j]
+        if ok:
+            r[i] = phi[lag]
+    return r
+
+
+@njit(cache=True)
+def _variance_ratio_core(x, k, d):
+    """滚动方差比（Lo-MacKinlay）: Var(k 期滚动和) / (k × Var(1 期值))。
+
+    算法: 窗口内取"k 期和有效"的**同一批 j**（x[j..j-k+1] 全非 NaN）作为对齐样本，
+          对该批样本分别算 Var(s_j) 与 Var(x[j])（ddof=1）→ 比值。
+          [口径] 对齐样本集是刻意的: 若两侧各用各的样本集，k 期和少 k-1 个点，
+          方差比的分子分母会落在不同样本上（标准做法是同一批）。
+    返回: 值域 [0, ∞)，理论中心 1（>1 趋势/动量, <1 反转/均值回归）;
+          有效样本 < 4 或 Var(x) = 0 → NaN
+    [新增] 2026-10-14 诊断类原语（x 应为**收益序列**，见包装层说明）
+    """
+    n = len(x)
+    r = np.full(n, np.nan)
+    for i in range(d - 1, n):
+        sx = 0.0
+        sxx = 0.0
+        sv = 0.0
+        svv = 0.0
+        cnt = 0
+        for j in range(i - d + 1, i + 1):
+            if j - k + 1 < 0:
+                continue
+            acc = 0.0
+            bad = False
+            for m in range(k):
+                v = x[j - m]
+                if np.isnan(v):
+                    bad = True
+                    break
+                acc += v
+            if bad:
+                continue
+            vj = x[j]
+            sx += vj
+            sxx += vj * vj
+            sv += acc
+            svv += acc * acc
+            cnt += 1
+        if cnt >= 4:
+            mx = sx / cnt
+            mv = sv / cnt
+            var_x = (sxx - cnt * mx * mx) / (cnt - 1)
+            var_s = (svv - cnt * mv * mv) / (cnt - 1)
+            if var_x < 0.0:
+                var_x = 0.0
+            if var_s < 0.0:
+                var_s = 0.0
+            if var_x > 0.0:
+                r[i] = var_s / (k * var_x)
+    return r
+
+
+@njit(cache=True)
+def _hurst_core(x, d):
+    """滚动 Hurst 指数（R/S 分析法, 3 尺度 log-log 回归斜率）。
+
+    算法: 窗口内取 3 个非重叠尺度 s = d//2, d//4, d//8（要求最小尺度 ≥ 8）;
+          每尺度把窗口自左端起切分 floor(d/s) 段，各段算
+          "去均值累积离差极差 R / 样本标准差 S"，段间取 (R/S) 均值作为该尺度纵坐标;
+          最后对 log(s) 与 log(R/S) 做最小二乘斜率 → H。
+    返回: 理论值域 [0, 1]（0.5 = 随机游走, >0.5 趋势/持续, <0.5 均值回归）;
+          **短窗估计有偏, 可能略超边界**；d < 64（最小尺度不足）或有效尺度 < 2 → NaN
+    [新增] 2026-10-14 诊断类原语（建议 d ≥ 64；输入应为平稳序列）
+    """
+    n = len(x)
+    r = np.full(n, np.nan)
+    for i in range(d - 1, n):
+        lx = 0.0
+        ly = 0.0
+        lxx = 0.0
+        lxy = 0.0
+        nscale = 0
+        for t in range(3):
+            s = d >> (t + 1)
+            if s < 8:
+                continue
+            nseg = d // s
+            acc = 0.0
+            nok = 0
+            for seg in range(nseg):
+                b = i - d + 1 + seg * s
+                mu = 0.0
+                c = 0
+                for j in range(b, b + s):
+                    vj = x[j]
+                    if not np.isnan(vj):
+                        mu += vj
+                        c += 1
+                if c < 2:
+                    continue
+                mu /= c
+                cm = 0.0
+                cmin = 0.0
+                cmax = 0.0
+                ss = 0.0
+                k2 = 0
+                for j in range(b, b + s):
+                    vj = x[j]
+                    if np.isnan(vj):
+                        continue
+                    cm += vj - mu
+                    if cm > cmax:
+                        cmax = cm
+                    if cm < cmin:
+                        cmin = cm
+                    ss += (vj - mu) * (vj - mu)
+                    k2 += 1
+                if k2 < 2:
+                    continue
+                sd = np.sqrt(ss / (k2 - 1))
+                if sd <= 1e-12:
+                    continue
+                acc += (cmax - cmin) / sd
+                nok += 1
+            if nok == 0:
+                continue
+            yv = np.log(acc / nok)
+            xv = np.log(float(s))
+            lx += xv
+            ly += yv
+            lxx += xv * xv
+            lxy += xv * yv
+            nscale += 1
+        if nscale >= 2:
+            den = nscale * lxx - lx * lx
+            if np.abs(den) > 1e-12:
+                r[i] = (nscale * lxy - lx * ly) / den
+    return r
+
+
+def pacf(x, lag, d=60):
+    """滚动偏自相关（PACF, 阶数 = lag）: 窗口内 AR(lag) 模型第 lag 项系数。
+
+    [新增] 2026-10-14 第一梯队结构量原语（diagnostic 分类 —— DSL 可调、可独立
+    直调，但**不进 GP 默认搜索池**；判据与实测见 ft2优化方案.md §P1·GP）。
+
+    与 ts_autocorr 的关系: "ACF 衰减 vs PACF 截尾" 是辨识 AR 阶数的标准配对，
+    故两者槽序一致 (x, lag, d)，可并排读写；lag=1 时本函数与 ts_autocorr 同值。
+
+    用法（DSL / 直调同形）:
+        pacf(CLOSE, 1, 60)      # 一阶（= ACF(1)）
+        pacf(ts_roc(CLOSE, 1), 2, 120)   # 二阶：剔除 AR(1) 后的残留自相关
+    注意: 输入应为**平稳序列**（价格先转收益），非平稳序列的 PACF 无解释意义。
+    """
+    x = np.asarray(x, dtype=float)
+    if x.ndim != 1:
+        raise ValueError(
+            f"pacf 只接受 1D 数组, 收到 {x.ndim}D shape={x.shape}。"
+            f"2D 面板需逐列调用。"
+        )
+    return _pacf_core(x, _validate_window(lag, 'pacf'), _validate_window(d, 'pacf'))
+
+
+def variance_ratio(x, k, d=60):
+    """滚动方差比（Lo-MacKinlay）= Var(k 期滚动和) / (k × Var(1 期值))。
+
+    [新增] 2026-10-14 第一梯队结构量原语（diagnostic 分类 —— DSL 可调、
+    可独立直调，不进 GP 默认搜索池）。
+
+    读法: 1 = 随机游走; >1 趋势/动量（k 期和方差超线性放大）; <1 反转/均值回归。
+    与 hurst 同为"长记忆结构量"但视角不同: VR 是 k 阶矩比值（少参数、更稳健），
+    Hurst 是多尺度标度指数（更贵、更依赖窗长）。
+
+    用法:
+        variance_ratio(ts_roc(CLOSE, 1), 5, 120)   # 5 日方差比
+        variance_ratio(logret(CLOSE), 10, 250)
+    注意: 输入必须**是收益/差分序列**（传价格会得到无意义的巨大 VR）；
+    有效样本不足 4 或 Var(x)=0 → NaN。
+    """
+    x = np.asarray(x, dtype=float)
+    if x.ndim != 1:
+        raise ValueError(
+            f"variance_ratio 只接受 1D 数组, 收到 {x.ndim}D shape={x.shape}。"
+            f"2D 面板需逐列调用。"
+        )
+    return _variance_ratio_core(x, _validate_window(k, 'variance_ratio'),
+                                _validate_window(d, 'variance_ratio'))
+
+
+def hurst(x, d=128):
+    """滚动 Hurst 指数（R/S 三尺度）: >0.5 趋势/持续, <0.5 均值回归, 0.5 随机游走。
+
+    [新增] 2026-10-14 第一梯队结构量原语（diagnostic 分类 —— DSL 可调、
+    可独立直调，不进 GP 默认搜索池）。
+
+    用法:
+        hurst(ts_roc(CLOSE, 1), 64)         # 推荐区间 d=64~128（区分度最好）
+        hurst(abs(ts_roc(CLOSE, 1)), 128)   # 波动率序列的持续性
+    注意（三条都是实测口径，不是保守措辞）:
+      ① 输入应为**平稳序列**（价格先转收益）；
+      ② **阈值必须相对白噪声基准读**，不能直接用 0.5 —— 本实现实测基准
+         ≈ 0.634(d=64) / 0.606(d=128) / 0.587(d=250)，d 越大越趋近 0.5
+         （R/S 的固有小样本上偏，换尺度集无法消除：8/16/32 起步的尺度集反而更大）；
+      ③ **区分度随 d 衰减**：AR(1) φ=0.4 与白噪声的基准差
+         0.12(d=64) → 0.05(d=128) → 0.02(d=250) ⇒ **推荐 d=64~128**，d=250 起
+         基本失去分辨力。d < 64 直接 NaN。
+    """
+    x = np.asarray(x, dtype=float)
+    if x.ndim != 1:
+        raise ValueError(
+            f"hurst 只接受 1D 数组, 收到 {x.ndim}D shape={x.shape}。"
+            f"2D 面板需逐列调用。"
+        )
+    return _hurst_core(x, _validate_window(d, 'hurst'))
+
+
 # [重构] 2026-07-15 模块九~十一 (注册/变量/用户API) 已移到 registry.py
 # functions.py 现在只保留纯原语实现 (模块一~八)
 

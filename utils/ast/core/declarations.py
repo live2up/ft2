@@ -21,7 +21,9 @@ utils/ast/core/declarations.py — 原语声明数据（纯数据，零引擎依
               granger_f 死文本即教训）
 =============================================================================
 【二】数据功能说明
-  DECLARATIONS           88 条原语声明, dict[name → dict]:
+  DECLARATIONS           91 条原语声明, dict[name → dict]:
+                         [更新] 2026-10-14：88 → 91（新增第一梯队诊断类结构量
+                         pacf / variance_ratio / hurst，见文件末 names 排序段）
     slots          标量槽显式声明 —— 2026-10-05 S1-1 起为**唯一真相**
                    （不再从 param_pool 反推）。两种写法（等价，新代码用 dict）：
                      ① 旧 6 元组 (name, kind, min, max, pool, hard) —— 兼容期保留
@@ -117,6 +119,9 @@ DECLARATIONS = {
     'expanding_std': dict(slots=(('min_p', 'int', None, None, (20, 40, 60), False),), func='expanding_std', category='stats', param_pool=(20, 40, 60), description='扩张标准差：起始至当前的标准差。'),
     'gauss': dict(slots=(), func='safe_gauss', category='math', description='exp(−x²)：钟形，峰在 0，两端快速衰减。'),
     'granger_f': dict(slots=(('d', 'int', None, None, (60, 120), False), ('lag', 'int', None, None, (5, 10), False)), func='granger_f', category='diagnostic', data_args=2, param_pool=((60, 5), (120, 5), (60, 10), (120, 10)), description='滚动 Granger 因果检验 (x 是否为 y 的因), 返回 -log10(p), 越大因果证据越强; NaN=冷启动/样本不足'),
+    # [新增] 2026-10-14 第一梯队"时序结构量"（进池判据见 ft2优化方案.md §P1·GP:
+    #   统计检验/结构量按 diagnostic 隔离 —— DSL 可调、独立可调，不进 GP 默认池）。
+    'hurst': dict(slots=(('d', 'int', None, None, (64, 128, 250), False),), func='hurst', category='diagnostic', param_pool=(64, 128), description='滚动 Hurst 指数（R/S 三尺度）: 高于基准=趋势/持续, 低于基准=均值回归。⚠️阈值必须相对**白噪声基准**读（本实现实测基准 ≈0.634@d64 / 0.606@d128 / 0.587@d250，d 越大越接近 0.5）；区分度随 d 衰减（AR(1)φ=0.4 与白噪声的差 0.12@d64 → 0.05@d128 → 0.02@d250）⇒ **推荐 d=64~128**。输入应为平稳序列（如收益）；d<64 或退化返回 NaN。'),
     'hv': dict(slots=(('period', 'int', None, None, (20, 40, 60), False),), func='_feature_hv', category='volatility', param_pool=(20, 40, 60), description='历史波动率（对数收益的滚动标准差）。'),
     'kama': dict(slots=(('period', 'int', None, None, (10, 20, 30), False),), func='_feature_kama', category='trend', param_pool=(10, 20, 30), description='自适应移动平均（按效率比自动调节平滑系数）。'),
     # [新增] 2026-10-09 补同义关系说明: 与 ts_predict 数值等价（无缺口全窗口 rel≤4e-15，
@@ -131,6 +136,7 @@ DECLARATIONS = {
     'natr': dict(slots=(('period', 'int', None, None, (5, 14), False),), func='_feature_natr', category='volatility', data_args=3, data_vars=('HIGH', 'LOW', 'CLOSE'), param_pool=(5, 14), description='归一化 ATR = ATR/收盘价。用途：跨标的可比的波动率。'),
     'neg': dict(slots=(), func='safe_neg', category='math', description='取负 −x（方向反转）。'),
     'p4': dict(slots=(), func='safe_p4', category='math', description='exp(−x⁴)：平顶陡降，对微小变化不敏感（比 gauss 更"方"）。'),
+    'pacf': dict(slots=(('lag', 'int', None, None, (1, 2, 5), False), ('d', 'int', None, None, (60, 120), False)), func='pacf', category='diagnostic', param_pool=((1, 60), (2, 120), (5, 120)), description='滚动偏自相关（阶数=lag）: AR(lag) 第 lag 项系数。"ACF 衰减 vs PACF 截尾"用于辨识 AR 阶数；槽序 (lag, d) 同 ts_autocorr；输入应为平稳序列。'),
     'persist': dict(slots=(('n', 'int', None, None, (3, 5, 10), False),), func='persist', category='relation', param_pool=(3, 5, 10), description='信号持续性：最近 n 期是否连续同向（>0）。输出 0/1；窗口内 NaN 忽略，冷启动/全 NaN 窗口输出 NaN（对齐 ts_step）。用途：滤单日噪声、确认信号。'),
     'reg_intercept': dict(slots=(('d', 'int', None, None, (5, 10, 20, 40, 60), False),), func='reg_intercept', category='relation', data_args=2, param_pool=(5, 10, 20, 40, 60), description='双变量滚动回归 y~x 的截距。'),
     'reg_predict': dict(slots=(('d', 'int', None, None, (5, 10, 20, 40, 60), False),), func='reg_predict', category='relation', data_args=2, param_pool=(5, 10, 20, 40, 60), description='双变量滚动回归 y~x 的拟合/预测值。'),
@@ -186,6 +192,7 @@ DECLARATIONS = {
     'ts_zscore': dict(slots=(('d', 'int', None, None, (10, 20, 40, 60), False),), func='ts_zscore', category='location', param_pool=(10, 20, 40, 60), description='(当前值 − 窗口均值) / 标准差。用途：标准化偏离幅度。'),
     'tsf': dict(slots=(('period', 'int', None, None, (10, 20, 40, 60), False),), func='_feature_tsf', category='trend', param_pool=(10, 20, 40, 60), description='时序预测：滚动线性回归外推下一期（= ts_predict + ts_slope，talib.TSF 对齐；仅用窗口内历史数据，无未来成分）。'),
     'var': dict(slots=(('period', 'int', None, None, (10, 20), False),), func='_feature_var', category='volatility', param_pool=(10, 20), description='滚动方差（talib 对齐版）。'),
+    'variance_ratio': dict(slots=(('k', 'int', None, None, (2, 5, 10), False), ('d', 'int', None, None, (60, 120), False)), func='variance_ratio', category='diagnostic', param_pool=((2, 60), (5, 120), (10, 120)), description='滚动方差比（Lo-MacKinlay）= Var(k 期滚动和)/(k×Var(1 期值)): 1=随机游走, >1 趋势/动量, <1 反转/均值回归。输入必须为收益/差分序列。'),
     'vol_ratio': dict(slots=(('short', 'int', None, None, (5,), False), ('long', 'int', None, None, (20,), False)), func='_feature_vol_ratio', category='momentum', data_args=1, data_vars=('VOLUME',), param_pool=((5, 20),), description='量比 = 短期均量 / 长期均量（默认 5/20）。用途：放量/缩量识别。'),
     'wilder_smooth': dict(slots=(('period', 'int', None, None, (10, 20, 40, 60), False),), func='_wilder_smooth', category='trend', param_pool=(10, 20, 40, 60), description='Wilder 平滑（递归 S=(S_prev×(p−1)+x)/p，初始值 SMA）。ATR/RSI 同款平滑。'),
     # [新增] 2026-10-09 补同义关系: 与 ts_decay_linear 数值等价（无缺口全窗口 rel≤4e-13），

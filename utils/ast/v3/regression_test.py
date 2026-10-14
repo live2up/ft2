@@ -924,13 +924,15 @@ def _full_form_of(name, spec):
 
 
 def test_strict_params_shorthand_all_rejected():
-    """严格口径：**参数一律必填** —— 台账内 33 个原语的简写全拒、全参全收。
+    """严格口径：**参数一律必填** —— 台账内 36 个原语的简写全拒、全参全收。
 
     背景（实测）：v2 的 arity 闸取**内核签名** ⇒ 签名带默认值的 31~33 个原语
     可少传（落到默认值，其中 `tsf` 的 7 还落在声明池外）；v3 严格口径下
     arity **精确等于声明参数数** ⇒ 少传即报错，内核默认值不再进入 DSL 表面。
+    [更新] 2026-10-14 33 → 36：新增 pacf / variance_ratio / hurst（各带 d 默认值），
+      "简写全拒 + 全参全收"两向覆盖随之扩到 36 个原语。
     """
-    assert len(IMPL_DEFAULT_LEDGER) == 33, \
+    assert len(IMPL_DEFAULT_LEDGER) == 36, \
         f'台账规模变了（{len(IMPL_DEFAULT_LEDGER)}）—— 请同步本用例'
     n_rej = n_ok = 0
     for name in sorted(IMPL_DEFAULT_LEDGER):
@@ -946,7 +948,7 @@ def test_strict_params_shorthand_all_rejected():
             n_ok += 1
         except DSLError as e:
             raise AssertionError(f'全参形式被误拒: {full}（{e}）')
-    assert n_rej == n_ok == 33, f'拒 {n_rej} / 收 {n_ok}'
+    assert n_rej == n_ok == 36, f'拒 {n_rej} / 收 {n_ok}'
     # 对照：内核无默认值的原语，两边都拒
     for bad in ('ts_mean(CLOSE)', 'ts_std(CLOSE)', 'ts_sum(CLOSE)'):
         try:
@@ -1102,7 +1104,10 @@ def test_strict_audit_ledger_and_domain():
     # ② 台账锁死：实测集合 ≡ 台账集合
     issues = check_impl_default_ledger()
     assert issues == [], f'内核默认值台账不一致: {issues}'
-    assert len(IMPL_DEFAULT_LEDGER) == 33, '台账规模变了（请同步文档与用例）'
+    # [更新] 2026-10-14 33 → 36：新增第一梯队诊断类结构量 pacf / variance_ratio / hurst
+    #   （各带内核签名默认值 `d`，属"实现便利"）⇒ 台账同步 36 原语 / 42 槽。
+    #   本哨兵按设计在此处变红并强制同步（改动动机见 core/declarations.py 同名段注释）。
+    assert len(IMPL_DEFAULT_LEDGER) == 36, '台账规模变了（请同步文档与用例）'
     assert IMPL_DEFAULT_LEDGER['macd'] == ('fast', 'slow', 'signal')
     assert IMPL_DEFAULT_LEDGER['cs_quantile'] == ('q', 'interpolation')
     # ③ 域一致性：全表 0 违规，且 tsf 的声明池已确认

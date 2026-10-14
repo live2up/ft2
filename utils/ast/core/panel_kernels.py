@@ -61,6 +61,13 @@ EXEC_CLASS = {
     'bb_width': 'E2',
     'ts_ar_resid': 'E2',                 # 纯 Python lstsq 逐窗循环
     'granger_f': 'E2',                   # diagnostic + scipy 惰性导入
+    # [新增] 2026-10-14 第一梯队结构量（pacf / variance_ratio / hurst）：
+    #   纯 numba 内核、理论上可进 VM，但按"**诊断类一律 E2**"的现状统一登记，
+    #   与 granger_f 同段 —— 理由: ① 诊断原语以人工/分析层调用为主，不需要
+    #   VM 提速；② 进 VM 需在 _E1_KERNELS 分发器补入口并逐位对拍，收益为负
+    #   （面板场景逐列即可，单标的 N=1 无差别）。漏登记会让
+    #   test_panel_exec_class_complete 完备性守卫变红。
+    'pacf': 'E2', 'variance_ratio': 'E2', 'hurst': 'E2',
     # ── cs 截面（6；2D 内核 + hoist，不经 VM）──
     'cs_rank': 'cs', 'cs_zscore': 'cs', 'cs_scale': 'cs',
     'cs_winsorize': 'cs', 'cs_quantile': 'cs', 'cs_normalize': 'cs',

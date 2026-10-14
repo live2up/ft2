@@ -576,6 +576,10 @@ def check_impl_default_in_domain(name: str, *, func=None, decl_slots=None,
 #       cs_scale.scale=1.0 / cs_winsorize.std=4.0 / signed_power.exponent=2.0）；
 #     · 2 个 enum 默认（cs_normalize.use_std=False / cs_quantile.interpolation
 #       ='linear'）。
+#   [更新] 2026-10-14：**36 个原语 / 42 个槽** —— 新增第一梯队诊断类结构量
+#     pacf / variance_ratio / hurst（各 1 个"池类窗口"默认值 d）⇒ 构成变为
+#     35 池类 / 5 语义标准值 / 2 enum（比例不变）。回归哨兵同步见
+#     regression_test.test_strict_audit_ledger_and_domain。
 IMPL_DEFAULT_LEDGER: Dict[str, Tuple[str, ...]] = {
     'adx': ('period',),
     'amt_ratio': ('short', 'long'),
@@ -594,11 +598,16 @@ IMPL_DEFAULT_LEDGER: Dict[str, Tuple[str, ...]] = {
     'expanding_percentile': ('min_p',),
     'expanding_std': ('min_p',),
     'granger_f': ('d', 'lag'),
+    # [新增] 2026-10-14 第一梯队结构量（pacf / variance_ratio / hurst）：
+    #   三者的 d 在**内核签名**里带默认值（独立直调便利），DSL 侧仍参数一律必填
+    #   （声明不带 default）。登记依据见本台账表头 ① ② 两条。
+    'hurst': ('d',),
     'hv': ('period',),
     'kama': ('period',),
     'linearreg': ('period',),
     'macd': ('fast', 'slow', 'signal'),
     'natr': ('period',),
+    'pacf': ('d',),
     'persist': ('n',),
     'rsi': ('period',),
     'signed_power': ('exponent',),
@@ -608,6 +617,7 @@ IMPL_DEFAULT_LEDGER: Dict[str, Tuple[str, ...]] = {
     'ts_quantile': ('p',),
     'tsf': ('period',),
     'var': ('period',),
+    'variance_ratio': ('d',),
     'vol_ratio': ('short', 'long'),
     'wma': ('period',),
 }
