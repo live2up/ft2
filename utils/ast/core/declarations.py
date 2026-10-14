@@ -21,9 +21,10 @@ utils/ast/core/declarations.py — 原语声明数据（纯数据，零引擎依
               granger_f 死文本即教训）
 =============================================================================
 【二】数据功能说明
-  DECLARATIONS           91 条原语声明, dict[name → dict]:
-                         [更新] 2026-10-14：88 → 91（新增第一梯队诊断类结构量
-                         pacf / variance_ratio / hurst，见文件末 names 排序段）
+  DECLARATIONS           93 条原语声明, dict[name → dict]:
+                         [更新] 2026-10-14：88 → 93（两批诊断类原语同日落地：
+                         第一梯队结构量 pacf / variance_ratio / hurst +
+                         第二梯队信息论依赖量 mutual_info / transfer_entropy）
     slots          标量槽显式声明 —— 2026-10-05 S1-1 起为**唯一真相**
                    （不再从 param_pool 反推）。两种写法（等价，新代码用 dict）：
                      ① 旧 6 元组 (name, kind, min, max, pool, hard) —— 兼容期保留
@@ -133,6 +134,8 @@ DECLARATIONS = {
     'macd': dict(slots=(('fast', 'int', None, None, (12,), False), ('slow', 'int', None, None, (26,), False), ('signal', 'int', None, None, (9,), False)), func='_feature_macd', category='momentum', param_pool=((12, 26, 9),), description='MACD 柱 = 2 × (DIF − DEA)（非 DIF 本身）。用途：动量加速/衰竭。'),
     'max': dict(slots=(), func='safe_max', category='math', data_args=2, description='逐元素取大者（双参数）。'),
     'min': dict(slots=(), func='safe_min', category='math', data_args=2, description='逐元素取小者（双参数）。'),
+    # [新增] 2026-10-14 第二梯队"信息论依赖量"（诊断隔离，见 ft2优化方案.md §P1·GP）。
+    'mutual_info': dict(slots=(('d', 'int', None, None, (120, 250), False), ('bins', 'int', 3, None, (5, 8), False)), func='mutual_info', category='diagnostic', data_args=2, param_pool=((120, 5), (250, 5), (120, 8)), description='滚动分箱互信息 MI(X;Y)（秩分箱=等频，单位 nats）: 0=窗口内条件独立, 越大依赖越强。⚠️有有限样本正偏差（独立变量亦>0）⇒ 必须与置换基准比较; 稀疏硬闸=有效配对<2×bins² 返回 NaN。与 ts_corr 分工: 后者只测线性同期关系。'),
     'natr': dict(slots=(('period', 'int', None, None, (5, 14), False),), func='_feature_natr', category='volatility', data_args=3, data_vars=('HIGH', 'LOW', 'CLOSE'), param_pool=(5, 14), description='归一化 ATR = ATR/收盘价。用途：跨标的可比的波动率。'),
     'neg': dict(slots=(), func='safe_neg', category='math', description='取负 −x（方向反转）。'),
     'p4': dict(slots=(), func='safe_p4', category='math', description='exp(−x⁴)：平顶陡降，对微小变化不敏感（比 gauss 更"方"）。'),
@@ -154,6 +157,7 @@ DECLARATIONS = {
     'square_sigmoid': dict(slots=(), func='safe_square_sigmoid', category='math', description='x²/(1+x²)：倒钟形（谷在 0，越极端越接近 1）。'),
     'stddev': dict(slots=(('period', 'int', None, None, (10, 20, 40, 60), False),), func='_feature_stddev', category='volatility', param_pool=(10, 20, 40, 60), description='滚动标准差（talib 对齐版）。'),
     'tanh': dict(slots=(), func='safe_tanh', category='math', description='双曲正切，值域 (−1,1)。'),
+    'transfer_entropy': dict(slots=(('lag', 'int', None, None, (1, 5), False), ('d', 'int', None, None, (120, 250), False), ('bins', 'int', 3, None, (4, 5), False)), func='transfer_entropy', category='diagnostic', data_args=2, param_pool=((1, 250, 4), (1, 120, 4), (5, 250, 4)), description='滚动转移熵 TE(x→y)=I(y_t;x_{t-lag}|y_{t-lag})（秩分箱, nats）: x 的过去对 y 未来在 y 自身历史之外的增量信息。⚠️三维分箱稀疏风险大（建议 bins≤5、d≥250；有效三元组<2×bins³ 返回 NaN）; 仅需滞后依赖时优先用 mutual_info(ts_delay(x,lag), y, d, bins)。'),
     'trima': dict(slots=(('period', 'int', None, None, (20, 40, 60), False),), func='_feature_trima', category='trend', param_pool=(20, 40, 60), description='三角移动平均（双重 SMA，比 SMA 更平滑）。'),
     'ts_ar_resid': dict(slots=(('order', 'int', None, None, (3, 5, 10), False),), func='ts_ar_resid', category='relation', param_pool=(3, 5, 10), description='AR(p) 自回归残差 (order 决定阶数 p, 默认 5; 窗口自动推导)。用途：剔除自身惯用模式后的"新信息"。'),
     'ts_argmax': dict(slots=(('d', 'int', None, None, (10, 20, 40, 60), False),), func='ts_argmax', category='location', param_pool=(10, 20, 40, 60), description='窗口内最大值距今的期数（0=当前即峰）。用途：距峰天数。'),

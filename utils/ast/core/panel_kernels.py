@@ -68,6 +68,10 @@ EXEC_CLASS = {
     #   （面板场景逐列即可，单标的 N=1 无差别）。漏登记会让
     #   test_panel_exec_class_complete 完备性守卫变红。
     'pacf': 'E2', 'variance_ratio': 'E2', 'hurst': 'E2',
+    # [新增] 2026-10-14 第二梯队信息论依赖量（mutual_info / transfer_entropy）：
+    #   同为诊断类 ⇒ 同段登记 E2（理由同上一条；两者的秩分箱需逐窗 O(d log d)
+    #   排序，本就不适合 VM 的列块批处理形态）。
+    'mutual_info': 'E2', 'transfer_entropy': 'E2',
     # ── cs 截面（6；2D 内核 + hoist，不经 VM）──
     'cs_rank': 'cs', 'cs_zscore': 'cs', 'cs_scale': 'cs',
     'cs_winsorize': 'cs', 'cs_quantile': 'cs', 'cs_normalize': 'cs',

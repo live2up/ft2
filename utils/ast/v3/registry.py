@@ -576,10 +576,11 @@ def check_impl_default_in_domain(name: str, *, func=None, decl_slots=None,
 #       cs_scale.scale=1.0 / cs_winsorize.std=4.0 / signed_power.exponent=2.0）；
 #     · 2 个 enum 默认（cs_normalize.use_std=False / cs_quantile.interpolation
 #       ='linear'）。
-#   [更新] 2026-10-14：**36 个原语 / 42 个槽** —— 新增第一梯队诊断类结构量
-#     pacf / variance_ratio / hurst（各 1 个"池类窗口"默认值 d）⇒ 构成变为
-#     35 池类 / 5 语义标准值 / 2 enum（比例不变）。回归哨兵同步见
-#     regression_test.test_strict_audit_ledger_and_domain。
+#   [更新] 2026-10-14：**38 个原语 / 46 个槽** —— 两批诊断类原语同日落地：
+#     ① 第一梯队结构量 pacf / variance_ratio / hurst（各 1 个默认值 d）；
+#     ② 第二梯队信息论依赖量 mutual_info / transfer_entropy（各 2 个：d + bins）。
+#     ⇒ 构成变为 39 池类 / 5 语义标准值 / 2 enum（比例不变）。
+#     回归哨兵同步见 regression_test.test_strict_audit_ledger_and_domain。
 IMPL_DEFAULT_LEDGER: Dict[str, Tuple[str, ...]] = {
     'adx': ('period',),
     'amt_ratio': ('short', 'long'),
@@ -606,12 +607,14 @@ IMPL_DEFAULT_LEDGER: Dict[str, Tuple[str, ...]] = {
     'kama': ('period',),
     'linearreg': ('period',),
     'macd': ('fast', 'slow', 'signal'),
+    'mutual_info': ('d', 'bins'),
     'natr': ('period',),
     'pacf': ('d',),
     'persist': ('n',),
     'rsi': ('period',),
     'signed_power': ('exponent',),
     'stddev': ('period',),
+    'transfer_entropy': ('d', 'bins'),
     'trima': ('period',),
     'ts_ar_resid': ('order',),
     'ts_quantile': ('p',),

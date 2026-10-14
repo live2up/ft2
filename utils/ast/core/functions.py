@@ -2789,6 +2789,265 @@ def hurst(x, d=128):
     return _hurst_core(x, _validate_window(d, 'hurst'))
 
 
+# ============================================================
+# [新增] 2026-10-14 第二梯队"信息论依赖量"（diagnostic — 不进 GP/MCTS 池）
+# ------------------------------------------------------------
+# 目的: 补齐"非线性依赖"诊断缺口 —— ts_corr 只覆盖**线性同期**关系，
+#       MI 捕捉任意（含非单调、倒 U）依赖，TE 捕捉**有向**（条件化）信息流。
+#
+# 三条设计决策（一次定死 —— 原语不换代）:
+#   ① **秩分箱（等频）而非等宽**: 金融收益重尾，等宽分箱会把绝大多数点挤进少数
+#      箱、被极值主导 ⇒ 出现"看似有信息"的假象。秩分箱对单调变换不变（忠实于
+#      MI 定义），代价是每窗 O(d log d) 排序（实测成本见各自包装层说明）。
+#   ② **稀疏硬闸**: 有效样本 < 2×箱数 时直接 NaN，不返回低置信估计 ——
+#      分箱 MI/TE 的有限样本**正偏差**随箱数上升、随样本下降，宁可显式 NaN
+#      （红线2），不可静默给有偏值。此闸使小窗口自动不适用。
+#   ③ **只出统计量、不做偏差校正**: 原始值 + description 写明偏差与基准用法；
+#      置换基准/校正属分析层（体检矩阵的"互信息 + 置换检验"即该位置）。
+#
+# 单位: **nats**（自然对数；与 sklearn.mutual_info_* 同单位，便于对照）。
+# 定位: diagnostic（DSL 可调 / 可独立直调，不进 GP/MCTS 默认搜索池）。
+# 独立调用: 同第一梯队 —— 纯函数可直调，包装层带 1D + 等长守卫。
+# ============================================================
+
+def _check_1d_pair(name, x, y):
+    """双序列原语共用守卫（1D + 等长）。
+
+    独立直调场景下 2D 误传必须给明确报错（numba TypingError 长堆栈不友好，
+    见第一梯队段落头注释的同条理由）。
+    """
+    if x.ndim != 1 or y.ndim != 1:
+        raise ValueError(
+            f"{name} 只接受 1D 数组, 收到 x.ndim={x.ndim}, y.ndim={y.ndim}。"
+            f"2D 面板需逐列调用。"
+        )
+    if x.shape[0] != y.shape[0]:
+        raise ValueError(
+            f"{name} 需要等长序列, 收到 len(x)={x.shape[0]}, len(y)={y.shape[0]}"
+        )
+
+
+@njit(cache=True)
+def _mutual_info_core(x, y, d, bins):
+    """滚动分箱互信息 MI(X;Y)（秩分箱, 单位 nats）。
+
+    算法: 窗口内取同期有效配对 → x/y 各自**秩变换** → 等频分箱 bins×bins
+          → 联合/边缘直方图 → MI = Σ p·ln(p / (p_x·p_y))。
+    返回: [0, ∞)（理论非负；有限样本有正偏差，值可能略偏大）;
+          有效配对 < 2×bins²（稀疏硬闸）→ NaN
+    [新增] 2026-10-14 第二梯队诊断原语
+    """
+    n = len(x)
+    r = np.full(n, np.nan)
+    nbin = bins * bins
+    joint = np.zeros(nbin)
+    px = np.zeros(bins)
+    py = np.zeros(bins)
+    vx = np.zeros(d)
+    vy = np.zeros(d)
+    rx = np.zeros(d)
+    ry = np.zeros(d)
+    for i in range(d - 1, n):
+        cnt = 0
+        for j in range(i - d + 1, i + 1):
+            a = x[j]
+            b = y[j]
+            if not (np.isnan(a) or np.isnan(b)):
+                vx[cnt] = a
+                vy[cnt] = b
+                cnt += 1
+        if cnt < 2 * nbin:
+            continue
+        ox = np.argsort(vx[:cnt])
+        oy = np.argsort(vy[:cnt])
+        for k in range(cnt):
+            rx[ox[k]] = k
+            ry[oy[k]] = k
+        for k in range(nbin):
+            joint[k] = 0.0
+        for k in range(bins):
+            px[k] = 0.0
+            py[k] = 0.0
+        for k in range(cnt):
+            bx = int(rx[k]) * bins // cnt
+            if bx >= bins:
+                bx = bins - 1
+            by = int(ry[k]) * bins // cnt
+            if by >= bins:
+                by = bins - 1
+            joint[bx * bins + by] += 1.0
+            px[bx] += 1.0
+            py[by] += 1.0
+        mi = 0.0
+        for a in range(bins):
+            if px[a] <= 0.0:
+                continue
+            pxa = px[a] / cnt
+            for b in range(bins):
+                jc = joint[a * bins + b]
+                if jc <= 0.0:
+                    continue
+                mi += (jc / cnt) * np.log((jc / cnt) / (pxa * (py[b] / cnt)))
+        r[i] = mi
+    return r
+
+
+@njit(cache=True)
+def _transfer_entropy_core(x, y, lag, d, bins):
+    """滚动转移熵 TE(x→y) = I(y_t ; x_{t-lag} | y_{t-lag})（秩分箱, 单位 nats）。
+
+    算法: 窗口内取"三元组有效"的 j（y[j]、x[j-lag]、y[j-lag] 全非 NaN）
+          → 三者各自秩变换 → 等频分箱 → 三维直方图 h3
+          → 边缘化得 h1(y_lag) / h2(y_t, y_lag) / h2(x_lag, y_lag)
+          → TE = Σ (h3/n)·ln[ h3·h1 / (h2_xy·h2_yy) ]。
+    返回: [0, ∞)（理论非负）; 有效三元组 < 2×bins³（稀疏硬闸）→ NaN
+    [新增] 2026-10-14 第二梯队诊断原语（bins ≤ 5 建议，见包装层说明）
+    """
+    n = len(x)
+    r = np.full(n, np.nan)
+    n3 = bins * bins * bins
+    h3 = np.zeros(n3)
+    h1y = np.zeros(bins)
+    h2yy = np.zeros(bins * bins)
+    h2xy = np.zeros(bins * bins)
+    vt = np.zeros(d)
+    vxx = np.zeros(d)
+    vyy = np.zeros(d)
+    rt = np.zeros(d)
+    rxx = np.zeros(d)
+    ryy = np.zeros(d)
+    for i in range(d - 1, n):
+        cnt = 0
+        for j in range(i - d + 1, i + 1):
+            k = j - lag
+            if k < 0:
+                continue
+            a = y[j]
+            b = x[k]
+            c = y[k]
+            if np.isnan(a) or np.isnan(b) or np.isnan(c):
+                continue
+            vt[cnt] = a
+            vxx[cnt] = b
+            vyy[cnt] = c
+            cnt += 1
+        if cnt < 2 * n3:
+            continue
+        ot = np.argsort(vt[:cnt])
+        ox = np.argsort(vxx[:cnt])
+        oy = np.argsort(vyy[:cnt])
+        for k in range(cnt):
+            rt[ot[k]] = k
+            rxx[ox[k]] = k
+            ryy[oy[k]] = k
+        for k in range(n3):
+            h3[k] = 0.0
+        for k in range(cnt):
+            a = int(rt[k]) * bins // cnt
+            if a >= bins:
+                a = bins - 1
+            b = int(rxx[k]) * bins // cnt
+            if b >= bins:
+                b = bins - 1
+            c = int(ryy[k]) * bins // cnt
+            if c >= bins:
+                c = bins - 1
+            h3[(a * bins + b) * bins + c] += 1.0
+        for k in range(bins):
+            h1y[k] = 0.0
+        for k in range(bins * bins):
+            h2yy[k] = 0.0
+            h2xy[k] = 0.0
+        for a in range(bins):
+            for b in range(bins):
+                for c in range(bins):
+                    jc = h3[(a * bins + b) * bins + c]
+                    if jc <= 0.0:
+                        continue
+                    h2yy[a * bins + c] += jc
+                    h2xy[b * bins + c] += jc
+                    h1y[c] += jc
+        te = 0.0
+        for a in range(bins):
+            for b in range(bins):
+                for c in range(bins):
+                    jc = h3[(a * bins + b) * bins + c]
+                    if jc <= 0.0:
+                        continue
+                    den = h2xy[b * bins + c] * h2yy[a * bins + c]
+                    if den > 0.0:
+                        te += (jc / cnt) * np.log(jc * h1y[c] / den)
+        r[i] = te
+    return r
+
+
+def mutual_info(x, y, d=120, bins=5):
+    """滚动分箱互信息 MI(X;Y)（秩分箱、等频，单位 nats）。
+
+    [新增] 2026-10-14 第二梯队诊断原语（diagnostic 分类 —— DSL 可调、可独立
+    直调，不进 GP/MCTS 默认搜索池）。
+
+    读法: MI=0 ⇒ 当前窗口内两者条件独立；越大依赖越强（nats）。
+    **必须与置换基准比较** —— 分箱 MI 有有限样本正偏差（独立变量也给出 >0 的
+    值，偏差随 bins 增大、随样本减少），孤立看绝对值会系统性高估依赖。
+    稀疏硬闸: 有效配对 < 2×bins² 直接 NaN（bins=5 ⇒ ≥50 点；bins=8 ⇒ ≥128 点）
+    ⇒ 小窗口请减小 bins 或加大 d。
+
+    与既有原语分工: `ts_corr` 只测线性同期关系；MI 捕捉任意（含非单调、倒 U）
+    依赖，代价是估计方差大、需要更大窗口。
+
+    用法:
+        mutual_info(CLOSE, VOLUME, 120, 5)                        # 价量依赖
+        mutual_info(abs(ts_roc(CLOSE, 1)), VOLUME, 250, 5)        # 波动 vs 量
+        mutual_info(ts_delay(VOLUME, 5), ts_roc(CLOSE, 1), 120, 5)  # 滞后 MI（TE 的稳健替代）
+    """
+    x = np.asarray(x, dtype=float)
+    y = np.asarray(y, dtype=float)
+    _check_1d_pair('mutual_info', x, y)
+    b = _validate_window(bins, 'mutual_info')
+    if b < 3:
+        raise ValueError(
+            f"分箱数 bins={b} 无效, 必须 >= 3（函数: mutual_info; "
+            f"bins=2 退化为粗二分、噪声主导）"
+        )
+    return _mutual_info_core(x, y, _validate_window(d, 'mutual_info'), b)
+
+
+def transfer_entropy(x, y, lag, d=250, bins=4):
+    """滚动转移熵 TE(x→y) = I(y_t ; x_{t-lag} | y_{t-lag})（秩分箱, nats）。
+
+    [新增] 2026-10-14 第二梯队诊断原语（diagnostic 分类 —— DSL 可调、可独立
+    直调，不进 GP/MCTS 默认搜索池）。
+
+    读法: TE=0 ⇒ x 的过去对 y 的未来无增量信息（在 y 自身历史之外）；
+    越大说明"x→y 的方向性信息流"越强。≥0（理论）。
+
+    ⚠️ 三维分箱的**稀疏风险**远大于 MI（bins=4 ⇒ 64 格；bins=5 ⇒ 125 格）:
+      · 稀疏硬闸 = 有效三元组 < 2×bins³（bins=4 ⇒ ≥128 点；bins=5 ⇒ ≥250 点）；
+      · **建议 bins ≤ 5**，且 d ≥ 250；
+      · 若只需"滞后相关/依赖"，更稳健的写法是先取
+        `mutual_info(ts_delay(x, lag), y, d, bins)`（二维、偏差小得多），
+        本原语的增量仅在"**条件化掉 y 自身历史**"这一步。
+    偏差口径与 mutual_info 相同（分箱估计有正偏差，需与置换基准比较）。
+
+    用法:
+        transfer_entropy(VOLUME, ts_roc(CLOSE, 1), 1, 250, 4)   # 量 → 收益
+        transfer_entropy(ts_roc(CLOSE, 1), VOLUME, 1, 250, 4)   # 反向对照
+    """
+    x = np.asarray(x, dtype=float)
+    y = np.asarray(y, dtype=float)
+    _check_1d_pair('transfer_entropy', x, y)
+    b = _validate_window(bins, 'transfer_entropy')
+    if b < 3:
+        raise ValueError(
+            f"分箱数 bins={b} 无效, 必须 >= 3（函数: transfer_entropy; "
+            f"三维分箱下 bins=2 的估计方差主导）"
+        )
+    return _transfer_entropy_core(
+        x, y, _validate_window(lag, 'transfer_entropy'),
+        _validate_window(d, 'transfer_entropy'), b)
+
+
 # [重构] 2026-07-15 模块九~十一 (注册/变量/用户API) 已移到 registry.py
 # functions.py 现在只保留纯原语实现 (模块一~八)
 
