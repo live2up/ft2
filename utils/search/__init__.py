@@ -66,6 +66,12 @@ from .archive import (
 from .engine_spec import SearchEngine, IndividualLike
 # [新增] 2026-10-02 评估失败可观测性（契约7 P2-35 / gp 方案提案 E′）
 from .failure_counter import FailureCounter, FAILURE_SENTINEL
+# [新增] 2026-10-12 失败结构记忆（MemoryHub 方案 B 步骤 1）：统计口径不变，
+#   失败按键归簇 + SQLite 持久化 + 影子/拦截读端；键函数注入制（消费侧组装），
+#   零引擎依赖——GP v53 / MCTS v3 各自实例化，relay 经 as_relay_dict 交换。
+from .failure_memory import (FailureCluster, FailureMemory,
+                             MemoryFailureCounter, FailureStructureFilter,
+                             default_parse_key)
 # [新增] 2026-10-05 宏 → 搜索种子生成器（方案 U1.6 路线 C；纯 stdlib，红线安全）
 from .seeds import MacroBinding, MacroSeedFactory
 
@@ -90,6 +96,9 @@ __all__ = [
     'SearchEngine', 'IndividualLike',
     # 评估失败可观测性（契约7）
     'FailureCounter', 'FAILURE_SENTINEL',
+    # 失败结构记忆（MemoryHub 方案 B 步骤 1，2026-10-12）
+    'FailureCluster', 'FailureMemory',
+    'MemoryFailureCounter', 'FailureStructureFilter', 'default_parse_key',
     # 种子生成（U1.6；零引擎依赖，宏表注入式）
     'MacroBinding', 'MacroSeedFactory',
 ]
