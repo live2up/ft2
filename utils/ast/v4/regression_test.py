@@ -911,6 +911,57 @@ def test_vm_parity_np_step_outparam_and_where():
 
 
 # ============================================================
+# 诊断原语基线锚定（diagnostic 类的"读法阈值"回归）
+# ============================================================
+
+def test_diagnostic_baselines_stable():
+    """锚定 hurst / variance_ratio 的**白噪声基线** —— 这两个原语的读法依赖
+    相对基线的偏移（不是绝对 0.5 / 1），基线一旦被实现改动带偏，使用者会系统性
+    误判（把白噪声读成均值回归或反之）。
+
+    测量协议（与 functions.hurst / functions.variance_ratio docstring 及
+    docs/原语手册.md 三处口径一致，也是文档数字的生成器）:
+      · 白噪声 = 标准正态 N(0,1)；样本 100 列 × 4000 bar；seed 固定
+      · 每列取滚动序列 warm-up 之后**全部有限值的中位数**
+      · 汇总：跨列取中位数
+    容差取 ±0.02 —— 足够容纳采样波动，又能抓住实现改动造成的系统性漂移。
+
+    [新增] 2026-10-15 随 C1/I1~I5 修复一并落地。此前 5 个诊断原语**零数值回归**
+    （regression_test 只更新了计数哨兵 33→38），所有口径声明只存在于 docstring
+    散文里；本用例把"读法阈值"变成可执行契约。
+    """
+    from utils.ast.core.functions import hurst, variance_ratio
+
+    n_cols, t_len, seed = 100, 4000, 20261015
+    wn = np.random.default_rng(seed).normal(size=(t_len, n_cols))
+
+    def col_median(fn, *args):
+        meds = []
+        for c in range(n_cols):
+            v = fn(wn[:, c], *args)
+            fin = v[np.isfinite(v)]
+            if fin.size:
+                meds.append(float(np.median(fin)))
+        return float(np.median(meds))
+
+    # ① hurst 白噪声基准（docstring / 手册: 0.635 / 0.586 / 0.560）
+    for d, expect in ((64, 0.635), (128, 0.586), (250, 0.560)):
+        got = col_median(hurst, d)
+        assert abs(got - expect) <= 0.02, (
+            f'hurst 白噪声基准漂移: d={d} 期望≈{expect} 实测 {got:.4f}'
+            f'（若为有意改动, 请重测并同步 functions.hurst docstring /'
+            f' declarations.hurst / docs/原语手册.md 三处）')
+
+    # ② variance_ratio 白噪声基线（docstring / 手册: 0.983 / 0.949 / 0.886）
+    for (k, d), expect in (((2, 60), 0.983), ((5, 120), 0.949),
+                           ((10, 120), 0.886)):
+        got = col_median(variance_ratio, k, d)
+        assert abs(got - expect) <= 0.02, (
+            f'variance_ratio 白噪声基线漂移: (k={k}, d={d}) 期望≈{expect}'
+            f' 实测 {got:.4f}（同步三处文档）')
+
+
+# ============================================================
 # main 入口（与 pytest 双兼容）
 # ============================================================
 
