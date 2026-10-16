@@ -40,6 +40,12 @@ from signals.v5 import SigEngine             # 直达：择时信号
 > ⚠️ `core/__init__.py` 的 `__all__` 共 10 项，**不含 `VectorBacktester`**（它在 `core/backtest.py`）。
 > 写 `from core import VectorBacktester` 会 ImportError。
 
+### 1.1 费率口径 · 两档制（2026-09-04 定稿）
+
+- **检验档（默认）**：零费、与探索同口径 —— 用于**复现对照**：SR 对不上 = 信号翻译/口径 bug，而不是成本问题。
+- **成本档（按需）**：显式 `set_fee_config` 测抗费率 —— **指数回测用 ETF 档（万3 免印花）**；股票档（万3 + 千1 印花）仅个股用。`Δ = 零费 − 含费` 即水分（高换手 = 高水分）。
+- **禁止两档混在一列对比**（混淆 bug 与成本）；对外结论必须标注口径档位。
+
 ---
 
 ## 二、基础引擎 Backtester（full / fast 共用的事件驱动载体）
@@ -361,7 +367,7 @@ analyzer.to_notebook("策略 vs 基准")
 
 ---
 
-## 七、常见坑（Top 12）
+## 七、常见坑（Top 13）
 
 | # | 坑 | 正确做法 |
 |:-:|---|---|
@@ -377,6 +383,7 @@ analyzer.to_notebook("策略 vs 基准")
 | 10 | `from core import VectorBacktester` ImportError | 未导出到顶层，用 `from core.backtest import VectorBacktester` |
 | 11 | `max_drawdown()` 格式化报 TypeError | 返回三元组，见 §6.2 说明 |
 | 12 | `SigEngine.backtest(..., allow_short=...)` 报 TypeError | `allow_short` 已于 2026-09-21 删除：信号统一三态（±1/0），原单边多头 ≡ `signal.clip(lower=0)`（见 §五） |
+| 13 | **期货手续费漏乘合约乘数 → 费率≈0（静默）** | 只传 `commission_rate` 走默认分支 = 价格×数量×费率，**漏乘 multiplier**（实测名义差 300 倍）。期货正确路径：`set_fee_config({'per_symbol': {sym: {'commission_mode': 'per_value', 'commission_rate': FEE}}})`（按 价格×乘数×数量 名义额计费，源码 `core/account.py::_calc_future_commission`）。历史期货回测若未走 `per_value`，费率项应视为≈0、结论需复核 |
 
 ---
 

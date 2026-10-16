@@ -138,3 +138,4 @@ _2026-09-21 逐技能评估：ft2-factor 契约7/weights 换代与 utils/validat
 _2026-10-08 引擎换代对齐：AST v4 / GP v53 转主线（v3 / v52b 转维护）—— 导航路由与版本表、ft2-factor §三 由 v51 换到 v53_
 _2026-10-08 MCTS v3 建成转正（AST v4 原生、组件可替换；v2 转维护）—— ft2-factor §四换 v3、契约7 验证侧口径、版本表_
 _2026-10-08 跨机同步规约：VerySync 只同步维护源、`~/.workbuddy/skills/` 不可跨机的残留清单 · 模板脚本调用改三 shell 写法并去掉解释器硬编码 · 新增 `SYNC_AUDIT.md` 与 `check_env.py`_
+_2026-10-16 自 CodeBuddy 旧记忆层迁移回灌：ft2-backtest 补「期货手续费漏乘乘数」坑 #13 与「两档费率口径」§1.1_
