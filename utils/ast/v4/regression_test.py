@@ -646,6 +646,28 @@ def test_operator_declaration_single_source():
                                         | set(ir.CMP_NAMES))
 
 
+def test_panel_vm_operator_coverage():
+    """panel VM 的算子覆盖必须**显式完备**（含 `_VM_UNSUPPORTED` 登记）。
+
+    [新增] 2026-10-21：VM 是第二求值器，自带 `_OP_BIN` / `_OP_UNARY` 算子表；
+    此前没有任何用例锁"新增算子是否掉出快路径"。判据三条：
+      ① 覆盖集 ∪ 显式未支持集 == 声明集（漏一个即红）
+      ② 两集不相交（不能既支持又登记为不支持）
+      ③ 登记项**真的不适配**（防登记过期：哪天 VM 支持了却不删登记）
+    """
+    from utils.ast.v4 import ir, panel_vm
+    declared = (set(ir.BINOP_NAMES) | set(ir.UNARY_NAMES) | set(ir.CMP_NAMES))
+    covered = set(panel_vm._OP_BIN) | set(panel_vm._OP_UNARY)
+    unsupported = set(panel_vm._VM_UNSUPPORTED)
+
+    assert covered | unsupported == declared, (
+        f'VM 漏算子: {sorted(declared - covered - unsupported)}')
+    assert not (covered & unsupported), sorted(covered & unsupported)
+    # ③ 登记项必须真的不适配（当前唯一登记 = __op_invert）
+    assert panel_vm.build_program(v4.parse_expression('~CLOSE')) is None, \
+        '`__op_invert` 登记为 VM 不适配，但 build_program 却适配了'
+
+
 def test_roundtrip_structure_lossless_signed_literals_boolop_ifexp():
     """「打印 → 回收」必须**结构无损**（`same(t, parse(expr_str(t)))`）。
 

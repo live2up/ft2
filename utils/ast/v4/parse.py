@@ -43,7 +43,7 @@ from .registry import (
 #   名字；唯一消费者 spec.py 改直用 ir.depth / ir.node_count，外部引用这两个
 #   名的模块全部走 v3（gp/v52·v52b·utils/llm·AI_tez），互不影响。
 __all__ = ['parse_expression', 'get_variables', 'get_functions',
-           '_substitute', '_expand_macro', '_static_numeric_ir']
+           'expand_macro', '_substitute']
 
 DEFAULT_MAX_DEPTH = 30
 DEFAULT_MAX_NODES = 500
@@ -83,9 +83,9 @@ _AST_CMP = {ast.Eq: '__op_eq', ast.NotEq: '__op_ne', ast.Lt: '__op_lt',
 # 静态字面量求值（ast 口径；与 v3 _static_numeric 同语义）
 # ============================================================
 
-# [调整] 2026-10-08 改名 _static_numeric → _static_numeric_ast：与
-#   _static_numeric_ir 对称（口径后缀成对；同文件 _ast_depth/_ast_node_count
-#   已带 ast 前缀）。v4 命名独立于 v3（用户拍板）。私有名，仅本文件 3 处。
+# [调整] 2026-10-08 改名 _static_numeric → _static_numeric_ast（ast 口径）。
+# [搬移] 2026-10-21：原 IR 侧的 `_static_numeric_ir` 移入 `ir.static_numeric`
+#   —— 它只依赖 IR 常量，却被 compile 私有跨模块导入；移到 ir 后依赖方向归位。
 def _static_numeric_ast(node: ast.AST) -> Optional[float]:
     if isinstance(node, ast.Constant):
         return node.value if isinstance(node.value, (int, float)) else None
@@ -94,14 +94,6 @@ def _static_numeric_ast(node: ast.AST) -> Optional[float]:
         if v is None:
             return None
         return (+v) if isinstance(node.op, ast.UAdd) else (-v)
-    return None
-
-
-def _static_numeric_ir(node: Node) -> Optional[float]:
-    """IR 口径静态数值（Const 数值；bool 不算——与 v3 Constant 口径一致）。"""
-    if isinstance(node, Const) and isinstance(node.value, (int, float)) \
-            and not isinstance(node.value, bool):
-        return float(node.value)
     return None
 
 
@@ -446,8 +438,14 @@ def _substitute(node: Node, binding: Dict[str, Node]) -> Node:
     return node
 
 
-def _expand_macro(node: Call) -> Node:
-    """宏 Call → 展开式 IR（非宏原样返回；signature 按展开式算键用）。"""
+def expand_macro(node: Call) -> Node:
+    """宏 Call → 展开式 IR（非宏原样返回）。
+
+    [公开] 2026-10-21：宏展开是 parse / signature / compile / panel_vm **四个模块
+    共用的核心语义**，原以 `_expand_macro` 私有名被三方跨模块直取（隐式契约）。
+    现提升为 parse 的**公开内部契约**（不进 v4 顶层 CONTRACT_CALLS，避免动冻结
+    名单）：调用方一律 `from .parse import expand_macro`。
+    """
     spec = CALLABLES.get(node.name)
     if spec is None or not spec.is_macro:
         return node

@@ -31,8 +31,9 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 import numpy as np
 
 from .errors import DSLError, DSLSecurityError
-from .ir import Node, Var, Const, Call, Hole, IF_NAME, BOOL_NAMES, OPERATORS
-from .parse import _static_numeric_ir, get_variables
+from .ir import (Node, Var, Const, Call, Hole, IF_NAME, BOOL_NAMES,
+                 OPERATORS, static_numeric)
+from .parse import get_variables
 from .registry import CALLABLES, SAFE_CONSTANTS, validate_slot
 
 __all__ = ['evaluate', 'eval_panel', 'compile_expr', 'cross_sectional_rank',
@@ -189,12 +190,12 @@ def _build_call(node: Call) -> Closure:
 
     宏在此展开（IR 纯函数替换，三层同源——与 signature 共用 parse._substitute）。
     """
-    from .parse import _expand_macro
+    from .parse import expand_macro
     spec = CALLABLES.get(node.name)
     if spec is None:
         raise DSLSecurityError(f"未注册的函数: '{node.name}'")
     if spec.is_macro:
-        return _build(_expand_macro(node))
+        return _build(expand_macro(node))
 
     arg_fns = [_build(a) for a in node.args]
     fn = spec.func
@@ -205,7 +206,7 @@ def _build_call(node: Call) -> Closure:
     n_declared = spec.data_args + len(spec.slots)
     for i in range(spec.data_args, n_declared):
         if i < len(node.args):
-            if _static_numeric_ir(node.args[i]) is None:
+            if static_numeric(node.args[i]) is None:
                 slot = spec.slots[i - spec.data_args]
                 dyn_pos.append((i - spec.data_args, slot, slot.name))
 

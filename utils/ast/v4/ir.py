@@ -24,7 +24,7 @@ Call（名字见 OPERATORS 元数据），printer 打印时按优先级还原中
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Iterator, Tuple
+from typing import Iterator, Optional, Tuple
 
 __all__ = [
     'Node', 'Var', 'Const', 'Call', 'Hole',
@@ -32,6 +32,7 @@ __all__ = [
     'BINOP_NAMES', 'UNARY_NAMES', 'CMP_NAMES', 'BOOL_NAMES', 'IF_NAME',
     'COMMUTATIVE_OPS', 'PRECEDENCE', 'is_operator',
     'walk', 'walk_opaque_macros', 'children', 'depth', 'node_count', 'same',
+    'py_scalar', 'static_numeric',
 ]
 
 # ── 算子元数据（D2-b=① 归约后的 Call 名字空间）────────────────────
@@ -145,7 +146,7 @@ class Var(Node):
         return self._hash
 
 
-def _py_scalar(value):
+def py_scalar(value):
     """numpy 标量 → Python 原生标量（IR 值域归一；不 import numpy）。
 
     [新增] 2026-10-21 A3：IR 的值域承诺 = **Python 标量**（int/float/bool/str）。
@@ -172,14 +173,27 @@ class Const(Node):
     value: object  # int | float | bool | str
 
     def __post_init__(self):
-        # [修复] 2026-10-21 A3：值域归一（numpy 标量 → Python 标量），见 `_py_scalar`
-        v = _py_scalar(self.value)
+        # [修复] 2026-10-21 A3：值域归一（numpy 标量 → Python 标量），见 `py_scalar`
+        v = py_scalar(self.value)
         if v is not self.value:
             object.__setattr__(self, 'value', v)
         object.__setattr__(self, '_hash', hash(('Const', self.value)))
 
     def __hash__(self):
         return self._hash
+
+
+def static_numeric(node: Node) -> Optional[float]:
+    """IR 口径静态数值（`Const` 数值；bool 不算——与 v3 `Constant` 口径一致）。
+
+    [搬移] 2026-10-21：原 `parse._static_numeric_ir`，实际是**只依赖 IR 常量**的
+    值域事实，却被 compile 私有导入（跨模块私有引用）。移到 ir 作为公开内部契约，
+    依赖方向随之归位（compile → ir，而非 compile → parse）。
+    """
+    if isinstance(node, Const) and isinstance(node.value, (int, float)) \
+            and not isinstance(node.value, bool):
+        return float(node.value)
+    return None
 
 
 @dataclass(frozen=True)

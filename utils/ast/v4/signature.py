@@ -8,7 +8,7 @@ utils/ast/v4/signature.py — 签名原料 + 默认键（拍板 D8=①）
 结构骨架）由消费侧用原料组装（`utils/search`，C3 策略不内置）。
 
 默认键语义（v4 新键空间，与 v3 canonical_key 的**继承关系**）:
-  · 宏按**展开式**算键（parse._expand_macro，三层同源）——保住
+  · 宏按**展开式**算键（parse.expand_macro，三层同源）——保住
     `beta(...)` ≡ 其手写展开式的去重等价（v3 2026-10-05 决策延续）
   · Const 按 float 值入键（1 与 1.0 同键）；Var 大写；Call 名字 + 子键
   · 交换律算子（ir.COMMUTATIVE_OPS = add/mul/eq/ne/and/or）先递归取
@@ -22,7 +22,7 @@ from __future__ import annotations
 from typing import Dict
 
 from .ir import Node, Var, Const, Call, COMMUTATIVE_OPS, depth as _depth
-from .parse import _expand_macro
+from .parse import expand_macro
 
 __all__ = ['canonical_key', 'subtree_keys']
 
@@ -34,7 +34,7 @@ def canonical_key(node: Node) -> str:
     `add(k1,k2)`（v3 为 `(Add:k1|k2)`）；去参数/骨架等口径族不在本函数。
     """
     if isinstance(node, Call):
-        node = _expand_macro(node)             # 宏 → 展开式（纯函数）
+        node = expand_macro(node)              # 宏 → 展开式（纯函数）
     if isinstance(node, Var):
         return node.name.upper()
     if isinstance(node, Const):

@@ -14,7 +14,7 @@ utils/ast/v4/panel_vm.py — 面板 VM（compile 阶段 2 / E-c 的 v4 侧执行
     缓冲 (n_slots, B, T) 列连续布局；活性分析复用槽位（B=256 时典型
     ≤10 活槽 ⇒ MB 级内存，N=5000 面板不爆）。
   · 适配面（P1）：E0/E1 原语 + 算子 + ifelse/布尔 + Var/Const；宏先展开
-    （`parse._expand_macro` 与 compile 同源）。**E1b/E2/动态槽/裸 Const
+    （`parse.expand_macro` 与 compile 同源）。**E1b/E2/动态槽/裸 Const
     数据位/__op_invert ⇒ build 返回 None**（auto 回落 colwise，结果不变；
     force 则 DSLError——红线 2）。E2 子树提升（hoist 推广）在 P2。
 
@@ -67,6 +67,14 @@ _OP_BIN = {
 }
 _OP_UNARY = {'__op_neg': 'neg', '__op_pos': 'pos', '__op_not': 'not'}
 
+# ── VM 显式不适配的算子（不留"静默漏"）────────────────────────────────
+# [新增] 2026-10-21：完备性用例（v4 回归 `test_panel_vm_operator_coverage`）要求
+#   `_OP_BIN ∪ _OP_UNARY ∪ _VM_UNSUPPORTED == BINOP ∪ UNARY ∪ CMP`。
+# `__op_invert` = 可解析但**不可求值**的历史算子：closure 路径用 `operator.inv`，
+#   对 float 面板直接 TypeError（实测）；且无任何生产方生成它（GP/MCTS 造树只走
+#   注册原语，逻辑变异用 `__op_not`）。保留名字仅为兼容 Python 语法面，VM 不实现。
+_VM_UNSUPPORTED = frozenset({'__op_invert'})
+
 
 class Program:
     """编译产物：steps + 槽数 + 输出槽（小对象；构建 µs 级，暂不缓存）。"""
@@ -81,7 +89,7 @@ class Program:
 
 
 # ============================================================
-# 宏展开（与 compile 同源：parse._expand_macro；bottom-up 递归到无宏）
+# 宏展开（与 compile 同源：parse.expand_macro；bottom-up 递归到无宏）
 # ============================================================
 
 def _expand_all_macros(node: Node) -> Node:
@@ -91,8 +99,8 @@ def _expand_all_macros(node: Node) -> Node:
     node = Call(name=node.name, args=args)
     spec = CALLABLES.get(node.name)
     if spec is not None and spec.is_macro:
-        from .parse import _expand_macro
-        return _expand_all_macros(_expand_macro(node))
+        from .parse import expand_macro
+        return _expand_all_macros(expand_macro(node))
     return node
 
 
