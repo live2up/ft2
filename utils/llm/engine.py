@@ -55,7 +55,8 @@ class LLMEngine:
     Args:
         evaluator: 契约3 求值器 callable(tree) -> ndarray(T,N)。
             用 factor.v6.make_evaluator(data) 构造（llm 绑 ast v3，
-            故配 v3 后端的维护层；ast v4 原生的主线入口见 factor.v61）。
+            故配 v3 后端的维护层）。[状态] 本模块**已暂停开发**（2026-10-21，
+            无实际对接方），暂不接 ast v4 / factor-v61 主力栈；重启时再换代。
         fitness: 契约3 适应度 callable.compute(panel) -> float。
             用 factor.v6.IndustryFitness(...) 构造。
         provider: 契约4 LLMProvider 实现（utils.llm.provider.make_provider）。

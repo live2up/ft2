@@ -118,7 +118,8 @@ utils/mcts/v3/ — MCTS 搜索引擎 v3（**ast v4 原生**；MCTS 主力）
   ② `utils/search/orchestrator.py` 的 `_dedup_top` 按 expression 串去重、
     `_canonicalize_key` 直取 surgery 私有名（P2-20 同族缺口，:155）——
     涉及 GP v51/v52b 键形，动它须先过兼容性闸门；
-  ③ `utils/llm` 的 IR 适配（GP 侧同样未适配）。
+  ③ `utils/llm` 的 IR 适配（GP 侧同样未适配）——〔2026-10-21〕llm 已**暂停开发**
+    （无实际对接方），本项暂缓，不随主力栈换代推进。
   relay 混跑口径：v3 与 gp/v53 同为 v4 键形可互喂；与 v52b/v51（v3 键形）
   混跑时谱系键不互通——属已知断代，登记不修。
 
