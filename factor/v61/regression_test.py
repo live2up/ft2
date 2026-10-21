@@ -180,6 +180,105 @@ def test_fac_engine_fast_mode_smoke():
 
 
 # ============================================================
+# E. 内部实现护栏（2026-10-21 复审补）
+# ============================================================
+
+def test_surgery_methods_return_factor_expression():
+    """手术面一律返回 FactorExpression（v4 父类硬编码 Expression，会丢面板语义）。"""
+    fe = FactorExpression('cs_rank(ts_roc(CLOSE, 5))')
+    sub = parse_expression('ts_mean(CLOSE, 5)')
+    outs = {'replace': fe.replace((0,), sub), 'simplify': fe.simplify()}
+    for name, out in outs.items():
+        assert type(out).__name__ == 'FactorExpression', (name, type(out).__name__)
+        assert out.evaluate(DATA).shape == (_T, _N), name
+
+
+def _panel_neg_corr(T=200, N=60, seed=3):
+    """构造与 future_returns 负相关的面板（日频 IC≈-1 ⇒ hr≈0 ⇒ 触发 IC 门控）。"""
+    rng = np.random.RandomState(seed)
+    rets = pd.DataFrame(rng.randn(T, N) * 0.01,
+                        index=pd.date_range('2022-01-01', periods=T, freq='B'))
+    panel = -rets.values + rng.randn(T, N) * 0.0005
+    return panel, rets
+
+
+def test_ic_gate_loose_branch_rejects():
+    """N>=50 宽松档：HR 过低 ⇒ ic_gate_passed=False、score=-999（此前该分支零覆盖）。"""
+    panel, rets = _panel_neg_corr(N=60)
+    fitness = IndustryFitness(future_returns=rets, returns=rets, top_n=3)
+    report = fitness.compute_report(panel)
+    assert report.meta.get('ic_gate_passed') is False, report.meta
+    assert report.score == -999.0, report.score
+
+
+def test_ic_gate_strict_branch_rejects():
+    """N>=100 严格档：|ICIR| 低于阈值 ⇒ 拒绝（此前该分支零覆盖）。"""
+    rng = np.random.RandomState(5)
+    T, N = 200, 120
+    rets = pd.DataFrame(rng.randn(T, N) * 0.01,
+                        index=pd.date_range('2022-01-01', periods=T, freq='B'))
+    panel = rng.randn(T, N)          # 纯噪声 ⇒ ICIR≈0
+    fitness = IndustryFitness(future_returns=rets, returns=rets, top_n=3)
+    report = fitness.compute_report(panel)
+    assert report.meta.get('ic_gate_passed') is False, report.meta
+    assert report.score == -999.0, report.score
+
+
+def test_evaluate_panel_strict_raises():
+    """strict=True 是"求值失败不被吞"的唯一开关（默认 False 会静默变整列 NaN）。
+
+    构造"能解析、但求值失败"的场景：丢一个 data 键（CLOSE 是注册变量，解析通过；
+    closure 取列时 KeyError）。注：语法坏表达式在 parse 期就拦，到不了这里。
+    """
+    data_missing = {k: v for k, v in DATA.items() if k != 'CLOSE'}
+    expr = FactorExpression('ts_mean(CLOSE, 5)')
+    try:
+        expr.evaluate_panel(data_missing, strict=True)
+    except Exception:
+        pass
+    else:
+        raise AssertionError('strict=True 必须抛错（求值失败不得静默判 NaN）')
+    out = expr.evaluate_panel(data_missing, strict=False)
+    assert np.isnan(out).all(), 'strict=False 应吞成整列 NaN'
+
+
+def test_future_returns_required():
+    """future_returns=None ⇒ 构造期明确报错（文档标必填，原实现静默 -999）。"""
+    try:
+        IndustryFitness(future_returns=None, returns=RETURNS, top_n=2)
+    except ValueError:
+        return
+    raise AssertionError('future_returns=None 必须在构造期报错')
+
+
+# 已知不可解析白名单（v6 时代既存缺陷；根因与修复选项见 formulas/__init__.py 头注释）
+_KNOWN_BAD_FORMULAS = {
+    'gtja_076', 'gtja_142', 'gtja_144', 'gtja_146', 'gtja_148',
+    'gtja_143', 'gtja_145', 'gtja_147', 'gtja_149', 'gtja_141',
+}
+
+
+def test_formulas_all_parse_or_known_fail():
+    """公式库全量可解析性：失败集合必须 == 已知白名单（新增坏公式会红）。"""
+    from factor.v61.formulas import (ALPHA101, ALPHA158, ALPHA191,
+                                     BASIC_FACTORS, INDUSTRY_ALPHA)
+
+    def _expr(v):
+        return v[0] if isinstance(v, (tuple, list)) else v
+
+    failed = set()
+    for lib in (ALPHA101, ALPHA191, BASIC_FACTORS, INDUSTRY_ALPHA, ALPHA158):
+        for name, val in lib.items():
+            try:
+                parse_expression(_expr(val))
+            except Exception:
+                failed.add(name)
+    assert failed == _KNOWN_BAD_FORMULAS, (
+        f'公式可解析性漂移：新增坏 {sorted(failed - _KNOWN_BAD_FORMULAS)}；'
+        f'已修复 {sorted(_KNOWN_BAD_FORMULAS - failed)} —— 修复后请从白名单移除')
+
+
+# ============================================================
 # main 入口（与 pytest 双兼容）
 # ============================================================
 

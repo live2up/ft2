@@ -17,13 +17,17 @@ FactorExpression 基于 `utils.ast.v4` 的 **Expression 门面**（v4 frozen IR�
   自省：
     variables / functions / depth / node_count / complexity / expr / canonical_key()
 
-── 与 v4 Expression 的唯一语义差异（**刻意**）────────────────────────────────
+── 与 v4 Expression 的唯一语义差异（**刻意**，对外 API 承诺）──────────────────
   v4 `Expression.evaluate(data)`   = 1D 直接求值（表达式不得含 cs_*）
   v61 `FactorExpression.evaluate()` = **2D 面板**求值（与 v6 口径逐位一致）
 
   理由：因子域的输入恒为面板 (T,N)，脚本心智是"表达式 → 面板"；
-  为保持 v6 探索脚本迁移零改动，此处覆写为面板语义并显式标注差异。
-  需要 1D/2D 自动分流时用继承来的 `evaluate_panel()`。
+  为保持 v6 探索脚本迁移零改动，覆写为面板语义。
+
+  **1D 语义退路**：需要 v4 原生 1D 直接求值时，调
+  `utils.ast.v4.evaluate(tree, data)`（本类不提供 —— 因子域恒为面板；
+  直接继承父类 `evaluate` 反而危险：它对 2D 输入在 `ts_mean`/`ts_zscore`
+  等时序原语上会崩 numba TypingError）。
 
 依赖纪律：只依赖 `utils.ast.v4` 顶层契约面（v4 是 AST 主力版；v3 已转维护）。
 """
@@ -65,10 +69,31 @@ class FactorExpression(Expression):
 
     @property
     def complexity(self) -> int:
-        """表达式复杂度（v3 命名兼容）= v4 口径节点数。"""
+        """表达式复杂度（既有脚本兼容名）= v4 口径 `node_count`。"""
         return self.node_count
 
     @classmethod
     def from_tree(cls, tree) -> 'FactorExpression':
-        """从 v4 IR 树构造（等价 `cls(tree)`，保留 v3 时代的类方法入口）。"""
+        """从 v4 IR 树构造（等价 `cls(tree)`，既有脚本兼容入口）。"""
         return cls(tree)
+
+    # ── 手术面：一律返回本类，避免"面板语义丢失" ──────────────────────
+    # [修复] v4 父类的手术方法内部硬编码 `Expression(...)`（不是 type(self)），
+    #   直接继承会让手术产物退化为父类 Expression —— 对含 ts_mean / ts_zscore
+    #   的表达式再调 `.evaluate(2D)` 会崩 numba TypingError（实测）。此处统一
+    #   以 type(self) 重新包一层，保证 `factor.v61` 的产物始终是因子域名片。
+    def replace(self, path, new, *, guard=None):
+        out = super().replace(path, new, guard=guard)
+        return None if out is None else type(self)(out.tree)
+
+    def swap(self, p1, p2) -> 'FactorExpression':
+        return type(self)(super().swap(p1, p2).tree)
+
+    def prune(self, path, terminal=None) -> 'FactorExpression':
+        return type(self)(super().prune(path, terminal).tree)
+
+    def mask(self, path, hint: str = '') -> 'FactorExpression':
+        return type(self)(super().mask(path, hint).tree)
+
+    def simplify(self) -> 'FactorExpression':
+        return type(self)(super().simplify().tree)

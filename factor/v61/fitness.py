@@ -1,9 +1,6 @@
-# [新增] 2026-10-21 自 factor/v6/fitness.py 复制建立 factor/v61（AST v4 原生评估硬件层）。
+# [新增] 2026-10-21 factor/v61（AST v4 原生评估硬件层）。
 #   本模块**零 AST 依赖**（只依赖 core 回测底层 + utils.search 契约面），
-#   故可原样平移；v6 转维护后两层各自独立演进 —— 遵守 factor 模块
-#   「禁止跨版本依赖」纪律，故此处是**独立副本**。
-#   [口径订正] 原 v6 头注释写「只依赖 core + utils.ast.v2」有误：本模块
-#   从不触碰 AST，实际依赖 utils.search.evaluator.FitnessReport（契约面）。
+#   与 factor/v6 的同名模块各自独立（遵守 factor 模块「禁止跨版本依赖」纪律）。
 """
 factor/v61/fitness.py — 行业轮动自适应适应度
 
@@ -42,10 +39,7 @@ from utils.search.evaluator import FitnessReport
 class FitnessCalculator:
     """适应度计算器基类（契约3 第二段：面板 → 标量分数）
 
-    [独立] 2026-08-17 从 factor/v5/industry_fitness.py 独立复制。
-    [重构] 2026-08-17 删 data/cost_rate，加对齐校验。
-
-    参数命名规范（factor/v61 内部统一，2026-08-17 定）:
+    参数命名规范（factor/v61 内部统一）:
       factor_values  : 因子值面板 (T,N)，契约3 中间产物（evaluator 输出 → compute 输入）
       future_returns : 未来一期收益 (T,N)，预测目标（IC 门控用）
       returns        : 当日收益 (T,N)，回测收益率（Sharpe 用）
@@ -59,6 +53,12 @@ class FitnessCalculator:
     def __init__(self, future_returns: pd.DataFrame,
                  returns: pd.DataFrame = None,
                  rebalance=None, allocator=None):
+        # [修复] 文档标"必填"但原实现允许 None（静默走 -999，IC 门控整条失效）。
+        #   改为构造期明确报错：失败点应靠近根因，而不是在几十次评估后表现为恒定 -999。
+        if future_returns is None:
+            raise ValueError(
+                'future_returns 必填 —— 它是 IC 门控与面板对齐校验（_assert_aligned）'
+                '的唯一基准；若只需 Sharpe、不测 IC，请传与面板同形的收益 DataFrame')
         self.future_returns = future_returns
         self.returns = returns
         self.rebalance = rebalance
@@ -88,9 +88,17 @@ class FitnessCalculator:
         return True
 
 
+# IC 可信度门槛（**时间维度**，与截面宽度 N 正交）：
+#   · 单日有效配对数 < 5   ⇒ 该日截面相关无统计意义，丢弃该日
+#   · 有效 IC 天数   < 30  ⇒ 整段 IC 不可信，`_ic_gate` 直接否决（返回 False）
+#     ——注意这不是"放行"：T 太短时任何 IC 门控都会失败，属于有意的保守取向。
+_MIN_PAIRS_PER_DAY = 5
+_MIN_VALID_IC_DAYS = 30
+
+
 def _compute_daily_ics(factor_values: np.ndarray, future_returns: pd.DataFrame
                        ) -> Tuple[Optional[np.ndarray], Optional[np.ndarray]]:
-    """计算日频 IC 序列 + 有效日索引"""
+    """计算日频 IC 序列 + 有效日索引（门槛见上方两个模块常量）。"""
     T = factor_values.shape[0]
     daily_ics = []
     valid_indices = []
@@ -98,13 +106,13 @@ def _compute_daily_ics(factor_values: np.ndarray, future_returns: pd.DataFrame
         fv = factor_values[t, :]
         rv = future_returns.iloc[t].values
         mask = ~np.isnan(fv) & ~np.isnan(rv)
-        if mask.sum() < 5:
+        if mask.sum() < _MIN_PAIRS_PER_DAY:
             continue
         corr = np.corrcoef(fv[mask], rv[mask])[0, 1]
         if not np.isnan(corr):
             daily_ics.append(corr)
             valid_indices.append(t)
-    if len(daily_ics) < 30:
+    if len(daily_ics) < _MIN_VALID_IC_DAYS:
         return None, None
     return np.array(daily_ics), np.array(valid_indices, dtype=int)
 
@@ -155,6 +163,12 @@ class IndustryFitness(FitnessCalculator):
             return -999.0
 
         T, N = factor_values.shape
+        # [修复] returns 比面板小 ⇒ 原实现用 [:T]/[:N] 切片会静默错配（行/列错位），
+        #   改为明确拒绝并返回 -999（与 FacEngine 失败同口径）。
+        if self.returns.shape[0] < T or self.returns.shape[1] < N:
+            logger.debug('_pipeline_sharpe: returns %s 小于面板 %s，拒绝回测',
+                         self.returns.shape, factor_values.shape)
+            return -999.0
         try:
             fv_df = pd.DataFrame(factor_values,
                                  index=self.returns.index[:T],
@@ -214,7 +228,8 @@ class IndustryFitness(FitnessCalculator):
             # IC半可信: 只卡HR(方向稳定性), 放宽ICIR
             if hr < self.min_hr:
                 return False, stats
-            if yearly_stability < 0.4:  # 更宽松
+            # 宽松档固定 0.4（**不读** min_yearly：该参数只在严格档 N>=100 生效）
+            if yearly_stability < 0.4:
                 return False, stats
         else:
             # N < 50: IC不可信, 跳过门控

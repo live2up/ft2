@@ -5,7 +5,7 @@
 """
 factor/v61/engine.py — 因子轮动回测引擎 (ft2.core 驱动)
 
-对齐 signals/v4 FacEngine 架构:
+三种模式:
   full   — Engine.run() + AccountManager.order_percent() → AccountAnalyzer (完整指标/交易记录/notebook)
   fast   — Engine.run_fast() + FastAccount.order_percent() → AccountAnalyzer (~400ms/次, 1566天5品种)
   vector — 纯矩阵向量化, 跳过事件驱动循环 → AccountAnalyzer (~50~100x 快于 full)
@@ -34,7 +34,6 @@ from core.analyzer import AccountAnalyzer
 class FacEngine:
     """因子轮动回测引擎 — ft2.core 驱动, full/fast/vector 三模式
 
-    对齐 signals/v4 FacEngine:
       - full:   AccountManager.order_percent() → AccountAnalyzer
       - fast:   FastAccount, 无 TradeRecord/snapshots
       - vector: 纯矩阵向量化, 跳过事件驱动循环
@@ -61,7 +60,7 @@ class FacEngine:
             returns: 日收益率 DataFrame (自动合成 OHLCV assets)
             top_n: 持仓品种数
             rebalance: 调仓频率 'D'/'W'/'M'/'ME'/'5D' 或 RebalanceScheduler 对象
-            mode: 'fast'/'full', 统一返回 AccountAnalyzer (接口一致)
+            mode: 'fast'/'full'/'vector', 统一返回 AccountAnalyzer (接口一致)
             initial_capital: 初始资金
             start_date: 回测起始日, None=数据首位
             bench_label: full 模式下基准标签 (自动跑 BenchHolder)
