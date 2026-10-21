@@ -71,7 +71,7 @@
 
 ### 待拍板 4 条
 
-1. `gt_score` 落位三选一：AI_yinzi（有 IndustryFitness 对照）/ AI_zeshi（买入持有基准贴论文）/ ft2/factor/v6（跨项目）
+1. `gt_score` 落位三选一：AI_yinzi（有 IndustryFitness 对照）/ AI_zeshi（买入持有基准贴论文）/ ft2/factor/v61（跨项目）
 2. 实现前是否先抓官方 GitHub 代码对照（推荐）
 3. N 口径默认：收益期数 or 交易笔数（论文=笔数）
 4. 三臂对照实验（GT-Score 臂、MDL 三臂、depth_fn 注入对照）放哪个项目跑

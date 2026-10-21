@@ -22,5 +22,5 @@ utils/mcts/ — MCTS 树搜索引擎（价值驱动的路径搜索，与 GP 互�
 
 拆分模式（对齐 utils/gp）:
   utils/mcts/v3/       ← 纯搜索算法（零评估依赖，evaluator/fitness 注入）
-  factor/v6            ← 纯评估硬件（make_evaluator_ir 收 v4 IR Node）
+  factor/v61           ← 纯评估硬件（make_evaluator 收 v4 IR Node）
 """

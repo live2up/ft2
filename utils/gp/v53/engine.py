@@ -44,8 +44,8 @@ class GPEngineV53:
     所有算法组件通过 DI 注入，可选功能通过传参启用；引擎只负责循环编排。
 
     使用示例:
-        from factor.v6 import make_evaluator, IndustryFitness
-        evaluator = make_evaluator_ir(data_dict)        # evaluator(tree: IR Node) → 面板
+        from factor.v61 import make_evaluator, IndustryFitness
+        evaluator = make_evaluator(data_dict)          # evaluator(tree: v4 IR Node) → 面板
         fitness = IndustryFitness(future_ret, returns, top_n=3)
         engine = GPEngineV53(
             evo_config=EvolutionConfig(population_size=500, generations=30),

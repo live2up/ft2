@@ -39,7 +39,7 @@ run() →  AccountManager      run_fast() → FastAccount
                                       mark() 记录净值
   → AccountAnalyzer(account)   → AccountAnalyzer(daily_assets)
 
-factor/v6  FacEngine._run_vectorized()   纯矩阵向量化, 跳过事件驱动, ~38ms/次 (73x)
+factor/v61  FacEngine._run_vectorized()   纯矩阵向量化, 跳过事件驱动, ~38ms/次 (73x)
            → AccountAnalyzer(daily_assets)
 ```
 
@@ -94,7 +94,7 @@ analyzer = engine.run_fast(FastStrategy(), start_time, end_time)
 | `fast` | `Engine.run_fast()` → `_drive_timeline` → FastAccount | 365ms | 通用策略 / 信号扫描 |
 | `vector` | `FacEngine._run_vectorized()` → 矩阵运算 | **38ms** | 因子轮动 GP / 网格初筛 |
 
-- vector 仅 `factor/v6` 提供（`v5` 同构），不经过 `_drive_timeline`，用连续权重近似（无 lot_size）；
+- vector 仅 `factor/v61` 提供（`v5` 同构），不经过 `_drive_timeline`，用连续权重近似（无 lot_size）；
   相对排序与 fast/full 一致（排名相关性 r=0.9985），适合 1000+ 因子的快速筛选
 - fast 与 full 的偏差：SR 单品种 `<1e-6` / 多品种 `<0.001`；NAV 单品种 `0` 元 / 多品种 `<0.2%`
   - [修复] 2026-10-08 sizing nav 口径统一：`order_percent` / `order_target_percent` 的手数基准改为
@@ -307,7 +307,7 @@ SigEngine.backtest(signal, data, mode='fast', engine_kwargs={'account_type': 'fu
 ```
 
 - `Backtester` 侧对应：`set_account_type` / `set_credit_config` / `set_future_config` / `register_contract`（均为 `run()` 前调用）
-- 因子轮动类入口（`factor/v6` · `pms/v1`）按"多头为主"**暂不提供**，需要时同法补（1 参数 + N 处构造点）
+- 因子轮动类入口（`factor/v61` · `pms/v1`）按"多头为主"**暂不提供**，需要时同法补（1 参数 + N 处构造点）
 - **信号语义（`SigEngine` 统一三态）**：`+1` 持多 / `-1` 持空 / `0` 空仓；连续指标信号（zscore/slope/roc…）
   由回测入口统一归一化为 `±1/0`（`np.sign` + `|sig|<1e-12` 容差），调用方无需自己 `sign`。
   **信号含 `-1` ⇒ 框架自动兜底声明合约口径 1:1**（触发条件 = 信号自证），要自定义规格/杠杆/两融走 `engine_kwargs`
@@ -523,7 +523,7 @@ nb.export_html()   # → 输出到当前脚本所在目录
 3. **引擎天然防未来** — `eob` 时间线 + `context.now` 保证每时刻只能看到 ≤当前的数据
 4. **频率无限制** — `freq` 是纯字符串 key，支持 `'1d'`/`'m10'`/`'my_signal'` 等任意自定义频率；多频数据共线推进
 5. **三种回测模式** — `full`（AccountManager，精确）/ `fast`（FastAccount，8~28x）/ `vector`（矩阵运算，73x）；
-   vector 仅 `factor/v6`（`v5` 同构）因子轮动，适合扫描 / GP 初筛
+   vector 仅 `factor/v61`（`v5` 同构）因子轮动，适合扫描 / GP 初筛
 6. **初始快照独立** — `init_snapshot(start_time 前一根真实 bar)` 作为 `snapshots[0]`，分析层零推断、零补偿
 7. **缓存实例化隔离** — `_cache`/`bar_data_set`/`account` 归 Engine 实例所有，多引擎天然隔离，无需 `account.reset()`
 8. **基准＝真实策略** — `BenchHolder` 走与主策略相同的引擎 + 数据 + 账户通道，对比结果无偏差

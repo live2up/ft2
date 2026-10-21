@@ -311,11 +311,13 @@ lib.save('./discovered/gp_round_001.json')
 lib2 = FactorLibrary.load('./discovered/gp_round_001.json')
 ```
 
-### 7. 公式库（v5/v6 双副本，历史经验资产）
+### 7. 公式库（v61/v6/v5 多副本，历史经验资产）
 
 ```python
-# v6 主线（推荐）
-from factor.v6.formulas import ALPHA101, ALPHA191, BASIC_FACTORS, INDUSTRY_ALPHA, ALPHA158
+# v61 主线（推荐）
+from factor.v61.formulas import ALPHA101, ALPHA191, BASIC_FACTORS, INDUSTRY_ALPHA, ALPHA158
+# v6 维护层（同副本）
+from factor.v6.formulas import ALPHA101, ALPHA191, BASIC_FACTORS
 # v5 冻结层（同副本）
 from factor.v5.formulas import ALPHA101, ALPHA191, BASIC_FACTORS
 

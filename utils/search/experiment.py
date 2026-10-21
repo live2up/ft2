@@ -155,9 +155,25 @@ def _register_defaults():
 
     @register_strategy('evaluator', 'factor_v6')
     def _make_factor_v6_evaluator(cfg: dict, ctx: ExperimentContext):
-        """factor.v6 make_evaluator（训练段数据闭包）。"""
+        """factor.v6 make_evaluator（训练段数据闭包）。
+
+        [口径] 2026-10-21：注册键 `factor_v6` **保留**（改名会破兼容），
+        它指向 **ast v3 后端**的评估硬件，与本工厂默认引擎（gp_v51，绑 ast v2）匹配。
+        主力栈（gp/v53 + mcts/v3，ast v4 原生）请用 `factor_v61` 策略。
+        """
         from factor.v6 import make_evaluator
         return make_evaluator(ctx.data_train)
+
+    @register_strategy('evaluator', 'factor_v61')
+    def _make_factor_v61_evaluator(cfg: dict, ctx: ExperimentContext):
+        """factor.v61 make_evaluator（训练段数据闭包）—— **ast v4 原生**。
+
+        [新增] 2026-10-21：配 gp/v53 / mcts/v3 主力栈（两引擎 evaluator 口径一致：
+        `tree: v4 IR Node → 面板`，故同一 evaluator 可喂两者）。
+        `cfg['ranked']` 可选，默认 False（原始值面板）。
+        """
+        from factor.v61 import make_evaluator
+        return make_evaluator(ctx.data_train, ranked=cfg.get('ranked', False))
 
     # ── selection (GP) ──
 

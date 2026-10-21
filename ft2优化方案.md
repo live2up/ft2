@@ -185,7 +185,7 @@
 ### 组件关系（校正版）
 
 ```
-d2/ (数据)                core/ (引擎)             signals.v5 / factor.v6 (评估硬件)
+d2/ (数据)                core/ (引擎)             signals.v5 / factor.v61 (评估硬件)
 d2.top  ─┐                Engine                  信号: Expression → SigEngine
 tushare ─┼─→ DataFrame ──→  ├ full:  AccountMgr   │      + stateful_signal  ★
 ifind   ─┤   add_data()    ├ fast:  FastAccount   │      + Expression.rank_panel

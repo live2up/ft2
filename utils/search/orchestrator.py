@@ -18,7 +18,7 @@ utils/search/orchestrator.py — 接力编排器（契约1/2 的消费方）
     具体引擎延迟 import（保证 utils/search 包本身保持纯格式层，不硬依赖 gp/mcts）。
 
 设计要点：
-  - 共享 evaluator + fitness 注入所有引擎（一对多，呼应 factor/v6）。
+  - 共享 evaluator + fitness 注入所有引擎（一对多，呼应 factor/v61）。
   - 每轮新建引擎实例（seeds 变了，且保证各轮独立）。
   - best_pool → top_k 截断 → 表达式去重 → 作为下一轮 seeds。
   - 跨 metric 安全：种子接力传的是表达式，下一引擎自动重估（符合 §2.6），

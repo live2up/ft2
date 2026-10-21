@@ -49,7 +49,7 @@ from utils.search import (SeedSpec, SearchEngine, IndividualLike,
 
 
 # ============================================================
-# 夹具（合成面板 + 真实 v4 求值；与 factor/v6.make_evaluator_ir 同数据流）
+# 夹具（合成面板 + 真实 v4 求值；与 factor/v61.make_evaluator 同数据流）
 # ============================================================
 
 def _make_data():

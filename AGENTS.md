@@ -30,7 +30,7 @@
 
 ### 引擎版本状态（2026-10-08 v8 翻转）
 
-**AST**：**主力 `utils/ast/v4`**（2026-10-08 v8 用户拍板：v4 进入主力版、v3 转入维护阶段）——阶段 1 已建成，**波一**补齐消费面（采样层 `SampleSpace` / 投影修复 / 契约面冻结 / `v4/AI.md`），**波二/波三**由 `gp/v53` 作为**首个消费端**接入、跑通真实 31 行业面板并逼出多类缺陷（全修，回归锁定）；v4 消费端数 = **2**（gp/v53、mcts/v3——后者 2026-10-08 v10 建成；另 `factor/v6` 提供 `make_evaluator_ir` 评估入口）。**`utils/ast/v3` 转入维护阶段**：既有 8 个消费端继续使用、缺陷可修、**不再接收新功能/新消费端**；48 项回归保留为 parity 参照。
+**AST**：**主力 `utils/ast/v4`**（2026-10-08 v8 用户拍板：v4 进入主力版、v3 转入维护阶段）——阶段 1 已建成，**波一**补齐消费面（采样层 `SampleSpace` / 投影修复 / 契约面冻结 / `v4/AI.md`），**波二/波三**由 `gp/v53` 作为**首个消费端**接入、跑通真实 31 行业面板并逼出多类缺陷（全修，回归锁定）；v4 消费端数 = **3**（gp/v53、mcts/v3——后者 2026-10-08 v10 建成；**factor/v61**——2026-10-21 建成，AST v4 原生评估硬件层，主力栈配套）。**`utils/ast/v3` 转入维护阶段**：既有 8 个消费端继续使用、缺陷可修、**不再接收新功能/新消费端**；48 项回归保留为 parity 参照。
 
 **GP**：
 
@@ -72,6 +72,7 @@
   〔2026-10-08 v8 用户拍板翻回"v4 主力"——同日早些曾因 v4 零消费端翻转为"v3 主力"；现 v4 消费面前置与首个消费端（gp/v53）已全部就位。〕
 - **消费端现状（2026-10-08 实测订正）**：AST **v3 消费端 8 个** —— `factor/v6` · `signals/v5` · `utils/llm` · `utils/search/seeds` · `gp/v52` · `gp/v52b`（等）。**仍绑 v2 的是**：`gp/v5` · `gp/v51` · `gp/v6` · `mcts/v1` · `mcts/v2` · `factor/v5`。
   - 〔原记"`gp/v51` · `mcts/v2` · `factor/v6` · `signals/v5` 仍 import v2、迁移刻意后置"已过时 —— **`factor/v6` 与 `signals/v5` 于 2026-10-07 波一切至 v3**。复现：`git grep -l "utils.ast.v2" -- "*.py"`。〕
+  - 〔2026-10-21 订正〕`factor/v6`（v3 后端）**转维护**；其 v4 IR 路径转正为 **`factor/v61`**（AST v4 原生，主力栈 gp/v53 + mcts/v3 配套）⇒ **v4 消费端 = gp/v53 · mcts/v3 · factor/v61**。
   - `mcts/v2` 除 v2 外还直取 `utils/ast/surgery.py` 私有名（历史缺口 P2-20，未清偿）；**不要在它仍连 v2 时替它改**。
 - **v4 前置清单（2026-10-08 波一/波二/波三后）**：① ~~`printer` 的 `to_ast` / 算子名表缺陷~~ ✅ **已修**（投影 5 处：KeyError / `and`→`or` / `not` 投影 / `**` 结合性 / **嵌套比较**；另修"打印→回收结构无损" 3 处：**带符号字面量** `parse` 折叠 / **三元嵌套** 条件位与 body 位加括号 / **同名布尔嵌套** `simplify` 展平 —— 后 3 处由真实链路对照暴露；回归 G 组锁定）② ~~入库回归缺失~~ ✅ **已入库**并扩至 23 项（波三时 22；v9 新增幂等嵌套用例） ③ `ScopeFacts` 消费：**采样器已落 `v4/space.py`（`SampleSpace`）** —— 用户拍板对原 **D7=①** 的改写，偏离登记见 `v4/AI.md` §12 与 `astv4方案.md` §9.1；**语义层校验仍未出口**（`utils/ast/constraints.py` 约束器族约 519 行绑 Python `ast`，喂 v4 IR 的失败形态是**静默判非法**；**v53 已绕过** —— 范围校验改走 `ScopeFacts.violations`，IR 原生）④ ~~契约面未冻结、无 `v4/AI.md`~~ ✅ **已完成**（69 → `CONTRACT_CALLS` 26 ∈ 26±4 + `CONTRACT_DECLS` 21 = **47**；守卫测试增删皆红；`v4/AI.md` 已建。〔订正 2026-10-08：本波交付时为 28+21=49，同日 v4 独立化把 `to_tokens`/`to_ast` 移出契约面 ⇒ 28→26；随后符号名再独立化 `AstExpression`→`Expression`、`grammar_spec_compact`→`compact_grammar`，**计数不变**〕）。
   - 〔订正 2026-10-08（波一/波二实测）：原记"`and`→`or` / `not` 投影 / `**` 左结合 **三条已修复**"**不准确** —— 那三条只对 `expr_str` 成立（它一直用 `_NOT_NAME` / `BOOL_NAMES`）；`to_ast` 的三条路径**当时全坏**（无消费端故无人测），`expr_str` 的 `**` 判据也仍写裸名 `'pow'` ⇒ `(a**b)**c` 打印丢括号、重解析成右结合（**语义静默改变**）。此外**首个消费端又暴露三类**：嵌套比较打印成链式比较（产物不可回收）、`ScopeFacts.violations` 误报算子越界（验证闸全量误报）、参数位护栏拒枚举常量（枚举槽不可写）。全部已修并补入回归。〕
@@ -226,8 +227,8 @@ AI Agent 或外部项目调用 ft2 时，遵循以下原则保障上下文沟通
 from signals.v5 import stateful_signal, SigEngine
 signal = stateful_signal(data, buy_expr, sell_expr, max_hold=10)
 r = SigEngine.backtest(signal, data, mode='fast')
-# 好 — 直接调 factor.v6，无中间函数
-from factor.v6 import FactorExpression, FacEngine
+# 好 — 直接调 factor.v61，无中间函数
+from factor.v61 import FactorExpression, FacEngine
 panel = FactorExpression("cs_rank(ts_roc(CLOSE, 20))").evaluate_ranked(data)
 r = FacEngine.backtest(panel, assets, top_n=3, mode='fast')
 
@@ -245,7 +246,7 @@ r = my_backtest(data, buy_expr, sell_expr)
 signal = stateful_signal(data, buy_expr, sell_expr, extra_features=ef)
 r = SigEngine.backtest(signal, data, mode='fast', start_date=start_date)
 
-# 好 — factor.v6 显式传参
+# 好 — factor.v61 显式传参
 r = FacEngine.backtest(panel, assets, top_n=3, mode='full',
     bench_label='399317.SZ', fee_config={'commission_rate': 0.0003})
 
@@ -256,15 +257,16 @@ def stateful_engine(data, buy, sell):
 
 ### 4. 能主线就用主线
 
-ft2 已有功能的不要手写。主力版本：`core`（v3）、`signals.v5`、`factor.v6`、`utils.gp.v53`、`utils.mcts.v3`、`utils.ast.v4`（AST v3 / GP v52b / MCTS v2 转入维护，见上方「引擎版本状态」）。
+ft2 已有功能的不要手写。主力版本：`core`（v3）、`signals.v5`、`factor.v61`、`utils.gp.v53`、`utils.mcts.v3`、`utils.ast.v4`（AST v3 / GP v52b / MCTS v2 / **factor v6** 转入维护，见上方「引擎版本状态」）。
 〔2026-10-08 v9 订正：AST 主力由 v3 翻回 v4、GP 主力由 v52b 换为 v53（均为用户拍板）；两者同日转正，故 AST 与 GP 主力**首次同代**（v4 + v53）。〕
+〔2026-10-21 订正：factor 主力由 v6 换为 **v61**（AST v4 原生评估硬件层，配套 gp/v53 + mcts/v3 主力栈）；v6 转维护（服务 gp/v52b + mcts/v2）。〕
 
 ```python
 # 好 — 用现成函数
 from signals.v5.validate import signal_correlation
 corr = signal_correlation(signals, data)
 
-from factor.v6 import FactorExpression
+from factor.v61 import FactorExpression
 panel = FactorExpression("cs_rank(ts_roc(CLOSE, 20))").evaluate_ranked(data)
 
 # 坏 — 自实现同样逻辑
@@ -280,16 +282,16 @@ def my_momentum(data):
 ```python
 # 好 — 直接从顶层导入
 from signals.v5 import stateful_signal, SigEngine
-from factor.v6 import FacEngine, FactorExpression
+from factor.v61 import FacEngine, FactorExpression
 from utils.gp.v53 import GPEngineV53
-from utils.mcts.v2 import MCTSEngine
+from utils.mcts.v3 import MCTSEngineV3
 from utils.ast.v4 import parse_expression, eval_panel, Expression
 from utils.search import SeedSpec, SearchReport, ExpressionRecord, InMemoryArchive
 
 # 坏 — 多层 import 跳转
 from signals.v5.expression import stateful_signal
 from signals.v5.engine import SigEngine
-from factor.v6.expression import FactorExpression
+from factor.v61.expression import FactorExpression
 from utils.gp.v53.engine import GPEngineV53
 from utils.ast.v4.parse import parse_expression
 ```
@@ -336,8 +338,8 @@ from utils.ast.v2 import parse_expression
 
 ```
   模板 -> signals.v5            ✓ 好
-  模板 -> factor.v6             ✓ 好
+  模板 -> factor.v61            ✓ 好
   模板 -> utils.gp.v53          ✓ 好（搜索直接注入评估硬件，不经 v5 包装层）
-  模板 -> utils.mcts.v3         ✓ 好（同上；配 make_evaluator_ir）
+  模板 -> utils.mcts.v3         ✓ 好（同上；配 factor.v61 的 make_evaluator）
   模板 -> 自封装层 -> v4        ✗ 中间层无新增价值（v3 维护版同理）
 ```
