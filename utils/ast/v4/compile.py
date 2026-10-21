@@ -31,7 +31,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 import numpy as np
 
 from .errors import DSLError, DSLSecurityError
-from .ir import Node, Var, Const, Call, Hole, IF_NAME, BOOL_NAMES
+from .ir import Node, Var, Const, Call, Hole, IF_NAME, BOOL_NAMES, OPERATORS
 from .parse import _static_numeric_ir, get_variables
 from .registry import CALLABLES, SAFE_CONSTANTS, validate_slot
 
@@ -56,7 +56,15 @@ def _safe_mod(a, b):
         return np.where(np.abs(b) > 1e-10, a % b, np.nan)
 
 
-_BINOP_EVAL = {
+# ── 归约算子的求值函数（单一表；分派按 ir.OPERATORS[name].arity）──────────
+# [重构] 2026-10-21 C1 收尾：原 `_BINOP_EVAL` / `_UNARY_EVAL` / `_CMP_EVAL`
+#   三张表按类别各写一份，键空间与 ir 的算子元组靠人肉同步。现合并为一张
+#   `_OP_EVAL`；分派改由 `OPERATORS[name].arity` 决定（1 = 前缀一元，2 = 二元/
+#   比较）。完备性由 v4 回归 `test_operator_declaration_single_source` 守卫
+#   （`set(_OP_EVAL) == BINOP_NAMES ∪ UNARY_NAMES ∪ CMP_NAMES`）。
+#   注：bool / ifelse 不在本表（n 元 / 三元，走下方专用分支）。
+_OP_EVAL = {
+    # ── 二元 ──
     '__op_add': operator.add,
     '__op_sub': operator.sub,
     '__op_mul': operator.mul,
@@ -65,14 +73,12 @@ _BINOP_EVAL = {
     '__op_mod': _safe_mod,
     '__op_pow': lambda a, b: np.power(np.clip(a, -1e6, 1e6),
                                       np.clip(b, -10, 10)),
-}
-_UNARY_EVAL = {
+    # ── 前缀一元 ──
     '__op_neg': operator.neg,
     '__op_pos': operator.pos,
     '__op_not': lambda x: np.where(x == 0, 1.0, 0.0),
     '__op_invert': operator.inv,
-}
-_CMP_EVAL = {
+    # ── 比较 ──
     '__op_eq':    lambda a, b: np.where(np.abs(a - b) < 1e-10, 1.0, 0.0),
     '__op_ne':    lambda a, b: np.where(np.abs(a - b) >= 1e-10, 1.0, 0.0),
     '__op_lt':    lambda a, b: np.where(a < b, 1.0, 0.0),
@@ -144,19 +150,13 @@ def _build(node: Node) -> Closure:
     name = node.name
 
     # ── 归约算子（D2-b=① 的求值面；逐位镜像 v3 算子表）──
-    if name in _BINOP_EVAL:
+    # [重构] 2026-10-21：三表合并后按 arity 分派（1 = 前缀一元，2 = 二元/比较）
+    if name in _OP_EVAL:
+        op = _OP_EVAL[name]
+        if OPERATORS[name].arity == 1:
+            xf = _build(node.args[0])
+            return lambda data: op(xf(data))
         lf, rf = _build(node.args[0]), _build(node.args[1])
-        op = _BINOP_EVAL[name]
-        return lambda data: op(lf(data), rf(data))
-
-    if name in _UNARY_EVAL:
-        xf = _build(node.args[0])
-        op = _UNARY_EVAL[name]
-        return lambda data: op(xf(data))
-
-    if name in _CMP_EVAL:
-        lf, rf = _build(node.args[0]), _build(node.args[1])
-        op = _CMP_EVAL[name]
         return lambda data: op(lf(data), rf(data))
 
     if name in BOOL_NAMES:

@@ -641,9 +641,9 @@ def test_operator_declaration_single_source():
     assert set(v4_parse._AST_BINOP.values()) == set(ir.BINOP_NAMES)
     assert set(v4_parse._AST_UNARY.values()) == set(ir.UNARY_NAMES)
     assert set(v4_parse._AST_CMP.values()) == set(ir.CMP_NAMES)
-    assert set(v4_compile._BINOP_EVAL) == set(ir.BINOP_NAMES)
-    assert set(v4_compile._UNARY_EVAL) == set(ir.UNARY_NAMES)
-    assert set(v4_compile._CMP_EVAL) == set(ir.CMP_NAMES)
+    assert set(v4_compile._OP_EVAL) == (set(ir.BINOP_NAMES)
+                                        | set(ir.UNARY_NAMES)
+                                        | set(ir.CMP_NAMES))
 
 
 def test_roundtrip_structure_lossless_signed_literals_boolop_ifexp():

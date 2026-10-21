@@ -28,4 +28,4 @@ PyYAML>=6.0
 #    - scikit-learn: 用于PCA正交化和标准化处理
 #    - PyYAML: 用于YAML格式的因子库导入导出
 # 3. 如果不需要这些额外功能，可以只安装核心依赖
-# 4. 所有依赖都兼容Python 3.8+
+# 4. 代码实际要求 Python 3.9+（`utils/ast/v3|v4` 的 expr_str 依赖 stdlib `ast.unparse`）
