@@ -1,15 +1,11 @@
 """
-signals/v5/search/__init__.py — 搜索层 (v5 GP + 网格)
+signals/v5/search/__init__.py — 搜索层（网格）
 =============================================================================
-基于 utils/gp/v5 核心的 GP 遗传算法 (权重聚焦/方向追踪/缓存) + 参数网格搜索。
-v5 搜索全部使用 Expression + SigEngine（ft2.core 驱动）。
-
-用法:
-  from signals.v5.search import SigGPEngine, GridSearch
+[调整] 2026-10-21：`SigGPEngine`（基于 utils/gp/v5 + ast v2）随 ast v2 退役删除。
+当前只保留参数网格搜索 `GridSearch`（无 AST/引擎依赖）。
 =============================================================================
 """
 
-from .gp import SigGPEngine
 from .grid import GridSearch
 
-__all__ = ['SigGPEngine', 'GridSearch']
+__all__ = ['GridSearch']

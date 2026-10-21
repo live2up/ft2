@@ -25,15 +25,15 @@ utils/search/orchestrator.py — 接力编排器（契约1/2 的消费方）
     编排器不直接复用旧 score 做决策。
 
 用法示例:
-    >>> from utils.gp.v51 import GPEngineV51
-    >>> from utils.mcts.v2 import MCTSEngine
+    >>> from utils.gp.v53 import GPEngineV53
+    >>> from utils.mcts.v3 import MCTSEngineV3
     >>> from utils.search.orchestrator import relay, EngineSpec
     >>>
     >>> result = relay(
     ...     evaluator=evaluator, fitness=fitness, metric='sharpe_top_n3',
     ...     engines=[
-    ...         EngineSpec(cls=GPEngineV51, kwargs={'evo_config': cfg}),
-    ...         EngineSpec(cls=MCTSEngine, kwargs={'action_config': acfg}),
+    ...         EngineSpec(cls=GPEngineV53, kwargs={'evo_config': cfg}),
+    ...         EngineSpec(cls=MCTSEngineV3, kwargs={'action_config': acfg}),
     ...     ],
     ...     rounds=2, top_k=20,
     ... )

@@ -56,8 +56,6 @@ from utils.ast.v3 import (
     unregister_function, unregister_macro, unregister_variable,
     AstExpression, FUNC_REGISTRY,
 )
-from utils.ast.v2 import eval_panel as v2_eval_panel, evaluate as v2_evaluate
-from utils.ast.v2 import parse_expression as v2_parse
 
 # [修复] 2026-10-05 阶段 1（原 §5.0 B5）：本文件原先混用「顶层绝对导入
 #   utils.ast.v3」与「函数内相对导入 from .registry / .compiler / .node_ops」，
@@ -119,7 +117,7 @@ _CS_EXPRS = [
     #   `不支持的常量类型: str`），而 v3 严格口径下 interpolation 槽必填。
     #   故本 parity 列表用 bool 形参的 `cs_normalize`（v2/v3 都收 bool）；
     #   cs_quantile 的跨版本**值等价**由
-    #   `test_migration_v2_shorthand_equals_v3_full_form` 覆盖（v2 简写 ↔ v3 全参）。
+    #   （原 `test_migration_v2_shorthand_equals_v3_full_form` 已随 ast v2 删除。）
     'cs_normalize(ts_roc(CLOSE, 10), False)',
 ]
 
@@ -138,57 +136,29 @@ def _bits(x):
     return np.asarray(x, dtype=float).tobytes()
 
 
-def _assert_parity(expr, data, ranked=False, strict=False):
-    t2 = v2_parse(expr)
-    t3 = parse_expression(expr)
-    r2 = v2_eval_panel(t2, data, ranked=ranked, strict=strict)
-    r3 = eval_panel(t3, data, ranked=ranked, strict=strict)
-    assert r2.shape == r3.shape, f'{expr}: shape {r2.shape} vs {r3.shape}'
-    assert _bits(r2) == _bits(r3), f'{expr}: v2↔v3 输出非逐位一致'
-
-
 # ============================================================
-# A. v2↔v3 parity
+# A. 求值冒烟（ast v2 已删除，原「v2↔v3 parity」组退役）
 # ============================================================
 
-def test_parity_ts_math_2d():
-    for expr in _TS_MATH_EXPRS:
-        _assert_parity(expr, DATA, ranked=False)
+def test_eval_smoke_2d():
+    """v3 自检：时序/截面/宏表达式均可编译求值，形状与面板一致。"""
+    for expr in _TS_MATH_EXPRS + _CS_EXPRS + _MACRO_EXPRS:
+        for ranked in (False, True):
+            r = eval_panel(parse_expression(expr), DATA, ranked=ranked)
+            assert r.shape == DATA['CLOSE'].shape, expr
 
 
-def test_parity_ts_math_ranked():
-    for expr in _TS_MATH_EXPRS:
-        _assert_parity(expr, DATA, ranked=True)
-
-
-def test_parity_cs_expressions():
-    for expr in _CS_EXPRS:
-        _assert_parity(expr, DATA, ranked=False)
-        _assert_parity(expr, DATA, ranked=True)
-
-
-def test_parity_macro_beta():
-    for expr in _MACRO_EXPRS:
-        _assert_parity(expr, DATA, ranked=False)
-        _assert_parity(expr, DATA, ranked=True)
-
-
-def test_parity_1d_evaluate():
+def test_eval_smoke_1d():
     for expr in ['ts_mean(CLOSE, 10)', 'ts_roc(CLOSE, 5) > 0',
                  'signed_power(ts_zscore(CLOSE, 20), 0.75)']:
-        r2 = v2_evaluate(v2_parse(expr), DATA_1D)
-        r3 = evaluate(parse_expression(expr), DATA_1D)
-        assert _bits(r2) == _bits(r3), f'{expr}: 1D 非逐位一致'
+        r = evaluate(parse_expression(expr), DATA_1D)
+        assert r.shape == DATA_1D['CLOSE'].shape, expr
 
 
-def test_parity_1d_eval_panel_inf_to_nan():
-    # 1/0 → inf：门面政策 inf→NaN（1D 与 2D 同政策）
-    expr = 'CLOSE / (CLOSE * 0)'
-    t2, t3 = v2_parse(expr), parse_expression(expr)
-    r2 = v2_eval_panel(t2, DATA)
-    r3 = eval_panel(t3, DATA)
-    assert _bits(r2) == _bits(r3)
-    assert np.isinf(r3).sum() == 0
+def test_eval_inf_to_nan():
+    # 1/0 → inf：门面政策 inf→NaN
+    r = eval_panel(parse_expression('CLOSE / (CLOSE * 0)'), DATA)
+    assert np.isinf(r).sum() == 0
 
 
 # ============================================================
@@ -342,13 +312,6 @@ def test_dynamic_nan_param_raises_both_strict_modes():
         except DSLError as e:
             raise AssertionError(f'strict={strict} 抛了非 Param 类: {e!r}')
         raise AssertionError(f'strict={strict}: NaN 动态窗口未上浮')
-    # v2 行为对照（同款上浮）
-    t2 = v2_parse(expr)
-    try:
-        v2_eval_panel(t2, DATA, strict=False)
-        raise AssertionError('v2 对照: 未上浮？')
-    except ValueError:
-        pass  # v2 DSLParamError 继承 ValueError
 
 
 # ============================================================
@@ -959,34 +922,8 @@ def test_strict_params_shorthand_all_rejected():
             pass
 
 
-def test_migration_v2_shorthand_equals_v3_full_form():
-    """迁移保语义（实测）：v2 的简写求值 ≡ v3 的全参形式（逐位一致）。
-
-    这是"严格全参"迁移的**唯一正确口径**：补入的值必须是**内核默认值**
-    （v2 当时用的就是它），不能取"声明池里的任意值"（会改语义）。
-    """
-    pairs_1d = [('ema(CLOSE)', 'ema(CLOSE, 20)'),
-                ('ts_quantile(CLOSE, 10)', 'ts_quantile(CLOSE, 10, 0.5)'),
-                ('macd(CLOSE)', 'macd(CLOSE, 12, 26, 9)'),
-                ('bb_width(CLOSE)', 'bb_width(CLOSE, 20)'),
-                ('rsi(CLOSE)', 'rsi(CLOSE, 14)')]
-    for short, full in pairs_1d:
-        a = v2_evaluate(v2_parse(short), DATA_1D)
-        b = evaluate(parse_expression(full), DATA_1D)
-        assert a.tobytes() == b.tobytes(), f'{short} ≢ {full}'
-    # 截面族（需 2D 面板）
-    for short, full in [('cs_normalize(CLOSE)', 'cs_normalize(CLOSE, False)'),
-                        ('cs_winsorize(CLOSE)', 'cs_winsorize(CLOSE, 4.0)')]:
-        a = v2_eval_panel(v2_parse(short), DATA, ranked=False)
-        b = eval_panel(parse_expression(full), DATA, ranked=False)
-        assert a.tobytes() == b.tobytes(), f'{short} ≢ {full}'
-    # ★ 唯一例外：tsf —— v2 的内核默认 = 7（v2 自持副本），core 侧已修为 20（入池）
-    #   ⇒ 迁移时必须显式选值：补 7 保语义；补 20 会改语义（本用例锁定该事实）。
-    a = v2_evaluate(v2_parse('tsf(CLOSE)'), DATA_1D)
-    b7 = evaluate(parse_expression('tsf(CLOSE, 7)'), DATA_1D)
-    b20 = evaluate(parse_expression('tsf(CLOSE, 20)'), DATA_1D)
-    assert a.tobytes() == b7.tobytes(), 'tsf: v2 简写应等价于显式 7'
-    assert a.tobytes() != b20.tobytes(), 'tsf: 显式 20 与 v2 简写不同（勿用池值替代）'
+# [删除] 2026-10-21：`test_migration_v2_shorthand_equals_v3_full_form` 随 ast v2
+#   删除（对照基准 v2 已不存在）；v3 全参形式本身的合法性由其它用例覆盖。
 
 
 def test_enum_slot_choices_gate():

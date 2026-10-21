@@ -16,8 +16,8 @@
   from utils.search.experiment import build_experiment, ExperimentConfig
 
   config = {
-      'engine': 'gp_v51',
-      'evaluator': {'type': 'factor_v6', 'data_split': 'train'},
+      'engine': 'gp_v53',
+      'evaluator': {'type': 'factor_v61', 'data_split': 'train'},
       'fitness': {'type': 'cpcv', 'n_splits': 5, 'purge': 5, 'std_weight': 0.5},
       'selection': {'type': 'tournament', 'tournament_size': 7},
       'seeds': ['CLOSE'],
@@ -158,7 +158,7 @@ def _register_defaults():
         """factor.v6 make_evaluator（训练段数据闭包）。
 
         [口径] 2026-10-21：注册键 `factor_v6` **保留**（改名会破兼容），
-        它指向 **ast v3 后端**的评估硬件，与本工厂默认引擎（gp_v51，绑 ast v2）匹配。
+        它指向 **ast v3 后端**的评估硬件（配 gp/v52b 维护栈）。
         主力栈（gp/v53 + mcts/v3，ast v4 原生）请用 `factor_v61` 策略。
         """
         from factor.v6 import make_evaluator
@@ -175,24 +175,10 @@ def _register_defaults():
         from factor.v61 import make_evaluator
         return make_evaluator(ctx.data_train, ranked=cfg.get('ranked', False))
 
-    # ── selection (GP) ──
-
-    @register_strategy('selection', 'tournament')
-    def _make_tournament(cfg: dict, ctx: ExperimentContext):
-        from utils.gp.v51.selection import TournamentSelection
-        return TournamentSelection(
-            tournament_size=cfg.get('tournament_size', 7),
-            age_enabled=cfg.get('age_enabled', False),
-            age_penalty_lr=cfg.get('age_penalty_lr', 0.05))
-
-    @register_strategy('selection', 'lexicase')
-    def _make_lexicase(cfg: dict, ctx: ExperimentContext):
-        """ε-Lexicase 选择（v51 默认实现）。"""
-        from utils.gp.v51.selection import LexicaseSelection
-        return LexicaseSelection(
-            epsilon=cfg.get('epsilon', 0.05),
-            age_enabled=cfg.get('age_enabled', True),
-            age_penalty_lr=cfg.get('age_penalty_lr', 0.05))
+    # ── selection ──
+    # [删除] 2026-10-21：原 `tournament` / `lexicase` 两个注册项绑
+    #   `utils.gp.v51.selection`（v51 已随 ast v2 退役）。gp_v53 的选择策略由
+    #   `EvolutionConfig.lexicase` 布尔直接驱动，无需注册表注入。
 
     # ── cache ──
 
@@ -208,6 +194,11 @@ def _register_defaults():
 # ============================================================
 # 构建器 — 配置字典 → 可运行引擎
 # ============================================================
+
+# 引擎 / evaluator 的树形态（错配闸用；2026-10-21）
+_ENGINE_TREE_KIND = {'gp_v53': 'v4-ir', 'mcts_v3': 'v4-ir'}
+_EVALUATOR_TREE_KIND = {'factor_v61': 'v4-ir', 'factor_v6': 'py-ast'}
+
 
 def build_experiment(config: Dict[str, Any],
                      data_train: Dict[str, Any],
@@ -241,7 +232,7 @@ def build_experiment(config: Dict[str, Any],
         split_idx=split_idx,
     )
 
-    engine_type = config.get('engine', 'gp_v51')
+    engine_type = config.get('engine', 'gp_v53')
 
     # ── 构造 fitness（可能套 cache）──
     fitness_cfg = config.get('fitness', {'type': 'cpcv'})
@@ -251,7 +242,7 @@ def build_experiment(config: Dict[str, Any],
         fitness = _get_builder('fitness', fitness_cfg['type'])(fitness_cfg, ctx)
 
     # ── 构造 evaluator ──
-    eval_cfg = config.get('evaluator', {'type': 'factor_v6'})
+    eval_cfg = config.get('evaluator', {'type': 'factor_v61'})
     evaluator = _get_builder('evaluator', eval_cfg['type'])(eval_cfg, ctx)
 
     # ── 通用参数 ──
@@ -260,26 +251,39 @@ def build_experiment(config: Dict[str, Any],
     metric = config.get('metric', 'default')
     random_seed = config.get('random_seed', 42)
 
-    if engine_type == 'gp_v51':
-        return _build_gp_v51(config, ctx, evaluator, fitness,
+    # ── 引擎 × evaluator 树形态闸（防"构造成功、整代 -999"）──────────
+    # [新增] 2026-10-21：v4 原生引擎只认 v4 IR，v3 后端 evaluator 只认 Python ast。
+    #   错配时旧行为是构造成功、运行时全 -999（不可区分"形态错"与"搜索差"）。
+    want = _ENGINE_TREE_KIND.get(engine_type)
+    got = _EVALUATOR_TREE_KIND.get(eval_cfg['type'])
+    if want and got and want != got:
+        raise ValueError(
+            f"引擎 '{engine_type}' 需要 {want} 树，evaluator "
+            f"'{eval_cfg['type']}' 产 {got} 树 —— 组合不兼容。"
+            f"（gp_v53 / mcts_v3 配 factor_v61）")
+
+    if engine_type == 'gp_v53':
+        return _build_gp_v53(config, ctx, evaluator, fitness,
                              seed_exprs, budget, metric, random_seed)
-    elif engine_type == 'mcts_v2':
-        return _build_mcts_v2(config, ctx, evaluator, fitness,
-                              seed_exprs, budget, metric, random_seed)
-    # [新增] 2026-10-08 MCTS v3（ast v4 原生主力）；mcts_v2 转维护仍可用
     elif engine_type == 'mcts_v3':
         return _build_mcts_v3(config, ctx, evaluator, fitness,
                               seed_exprs, budget, metric, random_seed)
     else:
         raise ValueError(
-            f'未知引擎: "{engine_type}"。可用: gp_v51, mcts_v2, mcts_v3')
+            f'未知引擎: "{engine_type}"。可用: gp_v53, mcts_v3')
 
 
-def _build_gp_v51(config, ctx, evaluator, fitness,
-                   seeds, budget, metric, random_seed):
-    """装配 GP v51 引擎。"""
-    from utils.gp.v51 import GPEngineV51, EvolutionConfig
-    from utils.gp.v51.config import TreeGenConfig
+def _build_gp_v53(config, ctx, evaluator, fitness,
+                  seeds, budget, metric, random_seed):
+    """装配 GP v53 引擎（ast v4 原生主力）。
+
+    [新增] 2026-10-21：替代 gp_v51 分支（v51 随 ast v2 退役）。
+    与 v51 的差异：
+      · 树 / 手术 / 签名全部 v4 IR（evaluator 必须是 factor_v61）；
+      · 范围声明走 `TreeGenConfig(weights=…)` / `scope=ScopeSpec`；
+      · 选择策略由 `EvolutionConfig.lexicase` 布尔驱动，不注入 v51 选择类。
+    """
+    from utils.gp.v53 import GPEngineV53, EvolutionConfig, TreeGenConfig
     from utils.search import SeedSpec
 
     pop = config.get('population_size', 200)
@@ -295,65 +299,32 @@ def _build_gp_v51(config, ctx, evaluator, fitness,
         random_inject_ratio=config.get('random_inject_ratio', 0.03),
         lexicase=config.get('selection', {}).get('type') == 'lexicase',
         num_islands=config.get('num_islands', 1),
-        motif_enabled=config.get('motif_enabled', False),
+        motif_enabled=config.get('motif_enabled', True),
         parsimony_penalty=config.get('parsimony_penalty', 0.001),
     )
 
-    # 可选 selection 注入
-    selection_cfg = config.get('selection')
-    selection = None
-    if selection_cfg and selection_cfg['type'] not in ('tournament', 'lexicase'):
-        # 非 v51 内置选择 → 从注册表构造
-        selection = _get_builder('selection', selection_cfg['type'])(selection_cfg, ctx)
+    tree_kw = {}
+    if config.get('scope_weights') is not None:
+        tree_kw['weights'] = config['scope_weights']
+    if config.get('scope') is not None:
+        tree_kw['scope'] = config['scope']
+    if config.get('var_allowlist') is not None:
+        tree_kw['var_allowlist'] = set(config['var_allowlist'])
+    if config.get('var_weights') is not None:
+        tree_kw['var_weights'] = dict(config['var_weights'])
+    tree_cfg = TreeGenConfig(**tree_kw)
 
-    return GPEngineV51(
+    sel_cfg = config.get('selection')
+    if sel_cfg and sel_cfg.get('type') not in ('tournament', 'lexicase'):
+        raise ValueError(
+            f"gp_v53 不支持自定义 selection 类型 '{sel_cfg['type']}'"
+            f"（仅 tournament / lexicase；自定义选择请直接构造引擎）")
+
+    return GPEngineV53(
         evaluator=evaluator,
         fitness=fitness,
-        tree_config=TreeGenConfig(),
+        tree_config=tree_cfg,
         evo_config=evo_cfg,
-        seeds=[SeedSpec(expression=s) for s in seeds],
-        metric=metric,
-        random_seed=random_seed,
-    )
-
-
-def _build_mcts_v2(config, ctx, evaluator, fitness,
-                    seeds, budget, metric, random_seed):
-    """装配 MCTS v2 引擎。"""
-    from utils.mcts.v2 import MCTSEngine, EngineConfig
-    from utils.mcts.v2.config import ActionConfig
-    from utils.search import SeedSpec
-
-    ac = ActionConfig(
-        allowed_variables=config.get('allowed_variables',
-            ['CLOSE', 'OPEN', 'HIGH', 'LOW', 'VOLUME', 'AMOUNT']),
-        allowed_functions=config.get('allowed_functions',
-            {'ts_roc', 'ts_rank', 'ts_std', 'ts_min', 'ts_max',
-             'ts_mean', 'ts_sum', 'ts_delta', 'ts_zscore',
-             'cs_rank', 'cs_zscore', 'abs', 'log', 'sign', 'sqrt'}),
-        allowed_actions=config.get('allowed_actions',
-            ['change_param', 'change_variable', 'change_function',
-             'wrap_function', 'unwrap_function', 'add_condition']),
-        param_windows=config.get('param_windows', [5, 10, 20, 60, 120]),
-        param_thresholds=config.get('param_thresholds', [0.05, 0.1, 0.2]),
-    )
-    n_branches = config.get('n_branches', 3)
-    cfg = EngineConfig(
-        n_iterations=max(1, budget // n_branches),
-        n_branches=n_branches,
-        max_depth=config.get('max_depth', 6),
-        early_stop_rounds=config.get('early_stop_rounds', 0),
-        best_pool_size=config.get('best_pool_size', 20),
-        enable_diverse_pool=config.get('enable_diverse_pool', True),
-        enable_similarity_discount=config.get('enable_similarity_discount', False),
-        verbose=config.get('verbose', False),
-        seed=random_seed,
-    )
-    return MCTSEngine(
-        evaluator=evaluator,
-        fitness=fitness,
-        action_config=ac,
-        config=cfg,
         seeds=[SeedSpec(expression=s) for s in seeds],
         metric=metric,
         random_seed=random_seed,
@@ -364,7 +335,7 @@ def _build_mcts_v3(config, ctx, evaluator, fitness,
                    seeds, budget, metric, random_seed):
     """[新增] 2026-10-08 装配 MCTS v3 引擎（ast v4 原生主力）。
 
-    与 _build_mcts_v2 的差异：ActionConfig 经 v3 顶层导出（v2 的
+    与 v2 时代的 MCTS 装配相比：ActionConfig 经 v3 顶层导出（v2 的
     "ActionConfig 不在包顶层" 坑在 v3 修复）；范围声明可直接用
     weights/契约7 链（config['scope_weights']），键形为 v4 canonical。
     """

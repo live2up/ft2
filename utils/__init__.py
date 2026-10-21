@@ -10,14 +10,14 @@ utils/ — ft2 工具层命名空间包
 **标准库 `ast`** → `ModuleNotFoundError: No module named 'ast.v2'; 'ast' is not a
 package` → 零测试收集。
 
-**为什么不能靠 `sys.path.insert` 规避**：消费端一律 `from utils.ast.v2 import ...`
+**为什么不能靠 `sys.path.insert` 规避**：消费端一律 `from utils.<子包> import ...`
 （版本边界契约面，AGENTS.md），所以 `utils` 必须是一个有确定包语义的正规包。
 此前靠 PEP 420 命名空间包工作，是**能跑但包名解析无确定语义**的状态。
 
 **本文件刻意为空实现**（仅 docstring + `__all__`）：
 - 不做 `__path__` hack、不重定向、不预先 import 任何子模块 —— 补包文件本身不应
   改变任何运行时行为，避免把 P1-8 的修复变成一次隐式重构。
-- 不导出子模块名：`utils.ast.v2` 等仍须显式 import，不因本文件而"意外可见"。
+- 不导出子模块名：`utils.ast.v4` 等仍须显式 import，不因本文件而"意外可见"。
 
 **附带修掉的隐患**：`utils/ast` 这个包名与标准库 `ast` 同名。此前靠
 `sys.path.insert(0, <repo_root>)` 走完整路径 `utils.ast` 才没出事；一旦有人

@@ -293,7 +293,7 @@ class TypeConstraint(BaseConstraint):
     版本无关设计:
       - 判断逻辑只依赖 AST 结构
       - 签名数据源 get_spec(func_name) -> spec 由应用侧注入
-        （通常传 utils.ast.v2.registry.FUNC_REGISTRY.get；None 表示未启用类型检查）
+        （通常传 utils.ast.v3.registry.FUNC_REGISTRY.get；None 表示未启用类型检查）
 
     检查逻辑: arity（确定性）: Call 参数个数 == data_args + 窗口参数数
       （param_pool + param_ranges 推导，见 `_n_window`）。
@@ -526,7 +526,7 @@ def default_manager(
       cm.set_level(ConstraintLevel.SEMANTIC)
 
       # 类型层（签名数据源注入后启用）
-      from utils.ast.v2 import FUNC_REGISTRY
+      from utils.ast.v3 import FUNC_REGISTRY
       cm2 = default_manager(ConstraintLevel.TYPED, get_spec=FUNC_REGISTRY.get)
 
       # 放风：纯自由搜索
@@ -789,12 +789,10 @@ def _load_registry_sources():
       的注入缝（该三参数自 2026-09-14 起即为此设计），不得改本函数默认值。
       v2 退役后本默认值再随 U3 一并处置。
     """
-    # [收口] 2026-09-29 消费端 import 统一经 utils.ast.v2 顶层（版本边界契约面；
-    #   子模块路径属内部实现，未来切下一代只改顶层路径）
-    #   [订正 2026-10-06] 原文写"未来切 v3"：现定 v4 为主线（v3 为 parity 锚），
-    #   届时切 v4。本行仍取 v2 —— 消费端尚未迁移，v2 冻结口径不变。
-    from utils.ast.v2 import (FUNC_REGISTRY, FUNC_CATEGORIES,
-                              VALID_FUNC_CATEGORIES)
+    # [切换] 2026-10-21：ast v2 已删除 ⇒ 本共享件的事实源改为 **v3**（v3 仍供
+    #   signals/v5、factor/v6、gp/v52b 使用；v4 主线自带 ScopeFacts，不依赖本文件）。
+    from utils.ast.v3 import FUNC_REGISTRY, FUNC_CATEGORIES
+    from utils.ast.v3.registry import VALID_FUNC_CATEGORIES
     return FUNC_REGISTRY, FUNC_CATEGORIES, VALID_FUNC_CATEGORIES
 
 
@@ -803,9 +801,15 @@ def _load_registry_sources():
 #    契约面公共名，不得 import ast.v2 私有名，故出口必须是公共名）
 #   惰性导入与 _load_registry_sources 同理由：保持模块级零引擎依赖。
 def _spec_param_layout(spec):
-    """薄转发：把契约面出口包一层，便于本文件内统一调用点与换版。"""
-    from utils.ast.v2 import spec_param_layout
-    return spec_param_layout(spec)
+    """v3 `FuncSpec` → (数据数, 离散配置数, 连续范围数)。
+
+    [切换] 2026-10-21：ast v2 删除后，v2 的 `spec_param_layout` 不再存在；
+    v3/v4 的 `FuncSpec.slots` 直接承载 pool / min-max，按同一口径数出来即可。
+    """
+    n_pool = sum(1 for s in spec.slots if s.pool is not None)
+    n_ranges = sum(1 for s in spec.slots
+                   if s.pool is None and (s.min is not None or s.max is not None))
+    return spec.data_args, n_pool, n_ranges
 
 
 def non_searchable_functions() -> FrozenSet[str]:
@@ -839,7 +843,7 @@ def resolve_scope(spec: ScopeSpec, *,
     Args:
         spec: 范围声明
         func_registry / func_categories / valid_categories: 事实来源覆盖；
-            缺省惰性取 utils.ast.v2.registry（判定只依赖注册表，契约7 不变量1）
+            缺省惰性取 utils.ast.v3.registry（判定只依赖注册表，契约7 不变量1）
         auto_narrow: [新增] 2026-09-14 **自动收窄语义**——声明中的原语项是
             "宽范围候选"而非"用户点名"（合集来自既有函数池的自动过滤）：
               · False（默认）：点名语义 → 与变量声明冲突时报错（两个显式不静默）
@@ -1110,7 +1114,7 @@ def variables_scope(obj: Any) -> Optional[PrimitiveScope]:
             raise ScopeError("；".join(errors))
         return None
     out = PrimitiveScope({k.upper(): w for k, w in m.items()})
-    from utils.ast.v2 import is_valid_variable
+    from utils.ast.v3 import is_valid_variable
     bad = sorted(v for v in out.items if not is_valid_variable(str(v)))
     if bad:
         errors.append(f"未注册变量: {bad}（variables 声明）")

@@ -51,15 +51,15 @@ def test_failure_counter_is_observation_only():
     同一个表达式必须得到**同一个分数**。若此用例变红，说明计数器侵入了
     搜索路径 —— 那时任何「搜索侧改进是否有效」的结论都不再可信。
     """
-    from utils.ast.v2 import parse_expression, evaluate
-    from utils.gp.v51.config import Individual
-    from utils.gp.v51.evaluator import evaluate_individual
+    from utils.ast.v4 import eval_panel
+    from utils.gp.v53.config import Individual
+    from utils.gp.v53.evaluator import evaluate_individual
 
     T = 120
     close = 100.0 + np.cumsum(np.random.default_rng(0).normal(0, 1, T))
 
     def ev(tree):
-        return evaluate(tree, {'CLOSE': close})
+        return eval_panel(tree, {'CLOSE': close})
 
     class Fit:
         def compute(self, fv):
@@ -88,15 +88,14 @@ def test_failure_counter_engine_report():
     ⚠️ 后半条断言是**本设施的历史理由**：装它之前，evaluator 形态传错时
     best_fitness == -999.0 且**完全不可见**，与「搜索质量差」无法区分。
     """
-    from utils.gp.v51 import GPEngineV51
-    from utils.gp.v51.config import EvolutionConfig, TreeGenConfig
+    from utils.ast.v4 import eval_panel
+    from utils.gp.v53 import GPEngineV53, EvolutionConfig, TreeGenConfig
 
     T = 120
     close = 100.0 + np.cumsum(np.random.default_rng(0).normal(0, 1, T))
 
     def ev(tree):
-        from utils.ast.v2 import evaluate
-        return evaluate(tree, {'CLOSE': close})
+        return eval_panel(tree, {'CLOSE': close})
 
     class Fit:
         def compute(self, fv):
@@ -107,17 +106,17 @@ def test_failure_counter_engine_report():
                 return 0.0
             return float(np.mean(np.abs(f[1:] - f[:-1])))
 
-    eng = GPEngineV51(
+    eng = GPEngineV53(
         evo_config=EvolutionConfig(population_size=24, generations=3),
         tree_config=TreeGenConfig(), evaluator=ev, fitness=Fit(),
         random_seed=7)
-    rep = eng.run(verbose=False)
+    eng.run(verbose=False)
 
-    fs = rep.get('failure_stats')
-    assert fs is not None, '报告缺 failure_stats —— 可观测性没装上'
+    fs = eng.failure_counter.as_dict()
+    assert fs is not None, '引擎缺 failure_counter —— 可观测性没装上'
     assert fs['attempts'] > 0
     assert 0.0 <= fs['failure_rate'] <= 1.0
-    assert rep['best_fitness'] > FAILURE_SENTINEL, \
+    assert eng.best().fitness > FAILURE_SENTINEL, \
         'best_fitness 仍是哨兵值：evaluator 形态可能又传错了'
 
 
