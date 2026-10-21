@@ -68,7 +68,7 @@ foreach ($d in 'ft2','ft2-backtest','ft2-factor','notebook-report') {
 |---|---|---|
 | `ft2/` | **L1 导航层** — 先读这个 | 模块路由表、版本状态矩阵、5 条通用铁律、环境坑 |
 | `ft2-backtest/` | L2 — 回测与账户分析 | 四条回测路径选型（含 SigEngine 择时）、19 指标表、`to_notebook`、Walk-Forward |
-| `ft2-factor/` | L2 — 因子/特征探索 | 契约3 两段式 + 契约7 范围声明、v6 评估硬件、GP v53 全 DI（ast v4 原生；v52b 维护）、MCTS v3（ast v4 原生、组件可替换；v2 维护）、严谨性检验 |
+| `ft2-factor/` | L2 — 因子/特征探索 | 契约3 两段式 + 契约7 范围声明、v61 评估硬件（AST v4 原生；v6 维护）、GP v53 全 DI（ast v4 原生；v52b 维护）、MCTS v3（ast v4 原生、组件可替换；v2 维护）、严谨性检验 |
 | `notebook-report/` | L2 — HTML 报告生成 | Notebook v2.3 API、三类章节模板、图表索引 |
 
 ## 版本状态（以源码为准）
@@ -76,7 +76,7 @@ foreach ($d in 'ft2','ft2-backtest','ft2-factor','notebook-report') {
 | 模块 | 主线 | 维护 / 冻结 / 归档 |
 |---|---|---|
 | core | **v3.3** | — |
-| factor | **v6** | v5 冻结；v4、v3 已归档（2026-08-25） |
+| factor | **v61** | v6 转维护；v5 冻结；v4、v3 已归档（2026-08-25） |
 | signals | **v5** | v4 冻结；v3 已删（2026-09-10） |
 | notebook | **v2.3** | — |
 | **utils/ast** | **v4** | v3 维护（既有消费端可用、缺陷可修，不接新功能）；v2 冻结（**含注释，勿动**） |
@@ -139,3 +139,4 @@ _2026-10-08 引擎换代对齐：AST v4 / GP v53 转主线（v3 / v52b 转维护
 _2026-10-08 MCTS v3 建成转正（AST v4 原生、组件可替换；v2 转维护）—— ft2-factor §四换 v3、契约7 验证侧口径、版本表_
 _2026-10-08 跨机同步规约：VerySync 只同步维护源、`~/.workbuddy/skills/` 不可跨机的残留清单 · 模板脚本调用改三 shell 写法并去掉解释器硬编码 · 新增 `SYNC_AUDIT.md` 与 `check_env.py`_
 _2026-10-16 自 CodeBuddy 旧记忆层迁移回灌：ft2-backtest 补「期货手续费漏乘乘数」坑 #13 与「两档费率口径」§1.1_
+_2026-10-21 factor v61 建成（AST v4 原生评估硬件层，配套 GP v53 / MCTS v3 主力栈；v6 转维护）—— ft2-factor §一/§二/§六 与参考模板改 v61 入口 `make_evaluator`，ft2 / ft2-backtest 与版本表同步_

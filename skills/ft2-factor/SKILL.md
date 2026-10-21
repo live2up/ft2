@@ -1,12 +1,12 @@
 ---
 name: ft2-factor
-description: ft2 因子/特征探索——用 GP 遗传编程与 MCTS 搜索特征表达式。当用户要"挖因子""特征探索""跑 GP""MCTS 搜索""构造适应度函数""评估硬件""表达式搜索""搜索空间声明""结论严谨性检验"，或涉及 factor.v6 / utils.gp.v53（v52b 转维护）/ utils.mcts.v3（v2 转维护）/ utils.validate / DescriptiveFitness / make_evaluator_ir 时使用。覆盖契约3 两段式、契约7 搜索空间（weights 声明）、v6 评估硬件四件套（含 IR 入口）、GP v53 全 DI 构造（ast v4 原生）、MCTS v3（ast v4 原生、组件可替换）、utils/validate 严谨性检验。
+description: ft2 因子/特征探索——用 GP 遗传编程与 MCTS 搜索特征表达式。当用户要"挖因子""特征探索""跑 GP""MCTS 搜索""构造适应度函数""评估硬件""表达式搜索""搜索空间声明""结论严谨性检验"，或涉及 factor.v61（v6 转维护）/ utils.gp.v53（v52b 转维护）/ utils.mcts.v3（v2 转维护）/ utils.validate / DescriptiveFitness / make_evaluator 时使用。覆盖契约3 两段式、契约7 搜索空间（weights 声明）、v61 评估硬件四件套（AST v4 原生）、GP v53 全 DI 构造（ast v4 原生）、MCTS v3（ast v4 原生、组件可替换）、utils/validate 严谨性检验。
 agent_created: true
 ---
 
 # ft2-factor — 因子 / 特征探索
 
-用 GP / MCTS 在表达式空间里搜索特征。主线组合：**factor.v6 评估硬件（IR 路径 `make_evaluator_ir`）+ `utils/gp/v53` + `utils/mcts/v3`（三者 ast v4 原生同代）**。
+用 GP / MCTS 在表达式空间里搜索特征。主线组合：**factor.v61 评估硬件（AST v4 原生，`make_evaluator` 收 v4 IR）+ `utils/gp/v53` + `utils/mcts/v3`（三者 ast v4 原生同代）**。
 
 > **版本状态**：`utils/gp/v53` 与 `utils/mcts/v3` 是**主力**（消费 ast v4 frozen IR）；
 > `utils/gp/v52b` 与 `utils/mcts/v2` **转维护**（分别消费 ast v3 / ast v2），
@@ -19,20 +19,19 @@ agent_created: true
 
 ## 一、核心架构：契约3 两段式（理解一切的前提）
 
-v6 / gp.v53 / mcts.v3 三者共用同一范式——**搜索算法不碰数据，数据由调用方闭包进 evaluator**：
+v61 / gp.v53 / mcts.v3 三者共用同一范式——**搜索算法不碰数据，数据由调用方闭包进 evaluator**：
 
 ```
-make_evaluator_ir(data)  →  evaluator(v4 IR Node)         →  面板 (T,N)   # v53 / mcts v3 路径
-make_evaluator(data)     →  evaluator(v3 ast.Expression)  →  面板 (T,N)   # v52b / mcts v2 路径
-                                                  ↓
+make_evaluator(data)  →  evaluator(v4 IR Node)  →  面板 (T,N)   # v61 主线：gp v53 / mcts v3
+                                                   ↓
                               fitness.compute(面板)  →  float
-                                                  ↓
+                                                   ↓
                             GPEngineV53 / MCTSEngineV3（只做搜索调度）
 ```
 
 ```python
-from factor.v6 import make_evaluator_ir, IndustryFitness   # ★ v53 配 IR 入口
-evaluator = make_evaluator_ir(data_dict)       # data 闭包，引擎零透传
+from factor.v61 import make_evaluator, IndustryFitness   # ★ 主线：AST v4 原生
+evaluator = make_evaluator(data_dict)       # data 闭包，引擎零透传
 fitness = IndustryFitness(future_returns=ret_df, returns=ret_df, top_n=3)
 
 from utils.gp.v53 import GPEngineV53
@@ -43,24 +42,29 @@ gp = GPEngineV53(evaluator=evaluator, fitness=fitness, ...)
 **好处**：换搜索引擎不用改评估逻辑；换适应度（IC / SR / 描述性）不用改搜索代码。
 
 > ⚠️ **`evaluator(tree)` 是唯一正确签名**，data 由调用方闭包（两代皆然）。
-> **但"tree"的类型随引擎换代**：v53 收 **v4 IR `Node`**（配 `make_evaluator_ir`），
-> v52b 收 **v3 `ast.Expression`**（配 `make_evaluator`）—— 两者**不可互换**：
+> **但"tree"的类型随引擎换代**：v53 / mcts v3 收 **v4 IR `Node`**（配 `factor.v61` 的
+> `make_evaluator`），v52b / mcts v2 收 **v3 `ast.Expression`**（配 `factor.v6` 的
+> `make_evaluator`，该层已转维护）—— 两者**不可互换**：
 > 拿 v3 evaluator 喂 v53（或反之）会在求值期直接报错。**以源码为准。**
 
 ---
 
-## 二、v6 评估硬件四件套
+## 二、v61 评估硬件四件套（主线，AST v4 原生）
 
 ```python
-from factor.v6 import make_evaluator, IndustryFitness, FacEngine, FactorExpression
+from factor.v61 import make_evaluator, IndustryFitness, FacEngine, FactorExpression
 ```
 
 | 组件 | 作用 | 用法 |
 |---|---|---|
-| `make_evaluator(data)` | 工厂，闭包 data → `evaluator(tree)` → 面板（**收 v3 `ast.Expression`**，配 v52b） | `ev = make_evaluator(data_dict)` |
-| `make_evaluator_ir(data)` | 同上，但 **收 v4 IR `Node`**（配 v53；零转换直通 v4 `eval_panel`） | `ev = make_evaluator_ir(data_dict)` |
-| `FactorExpression(expr)` | 表达式求值 / 自省（v3 路径） | `FactorExpression("cs_rank(ts_roc(CLOSE,20))").evaluate(data)` |
+| `make_evaluator(data, ranked=False)` | 工厂，闭包 data → `evaluator(tree)` → 面板（**收 v4 IR `Node`**，配 gp v53 / mcts v3；零转换直通 v4 `eval_panel`） | `ev = make_evaluator(data_dict)` |
+| `FactorExpression(expr)` | 表达式求值 / 自省（基 v4 `Expression` 门面，`evaluate` 返回面板） | `FactorExpression("cs_rank(ts_roc(CLOSE,20))").evaluate(data)` |
 | `IndustryFitness(...)` | 行业轮动适应度 | `fitness.compute(面板) → float` |
+| `FacEngine` | 因子轮动回测（fast / full / vector 三模式） | `FacEngine.backtest(panel, assets, mode='fast', top_n=3)` |
+
+> **维护版对照**：`factor.v6`（转维护）= `make_evaluator` 收 **v3 `ast.Expression`**（配 gp v52b /
+> mcts v2），另有 `make_evaluator_ir`（v4 IR）—— 后者已转正为 v61 的 `make_evaluator`。
+> 新代码一律用 v61。
 | `FacEngine.backtest(...)` | 因子轮动回测 | 返回 `AccountAnalyzer`，详见 ft2-backtest |
 
 **FactorExpression 自省**：`expr.variables` / `expr.functions` / `expr.complexity`（AST 节点数）
@@ -73,7 +77,7 @@ from factor.v6 import make_evaluator, IndustryFitness, FacEngine, FactorExpressi
 - 数学：`abs log sqrt sign exp tanh sigmoid gauss ...`
 - Python 原生：`+ - * / > < and or not`，三元 `a if cond else b`
 
-**公式库**：`from factor.v6.formulas import ALPHA101, ALPHA191, BASIC_FACTORS, INDUSTRY_ALPHA, ALPHA158`
+**公式库**：`from factor.v61.formulas import ALPHA101, ALPHA191, BASIC_FACTORS, INDUSTRY_ALPHA, ALPHA158`
 
 ---
 
@@ -89,7 +93,7 @@ from utils.gp.v53 import GPEngineV53, EvolutionConfig, Individual, TreeGenConfig
 ```python
 GPEngineV53(
     # 1. 评估管道（契约3，必须）
-    evaluator=evaluator,              # evaluator(IR Node) → 面板（配 make_evaluator_ir）
+    evaluator=evaluator,              # evaluator(IR Node) → 面板（配 factor.v61 的 make_evaluator）
     fitness=fitness,                  # .compute(面板) → float
     # 2. 搜索空间（必须）
     tree_config=TreeGenConfig(...),   # 搜索空间声明 + 采样空间（见 §3.3）
@@ -222,7 +226,7 @@ engine.run(verbose=True)      # 也支持 callback：run(verbose=True, callback=
 ```python
 from utils.mcts.v3 import MCTSEngineV3, ActionConfig, EngineConfig
 MCTSEngineV3(
-    evaluator=evaluator,              # evaluator(v4 IR Node) → 面板（配 make_evaluator_ir）
+    evaluator=evaluator,              # evaluator(v4 IR Node) → 面板（配 factor.v61 的 make_evaluator）
     fitness=fitness,                  # .compute(面板) → score
     action_config=ActionConfig(...),  # ★ MCTS 专属：搜索空间边界（顶层直接导出）
     selection=None,                   # 默认 BayesianUCB；prior_fn= 接线先验（AlphaCFG/AlphaPROBE 位）
@@ -285,9 +289,9 @@ from utils.search import SeedSpec, SearchReport, EvaluatorSpec, FitnessSpec, \
 与 IC / SR 类相反的另一条路——**不评价"预测收益的能力"，而评价"描述市场结构的能力"**：
 
 ```python
-from factor.v6 import make_evaluator_ir      # v53 配 IR 入口（v52b 用 make_evaluator）
+from factor.v61 import make_evaluator      # v61 主线（AST v4 原生）
 
-evaluator = make_evaluator_ir(data_dict)
+evaluator = make_evaluator(data_dict)
 fitness = MyDescriptiveFitness(data)      # 自行实现 compute(panel) → float
 score = fitness.compute(panel)            # 面板 (T,) 或 (T,1)
 ```
@@ -350,7 +354,7 @@ rep.print(); rep.to_json('output/validate_report.json')
 | 4 | 权重键拼错（如 `'Ts_Rank'`） | **启动期 ValueError**（契约7：冲突不静默）——未注册函数名 / 未知形状组均报错。键名查 `ScopeFacts().functions`，分类名查 `utils/ast/core` 的 `VALID_FUNC_CATEGORIES`（v4 口径） |
 | 5 | 适应度返回 NaN / 常数面板 | 会被判 `-999` 并计入缓存，浪费搜索。必须返回有限标量 |
 | 6 | 改了 fitness 逻辑但结果没变 | **仅 v5/v6 适用**（SQLite 适应度缓存，`cache_db` 不换就读旧值）。**v51 / v52b / v53 都无 fitness 缓存**，同表达式会重复评估，改逻辑即时生效 |
-| 7 | 直用 `utils.gp.v5` 忘传 evaluator | 所有个体 fitness = -999。用 v53 + factor.v6 评估硬件无此问题 |
+| 7 | 直用 `utils.gp.v5` 忘传 evaluator | 所有个体 fitness = -999。用 v53 + factor.v61 评估硬件无此问题 |
 | 8 | 抄 v5 参数到 v53 | `lexicase`/`age_enabled` 默认值不同，见 §3.2 |
 | 9 | 搜索出的因子直接当结论 | 必须走 `ft2-backtest` 的 **full 回测 + WF 验证**，全样本 SR 不可信 |
 | 10 | `seed_expressions=['str',...]`（v5 API）构造报 TypeError | v53 是契约1 `seeds=[SeedSpec(expression='...'), ...]`，从 `utils.search` 导入 |
@@ -358,7 +362,7 @@ rep.print(); rep.to_json('output/validate_report.json')
 | 12 | 描述性适应度维度错位（行为矩阵按标的 (N,4)，掩码按天切） | 行为矩阵必须与特征**同长度**：单标的场景 behaviors 是 (T,4) 逐日行为，hi/lo 掩码按"天"切。建议 compute 开头加维度哨兵 `if fv.shape[0] != self.behaviors.shape[0]: return -999.0` |
 | 13 | `TreeGenConfig(adaptive=True)` → TypeError | `adaptive`/`adaptive_lr`/`adaptive_every` 已硬删除；**v53 并且不搬 legacy 三字段**（`ts_weights`/`math_weights`/`func_allowlist` 只有 v52b 收）。方向闭环 = `EvolutionConfig(weight_provider=...)`（v53 独有）或自读 `direction_report()` 后回写权重 |
 | 14 | 同时给 `weights` 和 `scope`（或 legacy 字段）→ ValueError | 范围声明**入口互斥**，只用一个（首推 `weights`）；v52b 的 legacy 字段自动归一化 + 一次迁移 warning，**v53 直接 TypeError** |
-| 15 | **v3 evaluator 喂给 v53**（或反向） | 树类型不同：v53 收 **v4 IR `Node`**（配 `make_evaluator_ir`），v52b 收 **v3 `ast.Expression`**（配 `make_evaluator`）——混用会在求值期报错（不是静默出错） |
+| 15 | **v3 evaluator 喂给 v53**（或反向） | 树类型不同：v53 收 **v4 IR `Node`**（配 `factor.v61` 的 `make_evaluator`），v52b 收 **v3 `ast.Expression`**（配 `factor.v6` 的 `make_evaluator`）——混用会在求值期报错（不是静默出错） |
 
 ---
 
@@ -366,7 +370,7 @@ rep.print(); rep.to_json('output/validate_report.json')
 
 ```
 1. 准备 data_dict / data
-2. make_evaluator_ir(data) → evaluator（v53 配 IR 入口；v52b 用 make_evaluator）
+2. make_evaluator(data) → evaluator（factor.v61 主线，AST v4 原生）
 3. 选/写 fitness（IC / SR / DescriptiveFitness / 自定义）
 4. 配 TreeGenConfig（★ 主动设计搜索空间：weights 声明 + var_weights，别放任默认）
 5. GPEngineV53(evaluator=, fitness=, tree_config=, evo_config=, seeds=, random_seed=42)

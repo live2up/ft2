@@ -2,7 +2,7 @@
 """
 ft2-factor 参考模板 — GP v53 接线（自包含，合成数据）
 ============================================================
-来源: skill ft2-factor | 基于 factor.v6 评估硬件（IR 路径）+ utils/gp.v53 + utils.search
+来源: skill ft2-factor | 基于 factor.v61 评估硬件（AST v4 原生）+ utils/gp.v53 + utils.search
 
 运行:
     OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 python factor_search.py
@@ -19,11 +19,11 @@ py 不固化「评分设计」: 目标函数是任务变量，每个探索必须
 #   factor 库（参照 IndustryFitness 的库内地位），勿堆进本模板。
 
 MCTS v3 与 GP 架构对称（同遵契约3，差异仅 action_config），接线见 SKILL.md §四；
-MCTS v3 同为 **ast v4 原生**（配 make_evaluator_ir）；mcts v2 转维护（配 make_evaluator，勿用）。
+MCTS v3 同为 **ast v4 原生**（配 factor.v61 的 make_evaluator）；mcts v2 转维护（配 factor.v6 的 make_evaluator，勿用）。
 
 铁律:
-  1. evaluator 签名是 evaluator(tree)，data 由 make_evaluator_ir 闭包 —— 不是 (data, tree)；
-     v53 的 tree 是 **v4 IR Node**（v52b 才用 make_evaluator 收 v3 ast.Expression）
+  1. evaluator 签名是 evaluator(tree)，data 由 make_evaluator 闭包 —— 不是 (data, tree)；
+     v53 的 tree 是 **v4 IR Node**（v52b 才配 factor.v6 的 make_evaluator 收 v3 ast.Expression）
   2. v53 的 TreeGenConfig **在顶层**（from utils.gp.v53 import TreeGenConfig）；
      只有 v52b / v51 才需 from utils.gp.v5X.config 深层导入
   3. var_weights 是黑名单语义：未列出的变量一律禁用
@@ -37,7 +37,7 @@ import numpy as np
 
 sys.path.insert(0, r'D:\01-Doc\Quant\ft2')
 
-from factor.v6 import make_evaluator_ir, FactorExpression       # noqa: E402
+from factor.v61 import make_evaluator, FactorExpression       # noqa: E402
 from utils.gp.v53 import GPEngineV53, EvolutionConfig, TreeGenConfig   # noqa: E402 ★ 顶层全导出
 from utils.search import SeedSpec                               # noqa: E402 契约1 种子接力
 
@@ -105,7 +105,7 @@ class FitnessSkeleton:
 def template_gp_search():
     data = make_panel()
 
-    evaluator = make_evaluator_ir(data)               # ★ data 在此闭包（v53 收 IR Node）
+    evaluator = make_evaluator(data)               # ★ data 在此闭包（v53 收 IR Node）
     fitness = FitnessSkeleton()                       # 占位评分，真实任务换成你的目标
 
     # 权重聚焦：★ 6 个变量全写（否则未列的被禁用），AMOUNT/VOLUME 偏置
@@ -150,7 +150,7 @@ def template_gp_search():
 # ══════════════════════════════════════════════════════════════
 def template_gp_min():
     data = make_panel(n_days=400, n_symbols=10, seed=7)
-    evaluator = make_evaluator_ir(data)
+    evaluator = make_evaluator(data)
     # 维度哨兵用法演示：实际任务中传未来收益/行为矩阵的行数（构造期闭包）
     fitness = FitnessSkeleton(expected_len=data['CLOSE'].shape[0])
 
@@ -184,7 +184,7 @@ def template_gp_min():
 def template_c_verify(expr_str, data=None):
     """搜到冠军后，必须走 full 回测 + WF，不能用搜索 fitness 当结论。
 
-    注：这里用 factor.v6 的 `FactorExpression`（v3 表达式路径）求值 —— 冠军是**字符串**，
+    注：这里用 factor.v61 的 `FactorExpression`（AST v4 表达式路径）求值 —— 冠军是**字符串**，
     表面语法两代通用；若要直接用 v4 IR 求值，见 `utils/ast/v4` 的 `parse_expression` + `eval_panel`。
     """
     data = data or make_panel()

@@ -1,6 +1,6 @@
 # factor 模块 AI 助手指南
 
-> **版本：v6 | 更新日期：2026-08-18**
+> **版本：v61 | 更新日期：2026-10-21**
 
 ## 项目定位
 
@@ -10,12 +10,13 @@
 
 | 版本 | 状态 | 说明 |
 |------|------|------|
-| **v6** | **主线** | 纯评估硬件层，注入 utils/gp/v51 + utils/mcts/v2，`from factor.v6 import ...` |
+| **v61** | **主线** | AST v4 原生纯评估硬件层，注入 utils/gp/v53 + utils/mcts/v3 主力栈，`from factor.v61 import ...` |
+| v6 | 转维护（2026-10-21） | AST v3 后端纯评估硬件层，服务 gp/v52b + mcts/v2 维护版；既有调用继续可用、缺陷可修、不再接收新功能 |
 | v5 | 冻结 | 评估硬件 + GP/MCTS 搜索包装器（gp/v5 + mcts/v1），不再演进 |
 | v4 | 已归档（2026-08-25） | 与 v5 接口一致，功能已被 v5 全量覆盖 |
 | v3 | 已归档（2026-08-25） | 自研 Parser + 23 原语，公式库已由 v5 完整版（191+alpha158）替代 |
 
-## v6 核心架构
+## v61 核心架构
 
 ```
 v3:  自研Parser → 23原语 → FactorFacEngine (ft2.core) → FactorExpression
@@ -27,9 +28,19 @@ v4:  signals.v4 AST DSL → 72原语实时计算 → ft2.core Engine回测 → F
 v5:  signals.v4 AST DSL → 72原语 → ft2.core Engine → GP/MCTS 包装层（已冻结）
      局限: 评估硬件与搜索包装器耦合, 搜索算法演进受 factor 层牵制
 
-v6:  纯评估硬件层 → 注入 utils/gp/v51 + utils/mcts/v2（四/五契约）
+v6:  纯评估硬件层 → 注入 utils/gp/v51 + utils/mcts/v2（四/五契约）  [转维护]
      优势: 评估与搜索彻底解耦, 引擎零 factor 依赖, 一对多注入
+
+v61: 纯评估硬件层（AST v4 原生）→ 注入 utils/gp/v53 + utils/mcts/v3（主力栈）
+     变化: evaluator 收 v4 IR Node（零转换, 与 gp/v53 Individual.tree 同型）
+           表达式门面改基 v4 Expression, 回测/适应度硬件零 AST 依赖故原样平移
+     动机: v6 的 ast v3 后端已转维护, 且 v51/mcts-v2 均已非主力 ⇒ 主力栈配套层缺失
 ```
+
+> **为什么叫 v61（次版本）而不是 v7**：按版本号语义（表示换代 ⇒ 主版本号；
+> 能力/口径演进 ⇒ 次版本号）。v6 → v61 对 factor 层而言只是**求值后端换代**
+> （ast v3 → ast v4），factor 层对外契约（evaluator→面板 / fitness→float /
+> FacEngine 三模式）完全未变，故走次版本；v6 转维护保留（服务 gp/v52b + mcts/v2）。
 
 ## 架构总览
 
@@ -37,41 +48,53 @@ v6:  纯评估硬件层 → 注入 utils/gp/v51 + utils/mcts/v2（四/五契约�
         面板数据 Dict[str, ndarray(T,N)]
                       │
                       ▼
-            factor/v6/hardware.py
+            factor/v61/hardware.py
             make_evaluator(data)
-            evaluator(tree) → 面板(T,N)
+            evaluator(tree: v4 IR) → 面板(T,N)
                       │
       ┌───────────────┼───────────────┐
       ▼               ▼               ▼
-factor/v6/      factor/v6/      factor/v6/
+factor/v61/      factor/v61/      factor/v61/
 expression.py   fitness.py      engine.py
 FactorExpression IndustryFitness FacEngine
-_ExpressionFromAST compute(面板)  fast/full/vector
-                  ↑ [删除] 2026-09-30 → AstExpression.from_tree(基类 tree 入口)
-      │               │               │
-      └───────┬───────┘               │
-              ▼                       │
-      契约3 两段式分离                │
-      evaluator + fitness             │
-              │                       │
-   ┌──────────┴──────────┐            │
-   ▼                     ▼            │
-utils/gp/v51/     utils/mcts/v2/      │
-GPEngineV51       MCTSEngine          │
-   └──────────┬──────────┘            │
-              └────── 共享评估硬件 ────┘
+(基 v4 Expression) compute(面板)  fast/full/vector
+                  │               │
+      ┌───────────┴───────┐       │
+      ▼                   ▼       │
+契约3 两段式分离        │       │
+evaluator + fitness     │       │
+      │                 │       │
+   ┌──┴──────────────┐  │       │
+   ▼                 ▼  ▼       ▼
+utils/gp/v53/  utils/mcts/v3/  │
+GPEngineV53    MCTSEngineV3    │
+   └──────────┬──────────┘      │
+              └────── 共享评估硬件 ─┘
 ```
+
+> **一对多注入**：gp/v53 与 mcts/v3 的 evaluator 口径完全一致
+> （`tree: v4 IR Node → 面板`），故 **同一个 evaluator 可同时注入两者**
+> ——v6 当年的设计目标在主力栈上成立（已端到端验证：gp/v53 best 0.868、
+> mcts/v3 best 1.578，合成 31 行业面板）。
 
 ## 目录结构
 
 ```
 factor/
-├── v6/                     # 主线 ← 纯评估硬件层 (唯一演进版本)
+├── v61/                    # 主线 ← AST v4 原生纯评估硬件层（唯一演进版本）
+│   ├── __init__.py         # 统一导出
+│   ├── engine.py           # FacEngine (fast/full/vector 三模式, ft2.core 驱动)
+│   ├── expression.py       # FactorExpression (基 v4 Expression 门面, 面板求值)
+│   ├── fitness.py          # IndustryFitness + FitnessCalculator (面板→分数)
+│   ├── hardware.py         # make_evaluator (收 v4 IR Node, 评估硬件组装工厂)
+│   ├── regression_test.py  # 入库回归 (11 项, 合成数据自包含)
+│   └── formulas/           # 公式库 (ALPHA101/191/158/BASIC/INDUSTRY)
+├── v6/                     # 转维护 (AST v3 后端, 服务 gp/v52b + mcts/v2)
 │   ├── __init__.py         # 统一导出
 │   ├── engine.py           # FacEngine (fast/full/vector 三模式, ft2.core 驱动)
 │   ├── expression.py       # FactorExpression (+ 基类 from_tree 入口, AST 求值)
 │   ├── fitness.py          # IndustryFitness + FitnessCalculator (面板→分数)
-│   └── hardware.py         # make_evaluator (评估硬件组装工厂)
+│   └── hardware.py         # make_evaluator (v3 路径) + make_evaluator_ir (v4 路径)
 ├── v5/                     # 冻结 (评估硬件 + GP/MCTS 搜索包装器)
 │   ├── __init__.py         # 统一导出
 │   ├── base.py             # FactorLibrary + FactorMetadata
@@ -91,31 +114,36 @@ factor/
 
 ---
 
-## 核心 API (v6，主线)
+## 核心 API (v61，主线)
 
-v6 是纯评估硬件层，搜索算法在 `utils/gp/v51` / `utils/mcts/v2`。探索脚本自己组装 evaluator + fitness，一对多注入算法引擎。
+v61 是纯评估硬件层（AST v4 原生），搜索算法在 `utils/gp/v53` / `utils/mcts/v3`。探索脚本自己组装 evaluator + fitness，一对多注入算法引擎。
 
 ```python
-from factor.v6 import make_evaluator, IndustryFitness, FacEngine, FactorExpression
+from factor.v61 import make_evaluator, IndustryFitness, FacEngine, FactorExpression
 
-# 1. 求值硬件：make_evaluator(data) → evaluator(tree) → 面板(T,N)
+# 1. 求值硬件：make_evaluator(data) → evaluator(tree: v4 IR Node) → 面板(T,N)
 evaluator = make_evaluator(data_dict)               # data 闭包，引擎零透传
+evaluator_ranked = make_evaluator(data_dict, ranked=True)   # 截面排名面板
 
 # 2. 适应度硬件：fitness.compute(面板) → float（两段式第二段）
 fitness = IndustryFitness(future_returns=ret_df, returns=ret_df, top_n=3)
 
-# 3. 回测硬件：FacEngine 三模式（与 v5 接口一致）
+# 3. 回测硬件：FacEngine 三模式（与 v5/v6 接口一致）
 analyzer = FacEngine.backtest(panel, assets, mode='fast', top_n=3, rebalance='W')
 
-# 4. 注入搜索引擎（一对多）
-from utils.gp.v51 import GPEngineV51
-gp = GPEngineV51(evaluator=evaluator, fitness=fitness, ...)
+# 4. 注入搜索引擎（一对多，同一 evaluator 可喂两个引擎）
+from utils.gp.v53 import GPEngineV53
+gp = GPEngineV53(evaluator=evaluator, fitness=fitness, tree_config=..., ...)
 
-from utils.mcts.v2 import MCTSEngine
-mcts = MCTSEngine(evaluator=evaluator, fitness=fitness, action_config=..., ...)
+from utils.mcts.v3 import MCTSEngineV3, ActionConfig, EngineConfig
+mcts = MCTSEngineV3(evaluator=evaluator, fitness=fitness,
+                    action_config=ActionConfig(...), config=EngineConfig(...))
 ```
 
-> v6 只含 engine/expression/fitness/hardware 四模块；不含搜索包装器（gp_engine/mcts_engine 已冻结在 v5）。详见 `factor/v6/__init__.py`。
+> v61 只含 engine/expression/fitness/hardware 四模块 + formulas 副本 + 回归测试；
+> 不含搜索包装器（gp_engine/mcts_engine 冻结在 v5）。详见 `factor/v61/__init__.py`。
+> 表达式侧：`FactorExpression("cs_rank(ts_roc(CLOSE, 20))").evaluate(data)` → 面板；
+> `evaluate_ranked(data)` → 0~1 排名面板；`variables/functions/complexity` 自省可用。
 
 ## 核心 API (v5，冻结)
 
@@ -346,16 +374,21 @@ results = quick_ic_batch(exprs, panel_data, returns)
 
 ## 注意事项
 
-- **v6 主线**：`from factor.v6 import make_evaluator, IndustryFitness, FacEngine`
-- v5 冻结，接口仍可用（`from factor.v5 import FactorExpression, FacEngine, FactorLibrary, GPEngine`），新探索统一用 v6 + utils/gp/v51 / utils/mcts/v2
+- **v61 主线**：`from factor.v61 import make_evaluator, IndustryFitness, FacEngine, FactorExpression`
+  （AST v4 原生，配套主力搜索栈 utils/gp/v53 + utils/mcts/v3）
+- v6 转维护：接口仍可用（`from factor.v6 import make_evaluator, ...`），服务 gp/v52b + mcts/v2 维护版；
+  其 `make_evaluator` 收 v3 树、`make_evaluator_ir` 收 v4 IR（v61 的入口即由此转正）
+- v5 冻结，接口仍可用（`from factor.v5 import FactorExpression, FacEngine, FactorLibrary, GPEngine`）
 - v4 已删除（2026-08-25 归档，git 历史可追溯）
-- FactorExpression 曾基于 signals.v4 Expression（v4 已于 2026-09-29 归档删除）；v6 直连 utils.ast.v2，语法完全一致
+- FactorExpression 曾基于 signals.v4 Expression（v4 已于 2026-09-29 归档删除）；
+  **v61 基 `utils.ast.v4` 的 Expression 门面**（v6 为 ast v3），语法完全一致
 - FacEngine 与 signals/v4 FacEngine 架构对齐（v4 已归档），新增 vector 纯矩阵模式
 - fast 模式内部走 `core.Engine.run_fast()` + `FastAccount`，不生成快照/交易记录
 - full 模式走 `core.Engine.run()` + `AccountManager`，完整快照+交易记录
-- 截面排名推荐使用 `evaluate_ranked()` 或 `Expression.rank_panel()`
+- 截面排名推荐使用 `evaluate_ranked()` 或 `make_evaluator(data, ranked=True)`
+- 因子端**保留 NaN**（信号域才 NaN→0）：面板里的 NaN 是输入传播，不是"无信号"标记
 - 72 原语覆盖 WorldQuant 时序算子的 96%，截面 100%
-- 扩展新原语：`utils.ast.v2.register_function()` 注册 → 因子模块即用（原写 signals.v4，该层已于 2026-09-29 归档删除）
+- 扩展新原语：`utils.ast.v4.register_function()` 注册 → 因子模块即用（v6 层为 ast.v3）
 - 知识库指标键频率后缀：`sharpe_ratio_d`（日度）、`sharpe_ratio_w`（周度）、`sharpe_ratio_m`（月度）
 - GP 引擎核心算法在 `utils/gp/v5/`，factor/v5/gp_engine.py 仅为包装层
 - GP 内部参数调优：`_mutate_param` 权重 40%，自动探索窗口/常数最优值，无需外部网格

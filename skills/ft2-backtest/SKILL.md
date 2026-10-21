@@ -33,7 +33,7 @@ import sys
 sys.path.insert(0, r'D:\01-Doc\Quant\ft2')   # ★ ft2 仓库根（固定路径）
 from core import Backtester, AccountAnalyzer, OrderSide, BenchHolder, context
 from core.backtest import VectorBacktester   # ★ 未导出到 core 顶层，必须深层导入
-from factor.v6 import FacEngine              # 直达：因子轮动
+from factor.v61 import FacEngine              # 直达：因子轮动
 from signals.v5 import SigEngine             # 直达：择时信号
 ```
 
@@ -201,7 +201,7 @@ analyzer = SigEngine.backtest_stateful(data, buy_expr, sell_expr, max_hold=10,
   要稳定满仓请显式留余量：`engine_kwargs={'future_config': {'contracts': {symbol: {'multiplier': 1, 'margin_ratio': 0.8}}}}`
 - `data` = 单标的 OHLCV DataFrame：index=DatetimeIndex，列名**小写**（引擎按小写取价，不转换列名）；信号按 index 对齐
 
-### FacEngine — factor.v6 因子轮动
+### FacEngine — factor.v61 因子轮动
 
 ```python
 analyzer = FacEngine.backtest(panel, assets, mode='full', top_n=3,

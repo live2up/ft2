@@ -82,10 +82,10 @@ utils/ast(IR + 原语) → core(引擎·账户) → factor·signals(评估硬件
 
 ## 四、调用准则（ft2/AGENTS.md）
 
-- **零封装**：直接调 ft2 API，不建中间层（`模板 → factor.v6` ✓，`模板 → 自封装 → v6` ✗）
+- **零封装**：直接调 ft2 API，不建中间层（`模板 → factor.v61` ✓，`模板 → 自封装 → v61` ✗）
 - **显式传参**：不依赖闭包变量，否则模板复制后跑不通
 - **调用链 ≤ 2 层**
-- **顶层导入**：`from factor.v6 import FacEngine`（不是 `from factor.v6.engine import ...`）
+- **顶层导入**：`from factor.v61 import FacEngine`（不是 `from factor.v61.engine import ...`）
 - **能主线就用主线**：不手写 ft2 已有的功能
 
 ### 用户红线

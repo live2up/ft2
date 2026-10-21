@@ -2,9 +2,13 @@
 factor/v6/hardware.py — 评估硬件组装工厂
 =============================================================================
 
+[转维护] 2026-10-21：主线已移交 `factor/v61`（AST v4 原生，服务 gp/v53 + mcts/v3）。
+  本模块继续可用、缺陷可修；`make_evaluator_ir`（v4 IR 路径）在 v61 转正为唯一入口
+  `make_evaluator`，本层的 v3 路径保留服务 gp/v52b / mcts/v2 维护版。
+
 [独立] 2026-08-17 factor/v6 是「纯评估硬件层」的最新架构版本：
   - 独立拥有评估硬件实现（engine/expression/fitness），不跨 factor.v5 引用，
-    只依赖 core + utils.ast.v2（只读共享底层）。
+    只依赖 core + utils.ast.v3（只读共享底层）。
   - 提供统一签名（契约3 两段式）的组装工厂：
       make_evaluator(data)  → evaluator(tree) → 面板（data 闭包）
   - 一对多注入：同一个 evaluator 可注入任何算法引擎（gp v51 / mcts v2）。
