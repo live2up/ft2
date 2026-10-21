@@ -306,6 +306,20 @@ BETA_MACRO = dict(
     #   ⇒ 需要严格 OLS 斜率/残差请用 `reg_slope` / `reg_resid` 原语
     #     （同一批有效配对点算 var/cov，且带零方差闸）。
     #   [拍板] 2026-10-21 用户：本宏保留"一般示例"定位，**不**改为 `reg_slope` 别名。
+    #
+    # ── 形参命名注意（2026-10-21 核对业内规范）──
+    #   本宏形参 (x, y) 的**字母顺序**与 `reg_slope(y, x, d)` 相反，但
+    #   **位置语义相同**：第 1 参数 = 被解释变量，第 2 参数 = 解释变量。
+    #   实测（两列方差差 25 倍的强不对称数据）：
+    #     beta(CLOSE,VOLUME) ≡ reg_slope(CLOSE,VOLUME)  → max|diff| 1e-11
+    #     reg_slope(VOLUME,CLOSE) 为反方向回归 → 量级差 18.3 倍
+    #   业内主流均为"被解释变量在前"：
+    #     · WorldQuant Alpha101 `ts_regression(y, x, d, lag, rettype)`
+    #     · GTJA 191 `REGBETA(Y, X, d)`
+    #     · statsmodels `OLS(endog, exog)`；R `lm(y ~ x)`；Excel `SLOPE(known_ys, known_xs)`
+    #     例外：`scipy.stats.linregress(x, y)` 为"解释在前"。
+    #   ⇒ `reg_slope(y, x, d)` 遵循主流规范，无需改动；本宏只是形参命名反直觉
+    #     （用 x 表示被解释变量），阅读时按**位置**而非字母对位。
     # [S1-1] 2026-10-05 显式槽声明（6 元组：name/kind/min/max/pool/hard）。
     #   宏的标量槽与原语**同一套** `Slot` 声明 —— 铁律 T1「工具层零宏特判」。
     slots=(('d', 'int', None, None, (20, 40, 60), False),),
