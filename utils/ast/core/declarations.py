@@ -292,34 +292,32 @@ VARIABLES = (
 #   定位 = **示例 / GP 种子模板**，演示"宏 = 既有原语的组合"，不承诺与原语同口径。
 #   需要严格统计口径时请直接调原语。
 BETA_MACRO = dict(
-    name='beta', params=('x', 'y', 'd'),
-    body='ts_cov(x, y, d) / (ts_std(y, d) ** 2)',
+    name='beta', params=('y', 'x', 'd'),
+    body='ts_cov(y, x, d) / (ts_std(x, d) ** 2)',
     category='relation',
-    description='Beta系数示例宏: Cov(x,y)/Var(y)（非严格 OLS；含 NaN 面板请用 reg_slope 原语）',
+    description='Beta系数示例宏: Cov(y,x)/Var(x)（非严格 OLS；含 NaN 面板请用 reg_slope 原语）',
+    # ── 形参命名（2026-10-21 规范对齐）──
+    #   本宏形参 `(y, x, d)` = (被解释, 解释)，与 `reg_slope(y, x, d)` **完全一致**，
+    #   也符合业内主流"被解释变量在前"：
+    #     · WorldQuant Alpha101 `ts_regression(y, x, d, lag, rettype)`
+    #     · GTJA 191 `REGBETA(Y, X, d)`
+    #     · statsmodels `OLS(endog, exog)`；R `lm(y ~ x)`；Excel `SLOPE(known_ys, known_xs)`
+    #     例外：`scipy.stats.linregress(x, y)` 为"解释在前"。
+    #   [变更] 2026-10-21 原形参为 `(x, y)`（用 x 表示被解释变量，与数学习惯
+    #     相反、且与 reg_slope 字母顺序颠倒）→ 改为 `(y, x)`。
+    #     **位置语义未变**（第 1 参数仍=被解释、第 2 参数仍=解释）⇒ 所有位置调用
+    #     （如 `beta(CLOSE, VOLUME, 20)`）的语义与历史结果不变（v3/v4 parity 为值级）。
+    #
     # ── 与 `reg_slope` 原语的关系（2026-10-21 实测，**勿当等价别名**）──
-    #   `beta(x,y,d)` ≡ Cov(x,y)/Var(y)；`reg_slope(x,y,d)` ≡ OLS(y~x) 斜率。
+    #   `beta(y,x,d)` ≡ Cov(y,x)/Var(x)；`reg_slope(y,x,d)` ≡ OLS(y~x) 斜率。
     #   · 干净数据：逐位一致（实测 max|diff| 1.8e-12）
-    #   · 含 NaN 5%：**偏差可达 0.24**（约 20% 量级）—— 分子 `ts_cov` 按 x/y
-    #     **配对**过滤 NaN，分母 `ts_std` 只过滤 **y 单边** NaN ⇒ 两者不是同一批点
+    #   · 含 NaN 5%：**偏差可达 0.24**（约 20% 量级）—— 分子 `ts_cov` 按 y/x
+    #     **配对**过滤 NaN，分母 `ts_std` 只过滤 **x 单边** NaN ⇒ 两者不是同一批点
     #   · 近零方差（var < 1e-15）：`reg_slope` 显式判 NaN；本宏是裸除，
     #     会给百万级数值
     #   ⇒ 需要严格 OLS 斜率/残差请用 `reg_slope` / `reg_resid` 原语
     #     （同一批有效配对点算 var/cov，且带零方差闸）。
     #   [拍板] 2026-10-21 用户：本宏保留"一般示例"定位，**不**改为 `reg_slope` 别名。
-    #
-    # ── 形参命名注意（2026-10-21 核对业内规范）──
-    #   本宏形参 (x, y) 的**字母顺序**与 `reg_slope(y, x, d)` 相反，但
-    #   **位置语义相同**：第 1 参数 = 被解释变量，第 2 参数 = 解释变量。
-    #   实测（两列方差差 25 倍的强不对称数据）：
-    #     beta(CLOSE,VOLUME) ≡ reg_slope(CLOSE,VOLUME)  → max|diff| 1e-11
-    #     reg_slope(VOLUME,CLOSE) 为反方向回归 → 量级差 18.3 倍
-    #   业内主流均为"被解释变量在前"：
-    #     · WorldQuant Alpha101 `ts_regression(y, x, d, lag, rettype)`
-    #     · GTJA 191 `REGBETA(Y, X, d)`
-    #     · statsmodels `OLS(endog, exog)`；R `lm(y ~ x)`；Excel `SLOPE(known_ys, known_xs)`
-    #     例外：`scipy.stats.linregress(x, y)` 为"解释在前"。
-    #   ⇒ `reg_slope(y, x, d)` 遵循主流规范，无需改动；本宏只是形参命名反直觉
-    #     （用 x 表示被解释变量），阅读时按**位置**而非字母对位。
     # [S1-1] 2026-10-05 显式槽声明（6 元组：name/kind/min/max/pool/hard）。
     #   宏的标量槽与原语**同一套** `Slot` 声明 —— 铁律 T1「工具层零宏特判」。
     slots=(('d', 'int', None, None, (20, 40, 60), False),),
