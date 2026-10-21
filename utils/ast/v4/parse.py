@@ -29,21 +29,23 @@ from __future__ import annotations
 import ast
 from typing import Dict, List, Optional, Tuple
 
-from .errors import DSLSecurityError, DSLSyntaxError
+from .errors import DSLError, DSLSecurityError, DSLSyntaxError
 from .ir import (
     Node, Var, Const, Call,
     BINOP_NAMES, UNARY_NAMES, CMP_NAMES, BOOL_NAMES, IF_NAME,
 )
 from .registry import (
-    CALLABLES, SAFE_CONSTANTS, is_valid_variable, validate_slot,
+    CALLABLES, SAFE_CONSTANTS, is_valid_variable, register_macro_spec,
+    validate_slot,
 )
+from utils.ast.core import BETA_MACRO, TS_VAR_MACRO
 
 # [删除] 2026-10-08 tree_depth / tree_node_count：v3 同名别名（纯转发
 #   ir.depth / ir.node_count），v4 命名独立于 v3（用户拍板）⇒ 一个语义一个
 #   名字；唯一消费者 spec.py 改直用 ir.depth / ir.node_count，外部引用这两个
 #   名的模块全部走 v3（gp/v52·v52b·utils/llm·AI_tez），互不影响。
 __all__ = ['parse_expression', 'get_variables', 'get_functions',
-           'expand_macro', '_substitute']
+           'expand_macro', 'register_macro', 'load_core_macros', '_substitute']
 
 DEFAULT_MAX_DEPTH = 30
 DEFAULT_MAX_NODES = 500
@@ -455,6 +457,44 @@ def expand_macro(node: Call) -> Node:
             f"{len(spec.params)}（IR 已归位为位置实参，此处为防御闸）")
     binding = dict(zip(spec.params, node.args))
     return _substitute(spec.template, binding)
+
+
+# ============================================================
+# 宏注册（字符串入口；IR 模板组装在 registry.register_macro_spec）
+# ============================================================
+
+def register_macro(name: str, params, body: str, category: str = 'math',
+                   description: str = '', slots=()):
+    """注册宏（字符串入口）：ast 预扫 → 解析为 IR 模板 → registry 组装。
+
+    [拆分] 2026-10-21：原 `registry._macro_spec` 内延迟 import parse 解析宏体
+    —— `registry → parse` 反向边。现"字符串 → IR"留在本模块（ast/parse 能力
+    本来就在这里），registry 只接收**已解析模板**，依赖方向归位。
+    """
+    params = tuple(params)
+    # 闸③前置：宏体语法 + 禁宏套宏（ast 预扫，报错定位准确；命名规则由
+    # registry.register_macro_spec 统一校验，一处口径）
+
+    try:
+        raw = ast.parse(body.strip(), mode='eval')
+    except SyntaxError as e:
+        raise DSLError(f"宏 '{name}' 宏体语法错误: {e.msg}") from e
+    for nd in ast.walk(raw.body):
+        if isinstance(nd, ast.Call) and isinstance(nd.func, ast.Name):
+            spec = CALLABLES.get(nd.func.id)
+            if spec is not None and spec.is_macro:
+                raise DSLError(
+                    f"宏 '{name}' 的宏体调用了其他宏 '{nd.func.id}'："
+                    f"不允许宏套宏（需要组合请直接写成更长的宏体）")
+    template = parse_expression(body, _macro_params=params)
+    return register_macro_spec(name, params, template, category=category,
+                               description=description, slots=slots)
+
+
+def load_core_macros() -> None:
+    """内置宏数据（beta / ts_var）→ CALLABLES；包 `__init__` 在 parse 就绪后调用。"""
+    register_macro(**BETA_MACRO)
+    register_macro(**TS_VAR_MACRO)
 
 
 # ============================================================

@@ -57,14 +57,16 @@ v2 冻结不动；v3 停更转维护（消费端零迁移 ⇒ 无三轨外部负
 from .errors import (
     DSLError, DSLSyntaxError, DSLSecurityError, DSLParamError, ScopeError,
 )
-from . import registry as _registry_mod
 from .ir import (
-    Node, Var, Const, Call,
+    Node, Var, Const, Call, Hole,
     # [新增] 2026-10-08 波二补回：**算子名词汇**是表示层的一部分事实，而"造树"
     #   必须知道每一类运算符的名字与元数（否则引擎要么重复定义一份等价常量表
     #   ⟶ 双源漂移，要么无法构造 `__op_*`）。首个真实消费端 gp/v53 的 ops.py 即
     #   消费方（判据 = 方案 §7 R-d"每个能力绑定一个真实消费方才启用"）。
+    # [新增] 2026-10-21：`Hole` / `COMMUTATIVE_OPS` 上契约面 —— mcts/v3 原直取
+    #   `utils.ast.v4.ir`（绕过顶层），是真实消费方；补进声明面后消费端零绕过。
     BINOP_NAMES, UNARY_NAMES, CMP_NAMES, BOOL_NAMES, IF_NAME,
+    COMMUTATIVE_OPS,
     walk, depth, node_count, same,
 )
 # [调整] 2026-10-08 契约面收窄：原再导出的 `get_variables/get_functions`
@@ -72,7 +74,7 @@ from .ir import (
 #   [删除] 2026-10-08（同日后续）：`tree_depth`/`tree_node_count` 是
 #   `ir.depth`/`ir.node_count` 的纯别名，按"v4 命名独立于 v3"（用户拍板）已从
 #   parse.py 删除 —— 收窄即取正名，一个语义一个名字。
-from .parse import parse_expression
+from .parse import parse_expression, register_macro, load_core_macros
 from .surgery import (
     # [新增] 2026-10-08 波二补回 `get`：路径寻址是"取 + 换"一对（`get(tree, path)`
     #   取位点子树、`replace` 换），只有 replace 无法让消费端检视/筛选位点
@@ -85,7 +87,7 @@ from .surgery import (
     const_data_sites,
 )
 # parse 已就绪 → 内置宏数据转 IR 模板（beta / ts_var）
-_registry_mod._load_core_macros()
+load_core_macros()
 # [调整] 2026-10-08 v4 独立化（用户拍板：v4 不考虑兼容 v3，消费端为独立的
 #   gp/mcts 适配层）：to_tokens / to_ast **出契约面**（28→26）——
 #   · to_ast 定位是"过渡期适配/与 v2·v3 对拍互操作"，兼容使命随独立化结束；
@@ -96,9 +98,10 @@ _registry_mod._load_core_macros()
 from .printer import expr_str
 from .signature import canonical_key, subtree_keys
 from .compile import eval_panel, evaluate
+from .facts import ScopeFacts
 from .registry import (
-    ScopeFacts, is_valid_variable,
-    register_function, register_macro, register_variable,
+    is_valid_variable,
+    register_function, register_variable,
     unregister_function, unregister_macro, unregister_variable,
     make_var, make_const, make_call,
 )
@@ -115,15 +118,16 @@ from .space import SampleSpace, slot_const
 
 # ============================================================================
 # 契约面名单（守卫测试 `regression_test.py::test_contract_face_frozen` 固化：
-#   两表增删皆红）。两个常量本身**不属契约面**，故不进 __all__。
+#   三表增删皆红）。三个常量本身**不属契约面**，故不进 __all__。
 #
-#   · CONTRACT_CALLS = **调用面**（消费者直接调用的能力），目标带 26±4；
-#     完备性核对单 = 原方案 §5.6 的 Y1 八件
-#     （parse/unparse、depth+node_count、walk/sites/replace/simplify、
-#      canonical_key+subtree_hash、build_call+sample_*+siblings、scope check、
-#      eval_panel 面板求值）。
-#   · CONTRACT_DECLS = **声明面**（IR 数据类型 + 算子名词汇 + 错误族 + 注册），
-#     条目随声明/错误/算子词汇演进，**不参与 26±4 的带宽统计**（不可压缩：
+#   · CONTRACT_CALLS = **引擎消费面**（gp/v53 + mcts/v3 + factor/v61 +
+#     utils/search 真正调用的能力），目标带 26±4；
+#     [2026-10-21] 零生产消费的 evaluate / make_call / prune / swap /
+#     compact_grammar 已出契约面（函数保留在子模块）。
+#   · CONTRACT_EXTENSIONS = **公共扩展面**（register_* / unregister_*）：
+#     给外部用户注册自定义原语/宏/变量，不是引擎依赖，故单列、不占调用带宽。
+#   · CONTRACT_DECLS = **声明面**（IR 数据类型 + 算子名词汇 + 错误基类），
+#     条目随声明/算子词汇演进，**不参与 26±4 的带宽统计**（不可压缩：
 #     消费者要做 isinstance / 构造 `__op_*` / except，缺一即无法消费）。
 #     算子名词汇（`BINOP_NAMES` 等）**必须随表示层一起发布** —— 否则造树侧
 #     只能自己复制一份等价常量表（双源漂移，v4 新增算子时静默失配）。
@@ -136,34 +140,46 @@ CONTRACT_CALLS = (
     # ── 结构事实 ──
     'walk', 'depth', 'node_count', 'same',
     # ── 手术（路径寻址 · 纯函数返回新树）──
-    #   [新增] 2026-10-10 const_data_sites（26→27，带宽 26±4 内）：类型层事实
-    #   谓词（数据位裸 Const 检出），消费方 mcts/v3 expand 类型闸（M3-02/03）
-    'get', 'sites', 'param_sites', 'const_data_sites', 'replace', 'swap',
-    'prune', 'mask', 'simplify',
+    #   [调整] 2026-10-21：`swap` / `prune` 零生产消费（gp/v53、mcts/v3 只用
+    #   get/sites/param_sites/replace/mask/simplify/const_data_sites）⇒ 出契约面，
+    #   函数保留在 surgery 子模块。
+    'get', 'sites', 'param_sites', 'const_data_sites', 'replace',
+    'mask', 'simplify',
     # ── 签名（原料 + 默认键；口径族在消费侧）──
     'canonical_key', 'subtree_keys',
-    # ── 求值（2D 面板 + 1D 单品种）──
-    'eval_panel', 'evaluate',
+    # ── 求值（面板）──
+    #   [调整] 2026-10-21：`evaluate`（1D）零生产消费 ⇒ 出契约面（函数保留在
+    #   compile 子模块，供调试/1D 退路）。
+    'eval_panel',
     # ── 造树与采样（D7 偏离后采样落 v4；MCTS v3 复用）──
-    'make_var', 'make_const', 'make_call', 'SampleSpace', 'slot_const',
+    #   [调整] 2026-10-21：`make_call` 零生产消费（引擎走 SampleSpace.build_call）
+    #   ⇒ 出契约面，函数保留在 registry 子模块。
+    'make_var', 'make_const', 'SampleSpace', 'slot_const',
     # ── 范围事实（无采样：arity/slots/siblings/check/violations）──
     'ScopeFacts',
-    # ── 门面与 LLM 语法出口 ──
-    'Expression', 'compact_grammar',
+    # ── 门面 ──
+    #   [调整] 2026-10-21：`compact_grammar`（LLM 语法出口）零生产消费 ⇒ 出契约面。
+    'Expression',
+)
+
+# ── 公共扩展面（给人用，不是引擎依赖）────────────────────────────────────
+# [新增] 2026-10-21：注册 API 与"引擎消费面"分开列。六个名字零生产消费，但
+#   它们是**外部用户注册自定义原语/宏/变量**的入口，属对外能力而非引擎依赖。
+CONTRACT_EXTENSIONS = (
+    'register_function', 'register_macro', 'register_variable',
+    'unregister_function', 'unregister_macro', 'unregister_variable',
 )
 
 CONTRACT_DECLS = (
-    # ── 注册与注册表事实 ──
-    'register_function', 'register_macro', 'register_variable',
-    'unregister_function', 'unregister_macro', 'unregister_variable',
+    # ── 注册表事实查询 ──
     'is_valid_variable',
     # ── IR 数据类型（消费者 isinstance 分发）──
-    'Node', 'Var', 'Const', 'Call',
+    'Node', 'Var', 'Const', 'Call', 'Hole',
     # ── 算子名词汇（归约算子的内部名；造树侧必须知道名字与元数）──
     'BINOP_NAMES', 'UNARY_NAMES', 'CMP_NAMES', 'BOOL_NAMES', 'IF_NAME',
-    # ── 错误族（单一基类 + 四个子类；红线2：失败必须明确报错）──
-    'DSLError', 'DSLSyntaxError', 'DSLSecurityError', 'DSLParamError',
-    'ScopeError',
+    'COMMUTATIVE_OPS',
+    # ── 错误族（单一基类 + 范围错误；三个子类降级为 errors 子模块）──
+    'DSLError', 'ScopeError',
 )
 
-__all__ = list(CONTRACT_CALLS) + list(CONTRACT_DECLS)
+__all__ = list(CONTRACT_CALLS) + list(CONTRACT_EXTENSIONS) + list(CONTRACT_DECLS)

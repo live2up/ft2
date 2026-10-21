@@ -56,9 +56,11 @@ from __future__ import annotations
 
 from typing import List, Mapping, Optional, Tuple, Union
 
+from .declarations import Slot
 from .errors import ScopeError
+from .facts import ScopeFacts
 from .ir import Call, Const, Node, py_scalar
-from .registry import ScopeFacts, Slot, make_const, make_var
+from .registry import make_const, make_var
 
 __all__ = ['SampleSpace', 'slot_const']
 

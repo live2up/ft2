@@ -31,7 +31,7 @@ __all__ = [
     'OpSpec', 'OPERATORS',
     'BINOP_NAMES', 'UNARY_NAMES', 'CMP_NAMES', 'BOOL_NAMES', 'IF_NAME',
     'COMMUTATIVE_OPS', 'PRECEDENCE', 'is_operator',
-    'walk', 'walk_opaque_macros', 'children', 'depth', 'node_count', 'same',
+    'walk', 'children', 'depth', 'node_count', 'same',
     'py_scalar', 'static_numeric',
 ]
 
@@ -242,27 +242,6 @@ def walk(node: Node) -> Iterator[Node]:
         yield cur
         if isinstance(cur, Call) and cur.args:
             stack.extend(reversed(cur.args))
-
-
-def walk_opaque_macros(node: Node) -> Iterator[Node]:
-    """遍历但**不进入宏调用实参内部**——宏按「整块」对待（铁律 T2 的遍历面）。
-
-    与 v3 的差异说明: v3 的宏模板是注册表里的 AST，用户树上宏只是一个 Call，
-    因此 v3 此函数实际是「跳过宏节点的子节点」。v4 IR 同构：宏体不在树中，
-    这里同样只跳过宏 Call 的实参展开语义——宏的实参**仍作为整体节点被 yield**，
-    但不再向下钻（v3 口径一致：param_sites 对宏只见其声明槽位）。
-    """
-    from .registry import CALLABLES  # 延迟导入（registry 模块级依赖 ir）
-    stack = [node]
-    while stack:
-        cur = stack.pop()
-        yield cur
-        if not isinstance(cur, Call) or not cur.args:
-            continue
-        spec = CALLABLES.get(cur.name)
-        if spec is not None and spec.is_macro:
-            continue                       # 宏体不透明（实参不展开钻进）
-        stack.extend(reversed(cur.args))
 
 
 def depth(node: Node) -> int:

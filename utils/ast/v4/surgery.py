@@ -31,11 +31,10 @@ sites/param_sites 返回 Path 列表（确定性顺序: 左→右 DFS）。
 """
 from __future__ import annotations
 
-from typing import Callable, List, Optional, Tuple
+from typing import Callable, Iterator, List, Optional, Tuple
 
 from .errors import DSLError
-from .ir import (Node, Var, Const, Call, Hole, BOOL_NAMES,
-                 walk, walk_opaque_macros, same)
+from .ir import Node, Var, Const, Call, Hole, BOOL_NAMES, walk, same
 
 __all__ = [
     'Path', 'get', 'sites', 'param_sites', 'const_data_sites',
@@ -44,6 +43,31 @@ __all__ = [
 
 Path = Tuple[int, ...]
 Guard = Callable[[Call, int], bool]   # (parent_call, arg_index) -> True=禁止
+
+
+def walk_opaque_macros(node: Node) -> Iterator[Node]:
+    """遍历但**不进入宏调用实参内部**——宏按「整块」对待（铁律 T2 的遍历面）。
+
+    [搬移] 2026-10-21：原在 `ir.py`，内部需查 `CALLABLES`（registry）⇒ `ir`
+    反向依赖注册表（靠延迟导入掩盖）。本函数唯一消费方就是本模块
+    （sites / param_sites），移入后 `ir` 恢复为纯表示层、零注册表依赖。
+
+    与 v3 的差异说明: v3 的宏模板是注册表里的 AST，用户树上宏只是一个 Call，
+    因此 v3 此函数实际是「跳过宏节点的子节点」。v4 IR 同构：宏体不在树中，
+    这里同样只跳过宏 Call 的实参展开语义——宏的实参**仍作为整体节点被 yield**，
+    但不再向下钻（v3 口径一致：param_sites 对宏只见其声明槽位）。
+    """
+    from .registry import CALLABLES
+    stack = [node]
+    while stack:
+        cur = stack.pop()
+        yield cur
+        if not isinstance(cur, Call) or not cur.args:
+            continue
+        spec = CALLABLES.get(cur.name)
+        if spec is not None and spec.is_macro:
+            continue                       # 宏体不透明（实参不展开钻进）
+        stack.extend(reversed(cur.args))
 
 #: **幂等一元原语**：`f(f(x)) ≡ f(x)`（数值实测恒等，见 simplify docstring）。
 #: [新增] 2026-10-08 v9。为何是常量而不是声明事实：`core` 目前没有"幂等"这个

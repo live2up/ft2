@@ -34,7 +34,7 @@
 |:---|:---|
 | `tree.expand(max_depth=…)` | **形参在签名里，函数体内零消费**（`v3/tree.py:83-157`）；`v3/tree.py:18` 已自登记："`max_depth` 形参自 v2 原样保留但 v2 expand 体内未消费 …… 留作未来扩展位" |
 | 有别的深度消费点吗？ | **没有**。全 v3 包内 `max_depth` 仅三处：`engine.py:350`（透传给 expand）、`config.py:43`（字段）、`ops.py:195`（`structural_subtree_keys` 的**子树哈希**深度区间，**与搜索空间无关**） |
-| 验证闸查深度吗？ | **不查**。v4 `ScopeFacts.violations`（`utils/ast/v4/registry.py:775`）只查三件事：函数白名单 / 变量闭集 / arity |
+| 验证闸查深度吗？ | **不查**。v4 `ScopeFacts.violations`（`utils/ast/v4/facts.py`，2026-10-21 由 registry.py 拆出）只查三件事：函数白名单 / 变量闭集 / arity |
 | v2 是怎么有深度闸的？ | **外部注入**：v2 `expand(cm=…)` 消费 `ConstraintManager`，AI_tez 脚本注入了 `SemanticConstraint(max_depth=4, min_variables=1)`（如 `AI_tez/exp1/05-a-…py:216`）。v3 换代把 `cm` 位换成 `scope_facts`，**深度语义没有对应物 ⇒ 闸丢失** |
 | 有没有软性约束？ | 有但**不约束表达力**：`BayesianUCB` 的 `(1-γ)^depth` 折扣作用在 **`MCTSNode.depth`（动作层数）**，不是表达式深度（`v3/selection.py:90`） |
 

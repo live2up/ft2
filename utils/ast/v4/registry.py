@@ -1,8 +1,18 @@
 # -*- coding: utf-8 -*-
 """
-utils/ast/v4/registry.py — 声明层（冻结 dataclass + 事实出口 + 造树原语）
+utils/ast/v4/registry.py — 注册表状态 + 装载 + 注册 API + 造树原语（拆分 ②/③）
 =============================================================================
-[新增] 2026-10-06 astv4 阶段 1。语义与 v3 registry 同源（Slot/validate_slot/
+[拆分] 2026-10-21：原 831 行混五种职责，按依赖方向拆三件：
+  · declarations.py —— 冻结声明类型（Slot/VarSpec）+ slots_from_declaration +
+                       validate_slot（无状态、无副作用）
+  · 本文件          —— CALLABLES 状态、core 装载、register_*/unregister_*、make_*
+  · facts.py        —— ScopeFacts 范围事实（只读查询，依赖本文件）
+  依赖方向：facts → registry → declarations → ir（单向无环）。
+  本文件 re-export `Slot / VarSpec / slots_from_declaration / validate_slot`。
+  FuncSpec 留在本文件：其 `__setstate__` 需按名回查 CALLABLES，移走会形成
+  declarations → registry 的反向边。
+
+[原设计] 2026-10-06 astv4 阶段 1。语义与 v3 registry 同源（Slot/validate_slot/
 装载/注册闸逐行对齐），四处结构性差异:
 
   ① 宏模板载体 ast → **IR Node**（拍板 D9=①：T1/T2/T3 原样搬用，
@@ -23,7 +33,6 @@ core 声明尚未提供该字段时恒为 None（零行为变更，纯元数据�
 """
 from __future__ import annotations
 
-import ast
 import inspect
 import re
 from collections.abc import Mapping
@@ -32,22 +41,23 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import numpy as np
 
-from .errors import DSLError, DSLParamError, ScopeError
-from .ir import Node, Var, Const, Call, is_operator
+from .declarations import (Slot, VarSpec, normalize_enum,
+                           slots_from_declaration, validate_slot)
+from .errors import DSLError
+from .ir import Node, Var, Const, Call, is_operator, walk
 
 # ── 版本中立原语层（内核 + 声明数据；v4 是 core 的第三代消费引擎）──
 from utils.ast.core import (
-    DECLARATIONS, VARIABLES, BETA_MACRO, TS_VAR_MACRO,
-    VALID_FUNC_CATEGORIES, resolve_primitive,
+    DECLARATIONS, VARIABLES, VALID_FUNC_CATEGORIES, resolve_primitive,
 )
 
 __all__ = [
-    'Slot', 'FuncSpec', 'VarSpec', 'ScopeFacts',
+    'Slot', 'FuncSpec', 'VarSpec',
     'CALLABLES', 'FUNC_REGISTRY', 'FUNC_CATEGORIES', 'MACROS',
     'by_category', 'list_macros', 'is_cross_sectional',
     'VALID_FUNC_CATEGORIES', 'SAFE_CONSTANTS', 'valid_var_prefixes',
     'is_valid_variable', 'get_var_category',
-    'register_function', 'register_macro', 'register_variable',
+    'register_function', 'register_macro_spec', 'register_variable',
     'unregister_function', 'unregister_variable', 'unregister_macro',
     'validate_slot', 'slots_from_declaration',
     'make_var', 'make_const', 'make_call',
@@ -59,121 +69,8 @@ SAFE_CONSTANTS = {'True': 1.0, 'False': 0.0, 'None': 0.0,
 _NAME_RE = re.compile(r'^[a-z][a-z0-9_]*$')
 
 
-# ============================================================
-# 冻结声明类型
-# ============================================================
-
-@dataclass(frozen=True)
-class Slot:
-    """标量参数位声明（与 v3 Slot 同口径：kind/min/max/pool/hard/choices）。
-
-    [变更] 2026-10-07（与 v3 同步）：kind 加 `'enum'`（承载 bool/str 形参）
-    与 `choices`（enum 取值集合，必填）。v4 消费**同一份** core 声明 ⇒ 必须与
-    v3 同步解析，否则装载期即报（实测过一次）。
-
-    [调整] 2026-10-07 严格参数口径（与 v3 同步）：原 `default`（可省性）**已
-    删除** —— 参数一律必填，声明携带 default 即装载期报错；内核签名默认值属
-    实现便利，登记在 v3 侧台账（见 v3/registry.IMPL_DEFAULT_LEDGER），不进
-    DSL 表面。
-    """
-    name: str
-    kind: str                       # 'int' | 'float' | 'enum'
-    min: Optional[float] = None
-    max: Optional[float] = None
-    pool: Optional[Tuple[Any, ...]] = None
-    hard: bool = False
-    choices: Optional[Tuple[Any, ...]] = None
-
-
-_SLOT_DICT_KEYS = frozenset({'name', 'kind', 'min', 'max', 'pool', 'hard',
-                             'choices'})
-# [新增] 2026-10-07 严格口径：`default` 已从声明 schema 移除，出现即明确报错。
-_REMOVED_SLOT_KEYS = frozenset({'default'})
-
-
-def _normalize_enum(value, choices) -> Any:
-    """枚举成员归一化 → canonical 值；不合法返回 None（与 v3 逐行同）。"""
-    for c in choices:
-        if isinstance(c, bool):
-            if isinstance(value, bool):
-                if value is c:
-                    return c
-            elif isinstance(value, int) and not isinstance(value, bool):
-                if int(value) == int(c):
-                    return c
-        elif isinstance(c, str):
-            if isinstance(value, str) and value == c:
-                return c
-        elif type(value) is type(c) and value == c:
-            return c
-    return None
-
-
-def slots_from_declaration(raw) -> Tuple[Slot, ...]:
-    """声明 `slots=(...)` → Slot 序列（唯一入口，与 v3 同校验）。
-
-    两种写法：① 具名 dict `{name, kind, min, max, pool, hard, choices}`
-    ② 旧 6 元组（兼容期）。kind ∈ {'int','float','enum'}；enum 必带非空
-    `choices` 且不得与 min/max/pool/hard 同现。
-
-    [严格口径 2026-10-07] **不接受 `default`**（参数一律必填）：出现即报错。
-    """
-    out: List[Slot] = []
-    for item in (raw or ()):
-        if isinstance(item, Slot):
-            out.append(item)
-            continue
-        if isinstance(item, dict):
-            removed = set(item) & _REMOVED_SLOT_KEYS
-            if removed:
-                raise DSLError(
-                    f"slot 声明不接受 {sorted(removed)}：严格参数口径下参数一律"
-                    f"必填（内核默认值属实现便利，登记在 v3 侧台账）")
-            unknown = set(item) - _SLOT_DICT_KEYS
-            if unknown:
-                raise DSLError(f"slot 声明含未知键 {sorted(unknown)}（允许: "
-                               f"{sorted(_SLOT_DICT_KEYS)}）")
-            name, kind = item.get('name'), item.get('kind')
-            mn, mx = item.get('min'), item.get('max')
-            pool, hard = item.get('pool'), item.get('hard', False)
-            choices = item.get('choices')
-        elif isinstance(item, (tuple, list)):
-            if len(item) != 6:
-                raise DSLError(
-                    f"slot 声明必须是 6 元组 (name, kind, min, max, pool, hard) "
-                    f"或具名 dict，实得 {item!r}")
-            name, kind, mn, mx, pool, hard = item
-            choices = None
-        else:
-            raise DSLError(f"slot 声明类型不支持: {type(item).__name__}（{item!r}）")
-        if not isinstance(name, str) or not name:
-            raise DSLError(f"slot 名必须是非空字符串，实得 {name!r}")
-        if kind not in ('int', 'float', 'enum'):
-            raise DSLError(f"slot '{name}' 的 kind 必须是 'int' / 'float' / "
-                           f"'enum'，实得 {kind!r}")
-        pool = tuple(pool) if pool else None
-        choices = tuple(choices) if choices else None
-        if kind == 'enum':
-            if not choices:
-                raise DSLError(f"enum 槽 '{name}' 必须声明非空 choices")
-            if mn is not None or mx is not None or pool is not None or hard:
-                raise DSLError(
-                    f"enum 槽 '{name}' 不得与 min/max/pool/hard 同现"
-                    f"（取值集合由 choices 表达）")
-        else:
-            if choices is not None:
-                raise DSLError(f"仅 enum 槽可声明 choices（槽 '{name}'）")
-            if kind == 'int' and pool is not None:
-                bad = [v for v in pool if not isinstance(v, int)
-                       or isinstance(v, bool)]
-                if bad:
-                    raise DSLError(
-                        f"int 槽 '{name}' 的候选池含非整数: {bad} —— "
-                        f"整数槽只能取整数窗口")
-        out.append(Slot(name=name, kind=kind, min=mn, max=mx, pool=pool,
-                        hard=bool(hard), choices=choices))
-    return tuple(out)
-
+# 声明类型与槽校验：Slot / VarSpec / slots_from_declaration / validate_slot
+# [拆分] 2026-10-21 已迁 declarations.py（此处保留 re-export，见文件头）
 
 @dataclass(frozen=True)
 class FuncSpec:
@@ -237,70 +134,6 @@ class FuncSpec:
             state['func'] = CALLABLES[ref[1]].func
         for k, v in state.items():
             object.__setattr__(self, k, v)
-
-
-@dataclass(frozen=True)
-class VarSpec:
-    """变量白名单条目（与 v3 同）。"""
-    name: str
-    category: str = '自定义'
-    is_prefix: bool = False
-    description: str = ''
-
-
-# ============================================================
-# 标量槽校验（parse 期字面量闸 + 运行期动态实参闸共用，与 v3 逐行同）
-# ============================================================
-
-# [调整] 2026-10-08 参数序 (value, slot) → (slot, value)：与 slot_const(slot, value)
-#   同序（v4 内唯一"槽+值"反序残留）；v4 命名独立于 v3（用户拍板）。全库 5 个
-#   调用点（parse ×3 / surgery ×1 / compile ×1）均为关键字传参，零调用点改动。
-def validate_slot(slot: Slot, value, func_name: str, param_name: str) -> Any:
-    """类型 + 值域校验（口径与 v3 一致：pool 只作采样偏好不作硬闸）。
-
-    [变更] 2026-10-07（与 v3 同步）：新增 `enum` 槽分支（只收 choices 成员，
-    bool 集合另收 `0/1` 并归一化、拒 float）；返回值升级为**规范化后的值**。
-    """
-    if slot.kind == 'enum':
-        norm = _normalize_enum(value, slot.choices or ())
-        if norm is None:
-            raise DSLParamError(
-                f"参数 '{param_name}'={value!r} 不在枚举 "
-                f"{list(slot.choices or ())} 内"
-                f"（函数: '{func_name}'，槽: {slot.name}）")
-        return norm
-    if isinstance(value, bool) or not isinstance(
-            value, (int, float, np.integer, np.floating)):
-        raise DSLParamError(
-            f"参数 '{param_name}'={value!r} 必须是数值标量（函数: '{func_name}'）")
-    if isinstance(value, (float, np.floating)) and not np.isfinite(float(value)):
-        raise DSLParamError(
-            f"参数 '{param_name}'={value!r} 非有限实数"
-            f"（NaN/±inf 不允许；函数: '{func_name}'）")
-    if slot.kind == 'int':
-        if isinstance(value, (float, np.floating)):
-            raise DSLParamError(
-                f"参数 '{param_name}'={value!r} 必须是**整数**"
-                f"（int 型槽不接受 float；函数: '{func_name}'，槽: {slot.name}）")
-        iv = int(value)
-        lo = 1 if slot.min is None else int(slot.min)
-        if iv < lo:
-            raise DSLParamError(
-                f"参数 '{param_name}'={iv} 无效（函数: '{func_name}'，"
-                f"槽 {slot.name}）：必须是 ≥ {lo} 的整数")
-        return iv
-    fv = float(value)
-    if slot.hard and slot.pool is None:
-        if (slot.min is not None and fv < slot.min) or \
-           (slot.max is not None and fv > slot.max):
-            raise DSLParamError(
-                f"参数 '{param_name}'={fv} 超出硬域 [{slot.min}, {slot.max}]"
-                f"（函数: '{func_name}'，槽: {slot.name}）")
-    if slot.hard and slot.pool is not None and fv not in slot.pool:
-        raise DSLParamError(
-            f"参数 '{param_name}'={fv} 不在硬域枚举 {list(slot.pool)} 内"
-            f"（函数: '{func_name}'，槽: {slot.name}）")
-    return fv
 
 
 # ============================================================
@@ -436,7 +269,7 @@ def _make_func_spec(name: str, func: Callable, category: str, *,
                     continue
                 _v = _p.default
                 if _sl.kind == 'enum':
-                    if _normalize_enum(_v, _sl.choices or ()) is None:
+                    if normalize_enum(_v, _sl.choices or ()) is None:
                         raise DSLError(
                             f"注册 '{name}' 失败: 槽 '{_sl.name}' 的内核默认值 "
                             f"{_v!r} 不在 choices {list(_sl.choices or ())} 内")
@@ -487,12 +320,6 @@ def _load_core_primitives() -> None:
         register_variable(vn, cat, is_prefix, desc)
 
 
-def _load_core_macros() -> None:
-    """内置宏数据 → CALLABLES 宏形态条目（包 __init__ 在 parse 就绪后调用）。"""
-    register_macro(**BETA_MACRO)
-    register_macro(**TS_VAR_MACRO)
-
-
 def register_function(name: str, func: Callable, category: str, *,
                       data_args: Optional[int] = None, slots=(),
                       data_vars=None, description: str = '',
@@ -510,13 +337,16 @@ def register_function(name: str, func: Callable, category: str, *,
     return spec
 
 
-def _macro_spec(name: str, params: Tuple[str, ...], body: str, *,
-                category: str, description: str, slots) -> FuncSpec:
-    """宏体 → FuncSpec（宏形态）+ 注册期四道闸（与 v3 同口径，模板为 IR）。
+def register_macro_spec(name: str, params, template: Node, *,
+                        category: str = 'math', description: str = '',
+                        slots=()) -> FuncSpec:
+    """注册宏（模板**已由 parse 层解析为 IR**）→ FuncSpec（宏形态）。
 
-    闸③套宏检查保持双扫: ast 预扫（拿准确报错定位）+ IR 模板 walk（同口径）。
+    [拆分] 2026-10-21：原 `register_macro(name, params, body_str)` 在本模块内
+    延迟 import parse 解析宏体 —— `registry → parse` 反向边。现把"字符串 → IR"
+    上移到 `parse.register_macro`（含 ast 预扫，报错定位更准），本函数只接收
+    **已解析模板**，依赖方向归位 registry → declarations/ir。
     """
-    from .parse import parse_expression          # 延迟导入：parse → registry 正向
     if not _NAME_RE.match(name):
         raise DSLError(f"宏名 '{name}' 不合法（需 snake_case 小写开头）")
     if is_operator(name):
@@ -531,25 +361,13 @@ def _macro_spec(name: str, params: Tuple[str, ...], body: str, *,
     if not params or not all(isinstance(p, str) and p.isidentifier()
                              and p.islower() for p in params):
         raise DSLError(f"宏 '{name}' 形参名需为小写标识符: {params}")
-    # 闸③前置：宏体语法 + 禁宏套宏（ast 预扫，报错定位准确）
-    try:
-        raw = ast.parse(body.strip(), mode='eval')
-    except SyntaxError as e:
-        raise DSLError(f"宏 '{name}' 宏体语法错误: {e.msg}") from e
-    for nd in ast.walk(raw.body):
-        if (isinstance(nd, ast.Call) and isinstance(nd.func, ast.Name)
-                and _is_macro_name(nd.func.id)):
-            raise DSLError(
-                f"宏 '{name}' 的宏体调用了其他宏 '{nd.func.id}'："
-                f"不允许宏套宏（需要组合请直接写成更长的宏体）")
-    # 宏体解析 → IR 模板（不展开宏；形参视为占位符变量）
-    template = parse_expression(body, _macro_params=params)
-    for nd in _ir_walk(template):
+    # 闸③（IR 侧）：宏体不得调用其他宏（ast 预扫在 parse 字符串入口）
+    for nd in walk(template):
         if isinstance(nd, Call) and _is_macro_name(nd.name):
             raise DSLError(f"宏 '{name}' 的宏体调用了其他宏 '{nd.name}'："
                            f"不允许宏套宏（需要组合请直接写成更长的宏体）")
     # 闸④：形参必须全部被引用（死参数 = 搜索空间的静默浪费）
-    used = {nd.name for nd in _ir_walk(template) if isinstance(nd, Var)}
+    used = {nd.name for nd in walk(template) if isinstance(nd, Var)}
     dead = [p for p in params if p not in used]
     if dead:
         raise DSLError(
@@ -567,24 +385,12 @@ def _macro_spec(name: str, params: Tuple[str, ...], body: str, *,
         raise DSLError(
             f"宏 '{name}' 的槽名 {tuple(s.name for s in slot_objs)} 与尾部形参 "
             f"{tail} 不一致（口径：宏形参 = 数据位在前 + 标量槽在后）")
-    return FuncSpec(
+    spec = FuncSpec(
         name=name, func=None, category=category,
         data_args=n_data, data_vars=None, description=description,
         slots=slot_objs,
         sig_arity=(len(params), len(params)),
         template=template, params=params)
-
-
-def _ir_walk(node: Node):
-    from .ir import walk
-    return walk(node)
-
-
-def register_macro(name: str, params, body: str, category: str = 'math',
-                   description: str = '', slots=()) -> FuncSpec:
-    """注册宏（展开期种子，模板为 IR）→ 返回 FuncSpec（宏形态）。"""
-    spec = _macro_spec(name, tuple(params), body, category=category,
-                       description=description, slots=slots)
     _add_spec(spec)
     return spec
 
@@ -704,127 +510,16 @@ def make_call(name: str, args: list, keywords: dict = None) -> Call:
         if any(v is None for v in out):
             raise DSLError(f"'{name}' 实参缺位（位置实参 + 关键字未覆盖全部槽）")
         pos = out
-    ScopeFacts(functions={name}).check_call(name, len(pos))
+    # [拆分] 2026-10-21：原 `ScopeFacts(functions={name}).check_call(...)` 会
+    #   形成 registry → facts（facts 依赖 registry）的反向边；此处直接按声明
+    #   arity 校验（n_min == n_max == n_args 是声明层不变量），语义等价。
+    if len(pos) != spec.n_args:
+        raise DSLError(
+            f"'{name}' 实参数 {len(pos)} != 声明 {spec.n_args}（造树侧 arity 闸）")
     return Call(name=name, args=tuple(pos))
 
 
-# ============================================================
-# ScopeFacts —— 范围事实对象（D7=①：v3 SearchSpace 的事实半边）
-# ============================================================
-
-class ScopeFacts:
-    """由声明编译的范围事实（函数白名单 + 变量闭集 + arity/槽/校验）。
-
-    [设计] v4 把 v3 SearchSpace 拆成事实（本类）与策略（采样，迁
-    `utils/search` 直读 core 声明，阶段 3）。本类**无采样、无 rng**；
-    引擎承诺事实可查，不承诺采样分布（C3 策略不内置）。
-
-    Args:
-        functions: 允许的原语/宏名集合；None = 全部（默认排除 diagnostic）
-        variables: 变量闭集（前缀或精确名）；None = 全部已注册变量
-        allow_diagnostics: True 时 diagnostic 类进入函数集（显式聚焦才用）
-    """
-
-    def __init__(self, functions: Optional[set] = None,
-                 variables: Optional[set] = None,
-                 allow_diagnostics: bool = False):
-        if functions is None:
-            functions = {n for n, s in CALLABLES.items()
-                         if allow_diagnostics or s.category != 'diagnostic'}
-        else:
-            unknown = set(functions) - set(CALLABLES)
-            if unknown:
-                raise ScopeError(f"范围含未注册函数: {sorted(unknown)}")
-        self.functions: Dict[str, FuncSpec] = {n: CALLABLES[n]
-                                               for n in functions}
-        self.variables: Optional[frozenset] = (
-            frozenset(v.upper() for v in variables) if variables is not None
-            else None)
-
-    # ── arity / 槽事实 ──
-    def arity(self, name: str) -> Tuple[int, int]:
-        spec = self._spec(name)
-        return spec.n_min, spec.n_max
-
-    def _spec(self, name: str) -> FuncSpec:
-        spec = self.functions.get(name)
-        if spec is None:
-            raise ScopeError(f"函数 '{name}' 不在范围内")
-        return spec
-
-    def slots(self, name: str) -> Tuple[Slot, ...]:
-        """标量槽声明序列（事实查询；采样侧按它决定常量类型）。"""
-        return self._spec(name).slots
-
-    def data_args(self, name: str) -> int:
-        """数据实参数（声明一手事实；与 `slots()` 合起来完整划分 args）。
-
-        [新增] 2026-10-10：此前契约面不直出，消费端（如 mcts/v3 的
-        change_function / wrap / unwrap，原 `ops.data_args_of`）靠
-        `n_max − len(slots)` 反推——恒等式依赖严格元数假设，反推把
-        注册表结构不变量复制进消费端（声明层一旦引入可选槽/可变数据位
-        即静默算错）。直出后消费端零假设依赖。
-        """
-        return self._spec(name).data_args
-
-    def siblings(self, name: str, *, exclude_self: bool = True) -> tuple:
-        """同元数函数（换函数用）：范围内 arity 相同者，按名排序。"""
-        n_min, n_max = self.arity(name)
-        return tuple(sorted(
-            f for f, s in self.functions.items()
-            if s.n_min == n_min and s.n_max == n_max
-            and (f != name or not exclude_self)))
-
-    # ── 校验闸 ──
-    def check_call(self, name: str, n_args: int) -> None:
-        n_min, n_max = self.arity(name)
-        if n_args < n_min:
-            raise ScopeError(f"'{name}' 实参不足: {n_args} < {n_min}")
-        if n_args > n_max:
-            raise ScopeError(f"'{name}' 实参过多: {n_args} > {n_max}")
-
-    def violations(self, tree: Node) -> List[str]:
-        """静态扫树：返回全部范围违约（函数白名单/变量闭集/arity）。"""
-        from .ir import walk
-        out: List[str] = []
-        for node in walk(tree):
-            if isinstance(node, Call):
-                fn = node.name
-                # [修复] 2026-10-08 gpv53 波一（首个消费端暴露）：IR 把算术/比较/
-                #   逻辑/三元**算子 lowering 成 Call**（`__op_add` / `__op_and` /
-                #   `__op_ifelse` …），它们**不是注册原语**。原实现不区分算子与
-                #   原语 ⇒ 任何含运算符的表达式都会被误报 `函数 '__op_add' 越界`
-                #   （实测 `violations(parse_expression('CLOSE + 1'))` 非空），
-                #   使本闸对 GP v53 的验证侧**全量误报**（闸不可用 = 回归到
-                #   "静默算错"的同一后果）。算子自带 arity（二/一元/三元）且不在
-                #   函数白名单内，故此处直接跳过，只校验注册原语/宏。
-                if is_operator(fn):
-                    continue
-                if fn not in self.functions:
-                    out.append(f"函数 '{fn}' 越界")
-                else:
-                    n = len(node.args)
-                    n_min, n_max = (self.functions[fn].n_min,
-                                    self.functions[fn].n_max)
-                    if n < n_min or n > n_max:
-                        out.append(f"'{fn}' 实参数 {n} 越界 [{n_min},{n_max}]")
-            elif isinstance(node, Var):
-                if node.name in SAFE_CONSTANTS:
-                    continue
-                if not is_valid_variable(node.name):
-                    out.append(f"变量 '{node.name}' 未注册")
-                elif self.variables is not None:
-                    up = node.name.upper()
-                    if not any(up == v or up.startswith(v + '_')
-                               for v in self.variables):
-                        out.append(f"变量 '{node.name}' 越出变量闭集")
-        return out
-
-    def check(self, tree: Node) -> None:
-        """有违约即抛 ScopeError（首条），无违约静默返回。"""
-        bad = self.violations(tree)
-        if bad:
-            raise ScopeError('范围违约: ' + '; '.join(bad[:5]))
+# ScopeFacts 已迁 facts.py（2026-10-21 拆分 ③/③）
 
 
 # ── 模块加载：装载 core 原语/变量（宏模板延后到 __init__，待 parse 就绪）──

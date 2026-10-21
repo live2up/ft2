@@ -1,51 +1,35 @@
 # -*- coding: utf-8 -*-
-"""utils/ast/v4 回归测试 — 差分 oracle（v3 作参照实现）+ v4 自身行为面
+"""utils/ast/v4 回归测试 — v4 自身行为面 + golden 自基准
 
-[重定性] 2026-10-08 v4 独立化（用户拍板：v4 不考虑兼容 v3，后续消费端是
-独立的 gp/mcts 适配层）：跨引擎对拍组（A/B/C/D）**不是接口兼容义务**，
-定性为**差分 oracle** —— core 的 numba 内核两家共享，而 v4 的闭包编译层是
-独立重写（compile.py 三处"逐位一致红线"），对拍是这层唯一的逐位回归网；
-任何 diff = v4 编译层缺陷信号。v3 本体与其 8 个消费端不受影响。
-
-[新增] 2026-10-06：tmp/test_v4_parity.py 探针转正入库（AGENTS.md「v4 前置
-未完成」②）。为什么必须入库：v3/v4 共用 core（numba 内核 + 声明 + 宏数据），
-完善 v3 期间任何 core 改动会同时改变 v4 —— 探针在 tmp 里无人跑，漂移无人拦。
-转正后 v4 与 v3 同规格（pytest + 直跑双兼容，均附可复现命令）。
-
-架构位置:
-  v4 验收红线（非运行时模块，仅供 pytest / 直跑）。经顶层契约面导入 v3/v4
-  —— v3 = parity 锚，v4 = 主线；只读对比，不回写任何引擎内部状态。
-
-验收口径（《astv4方案.md》§6.2 阶段 1）:
-  ① 字符串级 parity: 同一表达式串 → v3.eval_panel 与 v4.eval_panel 同值
-     （ranked / unranked，2D 面板 + 1D evaluate）
-  ② round-trip: v4 parse → expr_str → parse 结构等价（same()），
-     且重解析字符串喂给 v3 仍同值（跨引擎字符串 parity）
-  ③ 契约闸对齐: 非法表达式两侧同抛（DSLError 族）
-  ④ 事实面抽样: v4 ScopeFacts 与 v3 SearchSpace 的 arity/siblings/violations 一致
+[重定性] 2026-10-21：v2/v3 已冻结、v4 独立 ⇒ 本套件**不再 import v3**。
+原「v3 作差分 oracle」的求值/事实/闸组改为：
+  · 求值 → **v4 golden 指纹**（固定数据 + 表达式清单，任何数值漂移即红）
+  · 事实/闸 → **v4 自身期望值**（arity / data_args / violations 显式钉死）
+验收只对 v4 契约与其真实消费端（gp/v53、mcts/v3、factor/v61、utils/search）。
 
 运行: OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
       python -m pytest utils/ast/v4/regression_test.py -q
       python utils/ast/v4/regression_test.py
 
 用例组:
-  A. 求值 parity     面板（ranked/unranked 双口径）+ 1D + 1D inf 保留
-  B. round-trip     v4 expr_str 往返结构等价 + 跨引擎字符串 parity
-  C. 契约闸          非法表达式两侧同抛 + cs_* 1D 面板拒绝（双引擎）
-  D. 事实面          arity / siblings / violations（ScopeFacts ↔ SearchSpace）
+  A. 求值自基准      面板（ranked/unranked）+ 1D + 1D inf 保留（golden 指纹）
+  B. round-trip      v4 expr_str 往返结构等价
+  C. 契约闸          非法表达式全拒 + cs_* 1D 面板拒绝
+  D. 事实面          arity / data_args / siblings / violations（显式期望）
   E. 签名            交换律稳定 / 非交换律区分 / 宏≡手写展开式键等价
   F. 手术面冒烟      sites / param_sites / replace（路径寻址）/ simplify
   G. 投影（printer）  to_ast 全算子往返 + 布尔/否定不反转 + 幂结合性（2026-10-08 波一）
   H. 采样层            SampleSpace 槽类型/枚举原值/同 seed 复现/权重/重采样（2026-10-08 波一）
-  I. 契约面冻结        __all__ ≡ CONTRACT_CALLS ∪ CONTRACT_DECLS，调用面带 26±4 守卫
+  I. 契约面冻结        __all__ ≡ CALLS ∪ EXTENSIONS ∪ DECLS，调用面带 26±4 守卫
 """
+import hashlib
 import sys
 
 import numpy as np
 
 sys.path.insert(0, r'd:\01-Doc\Quant\ft2')
 
-from utils.ast import v3, v4
+import utils.ast.v4 as v4
 # [调整] 2026-10-08 to_ast 出契约面（零生产消费端），G 组改从 printer 子模块直取
 from utils.ast.v4.printer import to_ast
 
@@ -58,6 +42,17 @@ def _eq_nan(a, b) -> bool:
 
 def _maxdiff(a, b) -> str:
     return f'maxdiff={np.nanmax(np.abs(np.nan_to_num(np.asarray(a) - np.asarray(b)))):.3e}'
+
+
+def _digest(arrays) -> str:
+    """数组序列 → 稳定 sha256（NaN/±inf 先归一为固定哨兵，跨机稳定）。"""
+    h = hashlib.sha256()
+    for a in arrays:
+        a = np.asarray(a, dtype=np.float64)
+        a = np.nan_to_num(a, nan=-9.87654321e300,
+                          posinf=9.87654321e300, neginf=-9.87654321e300)
+        h.update(np.ascontiguousarray(a).tobytes())
+    return h.hexdigest()
 
 
 # ============================================================
@@ -128,64 +123,59 @@ EXPRS_1D = [
 
 
 # ============================================================
-# A. 求值 parity（v3 = parity 锚）
+# A. 求值自基准（v4 golden —— 不依赖 v3）
 # ============================================================
+# [重定性] 2026-10-21：v2/v3 已冻结、v4 独立 ⇒ 原「v3 vs v4 逐值对拍」退役，
+# 改为 v4 自身输出的 **golden 指纹**（数据/表达式清单固定，任何数值漂移即红）。
+_PANEL_GOLDEN = '2e031c110af4b38f785b0541573731e8a1ecae01de4386aa57249d67d8e26da7'
+_ONE_D_GOLDEN = '12274395e51a795df11495a014e158aefcd33563a160d70d56c7650af184ed4b'
 
-def test_parity_panel_exprs():
-    """同一表达式串，v3/v4 eval_panel 双口径（ranked/unranked）逐值一致。"""
+
+def test_eval_panel_golden():
+    """EXPRS_PANEL × ranked/unranked 的输出指纹（v4 自基准）。"""
+    outs = []
     for e in EXPRS_PANEL:
-        t3, t4 = v3.parse_expression(e), v4.parse_expression(e)
+        t = v4.parse_expression(e)
         for ranked in (False, True):
-            r3 = v3.eval_panel(t3, DATA2D, ranked=ranked)
-            r4 = v4.eval_panel(t4, DATA2D, ranked=ranked)
-            assert _eq_nan(r3, r4), \
-                f'panel{"/ranked" if ranked else ""}: {e} {_maxdiff(r3, r4)}'
+            outs.append(v4.eval_panel(t, DATA2D, ranked=ranked))
+    assert outs[0].shape == (_T, _N)
+    assert _digest(outs) == _PANEL_GOLDEN, 'panel 求值相对 golden 漂移'
 
 
-def test_parity_1d_evaluate():
-    for e in EXPRS_1D:
-        r3 = v3.evaluate(v3.parse_expression(e), DATA1D)
-        r4 = v4.evaluate(v4.parse_expression(e), DATA1D)
-        assert _eq_nan(r3, r4), f'1D: {e} {_maxdiff(r3, r4)}'
+def test_eval_1d_golden():
+    """EXPRS_1D 的 1D 求值指纹（v4 自基准）。"""
+    outs = [v4.evaluate(v4.parse_expression(e), DATA1D) for e in EXPRS_1D]
+    assert _digest(outs) == _ONE_D_GOLDEN, '1D 求值相对 golden 漂移'
 
 
-def test_parity_1d_evaluate_keeps_inf():
+def test_eval_1d_keeps_inf():
     """1D evaluate 保留 inf（门面政策只在 eval_panel 通 inf→NaN，P2-28 口径）。"""
-    r3 = v3.evaluate(v3.parse_expression('CLOSE'), DATA1D_INF)
-    r4 = v4.evaluate(v4.parse_expression('CLOSE'), DATA1D_INF)
-    assert _eq_nan(r3, r4)
-    assert np.isinf(r4[5]), '1D evaluate 应保留 inf'
+    r = v4.evaluate(v4.parse_expression('CLOSE'), DATA1D_INF)
+    assert np.isinf(r[5]), '1D evaluate 应保留 inf'
 
 
 # ============================================================
-# B. round-trip（v4 字符串出口 + 跨引擎 parity）
+# B. round-trip（v4 字符串出口，自身闭环）
 # ============================================================
 
-def test_roundtrip_structure_and_xengine_parity():
-    """v4 parse → expr_str → parse 结构等价（same()）；重解析串喂 v3 同值。
-
-    跨引擎字符串 parity 是「v4 的 DSL 文本口径没有私变」的证据：
-    v4 打印出的表达式，v3 重解析后求值必须同值。
-    """
+def test_roundtrip_structure():
+    """v4 parse → expr_str → parse 结构等价（same()）。"""
     for e in EXPRS_PANEL:
         n1 = v4.parse_expression(e)
         s = v4.expr_str(n1)
         n2 = v4.parse_expression(s)
         assert v4.same(n1, n2), f'roundtrip 结构不等价: {e} -> {s}'
-        r3 = v3.eval_panel(v3.parse_expression(s), DATA2D, ranked=True)
-        r4 = v4.eval_panel(n1, DATA2D, ranked=True)
-        assert _eq_nan(r3, r4), f'跨引擎字符串 parity: {e} -> {s}'
 
 
 # ============================================================
-# B2. 严格参数口径 / 枚举槽（2026-10-07，与 v3 同口径）
+# B2. 严格参数口径 / 枚举槽（2026-10-07）
 # ============================================================
 
-def test_strict_params_and_enum_mirror_v3():
-    """严格参数口径 + 枚举槽：v4 必须与 v3 同口径。
+def test_strict_params_and_enum():
+    """严格参数口径 + 枚举槽（v4 自身）。
 
     覆盖：① 短形式一律被拒（参数必填）② enum 只收字面量且限槽位
-    ③ bool/int 归一化 ④ 与 v3 同值（跨引擎，全参形式）。
+    ③ bool/int 归一化。
     """
     # ① 严格口径：短形式一律拒（原"补 default 成全参"的行为已删除）
     for bad in ('cs_quantile(CLOSE)', 'cs_quantile(CLOSE, 0.5)',
@@ -214,12 +204,6 @@ def test_strict_params_and_enum_mirror_v3():
     assert v4.same(v4.parse_expression('cs_normalize(CLOSE, 0)'),
                    v4.parse_expression('cs_normalize(CLOSE, False)')), \
         '0 与 False 未归一化为同一形态'
-    # ④ 跨引擎同值（v3 与本引擎，全参形式）
-    for e in ("cs_quantile(CLOSE, 0.6, 'lower')", 'cs_normalize(CLOSE, 1)',
-              'cs_normalize(CLOSE, False)'):
-        r3 = v3.eval_panel(v3.parse_expression(e), DATA2D, ranked=False)
-        r4 = v4.eval_panel(v4.parse_expression(e), DATA2D, ranked=False)
-        assert _eq_nan(r3, r4), f'跨引擎不同值: {e}'
 
 
 # ============================================================
@@ -240,45 +224,51 @@ BAD_EXPRS = [
 ]
 
 
-def test_gate_rejects_match_v3():
+def test_gate_rejects():
+    """非法表达式必须全部被 v4 契约闸拒绝（不得静默放过）。"""
     for e in BAD_EXPRS:
-        e3 = e4 = None
-        try:
-            v3.parse_expression(e)
-        except Exception as ex:
-            e3 = type(ex).__name__
         try:
             v4.parse_expression(e)
-        except Exception as ex:
-            e4 = type(ex).__name__
-        assert e3 is not None and e4 is not None, \
-            f'闸对齐: {e} 一侧未拒（v3={e3} v4={e4}）'
-
-
-def test_gate_cs_1d_rejected_both_engines():
-    """cs_* 需要 2D 面板；1D 输入双引擎同拒。"""
-    for engine, mod in (('v3', v3), ('v4', v4)):
-        try:
-            tree = mod.parse_expression('cs_rank(CLOSE)')
-            mod.eval_panel(tree, DATA1D)
-            raise AssertionError(f'{engine} 未拒 cs-1D')
+            raise AssertionError(f'闸未拒: {e}')
         except AssertionError:
             raise
         except Exception:
             pass
 
 
+def test_gate_cs_1d_rejected():
+    """cs_* 需要 2D 面板；1D 输入必须拒绝。"""
+    try:
+        tree = v4.parse_expression('cs_rank(CLOSE)')
+        v4.eval_panel(tree, DATA1D)
+        raise AssertionError('v4 未拒 cs-1D')
+    except AssertionError:
+        raise
+    except Exception:
+        pass
+
+
 # ============================================================
-# D. 事实面（v4 ScopeFacts ↔ v3 SearchSpace 口径一致）
+# D. 事实面（v4 ScopeFacts）
 # ============================================================
 
-def test_facts_arity_siblings_match_v3():
-    sp3 = v3.SearchSpace()
-    sf4 = v4.ScopeFacts()
-    for fn in ('ts_mean', 'cs_rank', 'beta', 'ts_cov', 'cs_quantile'):
-        assert sf4.arity(fn) == sp3.arity(fn), \
-            f'arity {fn}: v4={sf4.arity(fn)} v3={sp3.arity(fn)}'
-    assert sf4.siblings('ts_mean') == sp3.siblings('ts_mean')
+def test_facts_arity_siblings():
+    """arity / data_args / siblings 的声明事实（v4 自基准，不依赖 v3）。"""
+    sf = v4.ScopeFacts()
+    expected = {
+        'ts_mean': ((2, 2), 1),
+        'cs_rank': ((1, 1), 1),
+        'beta': ((3, 3), 2),
+        'ts_cov': ((3, 3), 2),
+        'cs_quantile': ((3, 3), 1),
+    }
+    for fn, (ar, da) in expected.items():
+        assert sf.arity(fn) == ar, f'arity {fn}: {sf.arity(fn)}'
+        assert sf.data_args(fn) == da, f'data_args {fn}: {sf.data_args(fn)}'
+    sib = sf.siblings('ts_mean')
+    assert sib == tuple(sorted(sib)), 'siblings 必须按名排序'
+    assert all(sf.arity(x) == sf.arity('ts_mean') for x in sib)
+    assert 'ts_mean' not in sib, 'exclude_self 默认应排除自身'
 
 
 def test_facts_violations_skip_operators():
@@ -301,18 +291,11 @@ def test_facts_violations_skip_operators():
     assert bad2, '真违约（CLOSE 越出变量闭集）应被检出'
 
 
-def test_facts_violations_match_v3():
-    """变量闭集：ts_mean(CLOSE, 20) 在 variables={'VOLUME'} 下两侧同报越界。"""
-    v4.register_variable('ZZTEST', '自定义')
-    try:
-        out4 = v4.ScopeFacts(variables={'VOLUME'}).violations(
-            v4.parse_expression('ts_mean(CLOSE, 20)'))
-        out3 = v3.SearchSpace(variables={'VOLUME'}).violations(
-            v3.parse_expression('ts_mean(CLOSE, 20)'))
-        assert len(out4) > 0 and len(out3) > 0, \
-            f'violations 变量闭集: v4={out4} v3={out3}'
-    finally:
-        v4.unregister_variable('ZZTEST')
+def test_facts_violations_variable_scope():
+    """变量闭集：ts_mean(CLOSE, 20) 在 variables={'VOLUME'} 下必须报越界。"""
+    out = v4.ScopeFacts(variables={'VOLUME'}).violations(
+        v4.parse_expression('ts_mean(CLOSE, 20)'))
+    assert out == ["变量 'CLOSE' 越出变量闭集"], out
 
 
 def test_facts_data_args():
@@ -831,14 +814,18 @@ def test_contract_face_frozen():
     名单固化为红线：增一个、删一个、改名一个都会红（对应 AGENTS.md「契约面
     守卫测试，增删皆红」）。
     """
-    calls, decls = v4.CONTRACT_CALLS, v4.CONTRACT_DECLS
+    calls, decls, ext = (v4.CONTRACT_CALLS, v4.CONTRACT_DECLS,
+                         v4.CONTRACT_EXTENSIONS)
     assert len(set(calls)) == len(calls), 'CONTRACT_CALLS 含重复名'
     assert len(set(decls)) == len(decls), 'CONTRACT_DECLS 含重复名'
-    assert not (set(calls) & set(decls)), '两张契约面表不得重叠'
-    # ① __all__ 恰为两表之并（增删皆红）
+    assert len(set(ext)) == len(ext), 'CONTRACT_EXTENSIONS 含重复名'
+    assert not (set(calls) & set(decls)), 'CALLS 与 DECLS 不得重叠'
+    assert not (set(calls) & set(ext)), 'CALLS 与 EXTENSIONS 不得重叠'
+    assert not (set(decls) & set(ext)), 'DECLS 与 EXTENSIONS 不得重叠'
+    # ① __all__ 恰为三表之并（增删皆红）
     # [注] 必须显式括号：集合 `|` 与 `-` 的优先级继承自位运算（`-` 更紧），
     #   写成 `a | b - c` 会得到 `a | (b - c)` —— 首版即踩此坑。
-    face = set(calls) | set(decls)
+    face = set(calls) | set(decls) | set(ext)
     extra = sorted(set(v4.__all__) - face)
     missing = sorted(face - set(v4.__all__))
     assert not extra and not missing, \

@@ -6,11 +6,9 @@ utils/mcts/v3/ops.py — IR 位点辅助（动作共用的薄封装）
 不含策略** —— 位点怎么选（rng/权重）是动作组件的事，本模块只回答
 "哪里有什么"。
 
-全部经 `utils.ast.v4` 顶层契约面取名（sites / param_sites / get / walk）。
-唯一例外：`Hole` 与 `COMMUTATIVE_OPS` 从 `utils.ast.v4.ir` 子模块直取 ——
-两者都不在 CONTRACT_CALLS/CONTRACT_DECLS 名单上，而 v4 顶层 docstring
-明示"被移出 __all__ 的名字未删除，仍在各子模块可直接 import（如
-from utils.ast.v4.ir import Hole）"，此为 sanctioned 路径：
+全部经 `utils.ast.v4` **顶层契约面**取名（sites / param_sites / get / walk）。
+[调整] 2026-10-21：`Hole` 与 `COMMUTATIVE_OPS` 已提升进 CONTRACT_DECLS，
+不再从 `utils.ast.v4.ir` 子模块直取（消费端零绕过顶层）：
   · `Hole`          —— Hole-ready 骨架需要 isinstance 判定（含洞树分派）；
   · `COMMUTATIVE_OPS` —— 结构同构键的交换律排序（SubtreeHasher 语义 IR 化）。
 
@@ -21,7 +19,7 @@ from __future__ import annotations
 from typing import Callable, List, Optional, Tuple
 
 from utils.ast.v4 import (
-    Node, Var, Const, Call, ScopeFacts,
+    Node, Var, Const, Call, Hole, COMMUTATIVE_OPS, ScopeFacts,
     sites, param_sites, get, walk, depth,
 )
 
@@ -117,7 +115,6 @@ def hole_sites(tree: Node) -> List[Path]:
     故洞位须自走一遍路径——洞不能作为位点被替换是 sites 的口径，
     而 `replace(tree, path, …)` 按路径重建**不挑节点类型**，填洞合法。
     """
-    from utils.ast.v4.ir import Hole
     out: List[Path] = []
 
     def _rec(node: Node, path: Path) -> None:
@@ -133,7 +130,6 @@ def hole_sites(tree: Node) -> List[Path]:
 
 def contains_hole(tree: Node) -> bool:
     """树是否含洞（评估分派用：默认跳过 / partial_scorer 打先验分）。"""
-    from utils.ast.v4.ir import Hole
     for node in walk(tree):
         if isinstance(node, Hole):
             return True
@@ -159,7 +155,6 @@ def structural_key(tree: Node,
     （add/mul/eq/ne/and/or）子键排序（A+B ≡ B+A 同键）。
     `_var_map` 供子树复用同一张匿名表（频繁子树监控用），外部勿传。
     """
-    from utils.ast.v4.ir import Hole, COMMUTATIVE_OPS
     own = _var_map is None
     if own:
         _var_map = {}

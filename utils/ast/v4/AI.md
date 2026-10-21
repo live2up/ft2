@@ -4,7 +4,8 @@
 > 本文是 **v4 的消费面手册**。目录级导航（三轨边界 / surgery.py 缺口 / 版本路由）见
 > `../AI.md`；v2 手册见 `../v2/AI.md`。
 > 行为一律以本目录当前代码为准；**本文不写死计数**（原语数 / 出口名数）——
-> 出口名单由 `__init__.CONTRACT_CALLS` / `CONTRACT_DECLS` 锁定，计数由守卫测试保证。
+> 出口名单由 `__init__.CONTRACT_CALLS` / `CONTRACT_EXTENSIONS` / `CONTRACT_DECLS`
+> 锁定，计数由守卫测试保证。
 
 ---
 
@@ -34,8 +35,9 @@
 
 | 表 | 语义 | 带宽约束 |
 |---|---|---|
-| `CONTRACT_CALLS` | **调用面**：消费者直接调用的能力 | 26±4（守卫断言） |
-| `CONTRACT_DECLS` | **声明面**：IR 数据类型 + **算子名词汇** + 错误族 + 注册入口 | 随声明/错误/算子词汇演进，不入带宽统计 |
+| `CONTRACT_CALLS` | **引擎消费面**：gp/v53 / mcts/v3 / factor/v61 / utils/search 直接调用 | 22（守卫带宽 26±4） |
+| `CONTRACT_EXTENSIONS` | **公共扩展面**：`register_*` / `unregister_*`（外部注册，非引擎依赖） | 6（固定） |
+| `CONTRACT_DECLS` | **声明面**：IR 数据类型 + **算子名词汇** + 错误基类 | 随声明/算子词汇演进，不入带宽统计 |
 
 > **两处"首个真实消费端"补入**（2026-10-08，gp/v53 波二 —— 判据 = 方案 §7 R-d
 > "每个能力绑定一个真实消费方才启用"）：
@@ -316,6 +318,11 @@ SampleSpace(functions, *, variables=None, facts=None, allow_diagnostics=False)
 ---
 
 ## 9. 事实面 `ScopeFacts`
+
+> [拆分] 2026-10-21：`registry.py` 831 行拆三件 —— `declarations.py`（Slot /
+> VarSpec / validate_slot）/ `registry.py`（注册表状态 + 装载 + make_*）/
+> `facts.py`（本类）。依赖方向 facts → registry → declarations → ir。
+> 顶层 `from utils.ast.v4 import ScopeFacts` 不变。
 
 ```python
 ScopeFacts(functions=None, variables=None, allow_diagnostics=False)
