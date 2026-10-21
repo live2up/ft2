@@ -11,46 +11,49 @@ utils/ast/v4/printer.py — IR 的多视图投影（D2-b=① 中缀还原 + R7 �
   to_ast(node)    → Python ast.Expression（调试投影；v4 回归 G 组在用）
                     〔2026-10-08 出契约面："与 v2/v3 对拍互操作"使命随 v4 独立化结束〕
 
-中缀还原的括号纪律（保证 `parse(expr_str(t))` 结构等价，round-trip 由
-parity 脚本实测锁定）:
-  · 二元左结合: 左子同优先级不括、右子同优先级必括（浮点不满足结合律）
-  · pow 右结合: 左子同优先级必括、右子不括
-  · 一元: 子节点优先级 ≤ 自身优先级必括（'not x == y' = not(x==y)，
-    '-x * y' = (-x)*y —— 不括会改变结构）
-  · 三元（ifelse）优先级最低，凡有父节点必括
+中缀还原的括号纪律（保证 `parse(expr_str(t))` 结构等价 + **无冗余括号**）:
+  **单一机制 —— 阈值门槛**：每个节点携带 `min_prec`（所在位置要求的最低优先级），
+  自身 `prec < min_prec` 时自括；父节点只负责算门槛、**不拼接任何括号**。
+  门槛差即结合性：
+  · 二元左结合: (左 `prec`, 右 `prec+1`)（浮点不满足结合律）
+  · pow 右结合: (左 `prec+1`, 右 `prec`)
+  · 前缀一元: 操作数 `prec+1`（'not x == y' = not(x==y)，'-x * y' = (-x)*y）
+  · 比较: 两侧 `prec+1`（防 `a < b < c` 链式，parse 拒绝）
+  · n 元布尔: 全部 `prec`；三元: (cond/body `prec+1`, orelse `prec`)
+  · 原语/宏实参: `-1`（原子上下文，永不自括）
+  [重构] 2026-10-21 B：此前是"子节点自括 + 父节点再括"双机制并存 ⇒ 重复括号；
+  现结构上只有一个加括号出口（本函数末尾的 `prec < min_prec`）。
 """
 from __future__ import annotations
 
 import ast
-from typing import List
 
 from .ir import (
     Node, Var, Const, Call, Hole,
-    BINOP_NAMES, UNARY_NAMES, CMP_NAMES, BOOL_NAMES, IF_NAME, PRECEDENCE,
+    BOOL_NAMES, OPERATORS,
 )
 
 __all__ = ['expr_str', 'to_tokens', 'to_ast']
 
-_BIN_INFIX = {'__op_add': '+', '__op_sub': '-', '__op_mul': '*', '__op_div': '/',
-              '__op_floordiv': '//', '__op_mod': '%', '__op_pow': '**'}
-_UNARY_WORD = {'__op_neg': '-', '__op_pos': '+', '__op_invert': '~'}
-_CMP_INFIX = {'__op_eq': '==', '__op_ne': '!=', '__op_lt': '<', '__op_le': '<=',
-              '__op_gt': '>', '__op_ge': '>='}
+# [重构] 2026-10-21 C1：**符号三表已删除** —— 直接读 `ir.OPERATORS[name].symbol`。
+#   原 `_BIN_INFIX` / `_UNARY_WORD` / `_CMP_INFIX` 三张手写表与 ir 的名字元组靠
+#   人肉同步（2026-10-08 波一 5 类投影缺陷的同源根因），现由单一声明表派生。
+#   本模块只剩一张投影表 `_AST_OP_CLS`（ast 类；`not` / `ifelse` 特殊处理不入表）。
 _NOT_NAME = '__op_not'
-# [新增] 2026-10-08 波一：幂算子内部名提到常量（结合性判据与 to_ast 映射共用，
-#   避免"裸名 vs __op_ 前缀"漂移 —— 原先正是这处漂移引出的四个缺陷）。
-_POW_NAME = '__op_pow'
 
 # [新增] 2026-10-08 波一 printer 缺陷②：`to_ast` 的算子还原表**统一以 IR 内部名
 #   为键**（原表键为裸名 'add'/'neg'/'eq'/'and'，而传入的是 '__op_add'…⇒ 全算子
 #   KeyError；`not`/`and` 分支亦用裸名 ⇒ not 投影成内部名 Call、and 恒变 or）。
-_BIN_OP_CLS = {'__op_add': ast.Add, '__op_sub': ast.Sub, '__op_mul': ast.Mult,
-               '__op_div': ast.Div, '__op_floordiv': ast.FloorDiv,
-               '__op_mod': ast.Mod, '__op_pow': ast.Pow}
-_UNARY_OP_CLS = {'__op_neg': ast.USub, '__op_pos': ast.UAdd,
-                 '__op_invert': ast.Invert}
-_CMP_OP_CLS = {'__op_eq': ast.Eq, '__op_ne': ast.NotEq, '__op_lt': ast.Lt,
-               '__op_le': ast.LtE, '__op_gt': ast.Gt, '__op_ge': ast.GtE}
+# [重构] 2026-10-21 C1：三张 ast 类表合并为一张；BinOp/UnaryOp/Compare 的
+#   分类由 `OPERATORS[name].assoc` 决定（`not`/`ifelse` 特殊处理，不入本表）。
+_AST_OP_CLS = {
+    '__op_add': ast.Add, '__op_sub': ast.Sub, '__op_mul': ast.Mult,
+    '__op_div': ast.Div, '__op_floordiv': ast.FloorDiv,
+    '__op_mod': ast.Mod, '__op_pow': ast.Pow,
+    '__op_neg': ast.USub, '__op_pos': ast.UAdd, '__op_invert': ast.Invert,
+    '__op_eq': ast.Eq, '__op_ne': ast.NotEq, '__op_lt': ast.Lt,
+    '__op_le': ast.LtE, '__op_gt': ast.Gt, '__op_ge': ast.GtE,
+}
 
 
 def _const_str(v) -> str:
@@ -70,15 +73,36 @@ def _const_str(v) -> str:
     return repr(float(v))
 
 
-def expr_str(node: Node, parent_prec: int = -1) -> str:
-    """IR → DSL 字符串（未降级 '<invalid>' 不抛——与 v3 node_ops.expr_str 同）。"""
+def expr_str(node: Node, min_prec: int = -1) -> str:
+    """IR → DSL 字符串（未降级 '<invalid>' 不抛——与 v3 node_ops.expr_str 同）。
+
+    Args:
+        min_prec: 该节点所在位置要求的最低优先级（默认 -1 = 顶层/原子上下文）。
+            只用门槛值表达上下文，不再由父节点拼接括号（见 `_emit`）。
+    """
     try:
-        return _emit(node, parent_prec)
+        return _emit(node, min_prec)
     except Exception:
         return '<invalid>'
 
 
-def _emit(node: Node, parent_prec: int) -> str:
+def _emit(node: Node, min_prec: int) -> str:
+    """IR → DSL 文本（**阈值单机制**：括号只有一个决策点）。
+
+    [重构] 2026-10-21 B（治根）：原实现"父子各括一次" —— 子节点按 `prec` 发射
+    时其内部已按 `prec < parent_prec` 自括一次，父节点又用 lp/rp（或 o_prec）
+    判据再括一次 ⇒ `(CLOSE + OPEN) * 2` 打成 `((CLOSE + OPEN)) * 2`
+    （公式库 486 条中 199 条受影响；修前 486 条 round-trip 全过，故属纯形状缺陷）。
+
+    现统一为 precedence-climbing：
+      · **父节点唯一职责** = 给孩子算门槛 `min_prec`（各分支见下）；
+      · **子节点唯一职责** = 自身 `prec < min_prec` 时自括；
+      · 父节点不再拼接任何括号字符串 ⇒ 结构上不可能重复。
+
+    结合性即门槛差：左结合 → (左 `prec`, 右 `prec+1`)；右结合 `**` → 反向；
+    前缀 → 操作数 `prec+1`；比较 → 两侧 `prec+1`（防链式）；n 元布尔 → `prec`；
+    三元 → (cond `prec+1`, body `prec+1`, orelse `prec`)；原语实参 → `-1`。
+    """
     if isinstance(node, Var):
         return node.name
     if isinstance(node, Const):
@@ -89,79 +113,35 @@ def _emit(node: Node, parent_prec: int) -> str:
         return '<invalid>'
 
     name = node.name
-    prec = PRECEDENCE.get(name, 20)   # 原语调用 = 原子（优先级最高一档）
+    spec = OPERATORS.get(name)
+    if spec is None:
+        # 原语/宏调用 = 原子：实参各自在 -1 上下文，永不自括
+        return f"{name}({', '.join(_emit(a, -1) for a in node.args)})"
 
-    if name in _BIN_INFIX:
-        lp = PRECEDENCE.get(node.args[0].name, 20) \
-            if isinstance(node.args[0], Call) else 20
-        rp = PRECEDENCE.get(node.args[1].name, 20) \
-            if isinstance(node.args[1], Call) else 20
-        left = _emit(node.args[0], prec)
-        right = _emit(node.args[1], prec)
-        # [修复] 2026-10-08 波一 printer 算子缺陷①：结合性判据原写裸名 `'pow'`，
-        #   而 IR 里幂算子的内部名是 `'__op_pow'`（见 ir.BINOP_NAMES）⇒ 判据恒假：
-        #   左嵌套 `(a ** b) ** c` 丢失括号被打印成 `a ** b ** c`，再 parse 后变
-        #   右结合 `a ** (b ** c)`，**语义静默改变**（round-trip 断裂）。
-        #   统一改用 `_POW_NAME`（= ir 内部名），与下方 _BIN_INFIX 的键口径同源。
-        is_pow = (name == _POW_NAME)
-        # 左子: 更低必括；同优先级仅 pow 需括（右结合）
-        if lp < prec or (lp == prec and is_pow):
-            left = f'({left})'
-        # 右子: 更低必括；同优先级除 pow 外必括（左结合，保 round-trip）
-        if rp < prec or (rp == prec and not is_pow):
-            right = f'({right})'
-        out = f'{left} {_BIN_INFIX[name]} {right}'
-        return f'({out})' if prec < parent_prec else out
+    prec, kind, sym = spec.prec, spec.assoc, spec.symbol
 
-    if name in _UNARY_WORD or name == _NOT_NAME:
-        op_txt = 'not ' if name == _NOT_NAME else _UNARY_WORD[name]
-        operand = node.args[0]
-        op_prec = PRECEDENCE[name]
-        o_txt = _emit(operand, op_prec)
-        if isinstance(operand, Call):
-            o_prec = PRECEDENCE.get(operand.name, 20)
-            if o_prec <= op_prec:               # 见模块 docstring 的反面教材
-                o_txt = f'({o_txt})'
-        out = f'not {o_txt}' if name == _NOT_NAME else f'{op_txt}{o_txt}'
-        return f'({out})' if prec < parent_prec else out
+    if kind == 'left':
+        out = f'{_emit(node.args[0], prec)} {sym} {_emit(node.args[1], prec + 1)}'
+    elif kind == 'right':                      # `**`（右结合）
+        out = f'{_emit(node.args[0], prec + 1)} {sym} {_emit(node.args[1], prec)}'
+    elif kind == 'prefix':
+        operand = _emit(node.args[0], prec + 1)
+        out = f'not {operand}' if name == _NOT_NAME else f'{sym}{operand}'
+    elif kind == 'compare':
+        # 两侧 prec+1：否则库内合法嵌套比较会被打印成链式、不可回收
+        out = (f'{_emit(node.args[0], prec + 1)} {sym} '
+               f'{_emit(node.args[1], prec + 1)}')
+    elif kind == 'nary':
+        out = f' {sym} '.join(_emit(a, prec) for a in node.args)
+    elif kind == 'ternary':
+        # cond/body 用 prec+1（否则三元嵌套静默改语义或不可回收）；
+        # orelse 保持 prec —— 右侧结合是 Python cond_expr 的原生形态
+        out = (f'{_emit(node.args[1], prec + 1)} if '
+               f'{_emit(node.args[0], prec + 1)} else {_emit(node.args[2], prec)}')
+    else:                                      # pragma: no cover - 声明期已封闭
+        return '<invalid>'
 
-    if name in _CMP_INFIX:
-        # [修复] 2026-10-08 波二（首个真实消费端暴露的第四类投影缺陷）：比较运算
-        #   的操作数必须按 **prec+1** 发射 —— 否则库内**合法**的比较嵌套
-        #   `__op_lt(__op_lt(a,b), c)`（GP 造树可产出；DSL 里不可写）会被打印成
-        #   `a < b < c`，而 parse 明确拒绝链式比较（`_check_safety` 只支持单一比较）
-        #   ⇒ `expr_str` 的产物**不可回收**（round-trip 断裂，落盘/接力/日志全失效）。
-        #   `prec+1` 使嵌套比较被判为"更低优先级"而加括号 → `(a < b) < c`。
-        left = _emit(node.args[0], prec + 1)
-        right = _emit(node.args[1], prec + 1)
-        out = f'{left} {_CMP_INFIX[name]} {right}'
-        return f'({out})' if prec < parent_prec else out
-
-    if name in BOOL_NAMES:
-        word = 'and' if name == BOOL_NAMES[0] else 'or'
-        out = f' {word} '.join(_emit(a, prec) for a in node.args)
-        return f'({out})' if prec < parent_prec else out
-
-    if name == IF_NAME:
-        # [修复] 2026-10-08 波三（首个真实消费端真实链路暴露的第五类投影缺陷）：
-        #   **条件位与 body 位**必须按 `prec+1` 发射，否则三元嵌套会**静默改变语义**
-        #   或**产物不可回收**（两例实测）：
-        #     · 条件位：`(A if C else B) if D else E` 原打印成 `A if C else B if D else E`
-        #       —— Python 的 `cond_expr` 只允许 `or_test` 出现在 `if` 之前，故该串被
-        #       解析成 `A if C else (B if D else E)`（**结构/语义都变了，且不报错**）；
-        #     · body 位：`1.0 if (2.0 if CLOSE>0 else 3.0) else 4.0` 原打印丢括号，
-        #       再解析直接 `DSLSyntaxError: expected 'else' after 'if' expression`
-        #       （**不可回收**，落盘/接力全失效）。
-        #   `prec+1` 令三元子节点被判"更低优先级"而加括号；**orelse 位保持 `prec`**
-        #   —— 右侧结合是 Python `cond_expr` 的原生形态，不加括号也精确等价。
-        cond = _emit(node.args[0], prec + 1)
-        body = _emit(node.args[1], prec + 1)
-        orelse = _emit(node.args[2], prec)
-        out = f'{body} if {cond} else {orelse}'
-        return f'({out})' if prec < parent_prec else out
-
-    # 原语/宏调用
-    return f"{name}({', '.join(_emit(a, -1) for a in node.args)})"
+    return f'({out})' if prec < min_prec else out
 
 
 def to_tokens(node: Node) -> str:
@@ -204,25 +184,29 @@ def _to_ast_node(node: Node) -> ast.AST:
         raise ValueError('Hole 无 ast 投影（一期预留类型，未启用）')
     name = node.name
     args = [_to_ast_node(a) for a in node.args]
-    # [修复] 2026-10-08 波一 printer 缺陷②③④：下方三张映射表原以**裸名**为键
+    # [修复] 2026-10-08 波一 printer 缺陷②③④：映射表原以**裸名**为键
     #   （'add'/'neg'/'eq'…），而 IR 算子的 name 一律带 `__op_` 前缀 ⇒ 含算子的
     #   树在此**必然 KeyError**；`not` 判据写 `name == 'not'` 亦永不命中（落到末尾
     #   的 `ast.Call(id='__op_not')`）；`and/or` 用 `name == 'and'` 判断 ⇒ 恒取 else
     #   分支，`and` 被**静默打印/投影成 `or`**。现统一改以内部名为键，与
     #   `ir.BINOP_NAMES/UNARY_NAMES/CMP_NAMES/BOOL_NAMES` 同源（一个语义一个名字）。
-    if name in _BIN_OP_CLS:
-        return ast.BinOp(left=args[0], op=_BIN_OP_CLS[name](), right=args[1])
-    if name in _UNARY_OP_CLS:
-        return ast.UnaryOp(op=_UNARY_OP_CLS[name](), operand=args[0])
-    if name == _NOT_NAME:
-        return ast.UnaryOp(op=ast.Not(), operand=args[0])
-    if name in _CMP_OP_CLS:
-        return ast.Compare(left=args[0], ops=[_CMP_OP_CLS[name]()],
-                           comparators=[args[1]])
-    if name in BOOL_NAMES:
-        op = ast.And() if name == BOOL_NAMES[0] else ast.Or()
-        return ast.BoolOp(op=op, values=args)
-    if name == IF_NAME:
-        return ast.IfExp(test=args[0], body=args[1], orelse=args[2])
+    # [重构] 2026-10-21 C1：分类改由 `OPERATORS[name].assoc` 决定，ast 类表一张。
+    spec = OPERATORS.get(name)
+    if spec is not None:
+        kind = spec.assoc
+        if kind in ('left', 'right'):
+            return ast.BinOp(left=args[0], op=_AST_OP_CLS[name](), right=args[1])
+        if kind == 'prefix':
+            if name == _NOT_NAME:
+                return ast.UnaryOp(op=ast.Not(), operand=args[0])
+            return ast.UnaryOp(op=_AST_OP_CLS[name](), operand=args[0])
+        if kind == 'compare':
+            return ast.Compare(left=args[0], ops=[_AST_OP_CLS[name]()],
+                               comparators=[args[1]])
+        if kind == 'nary':
+            op = ast.And() if name == BOOL_NAMES[0] else ast.Or()
+            return ast.BoolOp(op=op, values=args)
+        if kind == 'ternary':
+            return ast.IfExp(test=args[0], body=args[1], orelse=args[2])
     return ast.Call(func=ast.Name(id=name, ctx=ast.Load()), args=args,
                     keywords=[])

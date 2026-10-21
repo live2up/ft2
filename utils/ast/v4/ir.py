@@ -28,6 +28,7 @@ from typing import Iterator, Tuple
 
 __all__ = [
     'Node', 'Var', 'Const', 'Call', 'Hole',
+    'OpSpec', 'OPERATORS',
     'BINOP_NAMES', 'UNARY_NAMES', 'CMP_NAMES', 'BOOL_NAMES', 'IF_NAME',
     'COMMUTATIVE_OPS', 'PRECEDENCE', 'is_operator',
     'walk', 'walk_opaque_macros', 'children', 'depth', 'node_count', 'same',
@@ -38,30 +39,70 @@ __all__ = [
 # 'neg'（DSL 可写 neg(x)），无前缀会撞名；'__op_' 首字符 '_' 不满足
 # 注册的 _NAME_RE（^[a-z] 开头）⇒ 该名字空间**构造上**不可能与任何
 # 原语/宏名冲突（含未来新增），注册闸（is_operator）双保险。
-BINOP_NAMES = ('__op_add', '__op_sub', '__op_mul', '__op_div',
-               '__op_floordiv', '__op_mod', '__op_pow')
-UNARY_NAMES = ('__op_neg', '__op_pos', '__op_not', '__op_invert')
-CMP_NAMES = ('__op_eq', '__op_ne', '__op_lt', '__op_le', '__op_gt', '__op_ge')
-BOOL_NAMES = ('__op_and', '__op_or')
-IF_NAME = '__op_ifelse'
-_OPERATOR_NAMES = frozenset(
-    BINOP_NAMES + UNARY_NAMES + CMP_NAMES + BOOL_NAMES + (IF_NAME,))
+# [新增] 2026-10-21 C1：**单一算子声明表**（OpSpec）。
+#   此前算子知识分散在多张手写表（ir 7 个常量 + printer 6 张，compile 另有 3 张
+#   求值表待后置），靠人肉同步 —— 2026-10-08 波一一次修的 5 类投影缺陷
+#   （裸名 vs '__op_' 前缀漂移 / and→or / not 投影 / ** 结合性 / 嵌套比较）
+#   全是"同一知识多份副本"的症状。
+#   现统一为：名字/元数/优先级/结合性/交换律/符号 **只在本表声明一处**；
+#   BINOP_NAMES 等 5 个元组 + PRECEDENCE + COMMUTATIVE_OPS **全部派生**。
+#   投影细节仍留在各自模块（ast 类在 printer/parse、求值函数在 compile）——
+#   ir 不 import ast/numpy 是 D1 边界（"ast 节点不出 parse 模块"）。
+#   ⚠️ 派生元组的**顺序是事实契约**：`gp/v53/ops.py` 按位置索引
+#   （UNARY_NAMES[2] / CMP_NAMES[4] / BINOP_NAMES[:4]），插入顺序不得改动。
+@dataclass(frozen=True)
+class OpSpec:
+    """单个归约算子的声明（键 = IR 内部名，见 OPERATORS）。"""
+    symbol: str            # 文本投影符号（'and'/'not' 为关键字；三元为 ''）
+    prec: int              # 优先级（数值小 = 结合松，需要括号）
+    assoc: str             # 'left' | 'right' | 'prefix' | 'compare' | 'nary' | 'ternary'
+    arity: int             # 元数（n 元布尔记 -1）
+    commutative: bool = False
+
+
+# 插入顺序 = 各分类元组的对外顺序（事实契约，勿改）
+OPERATORS = {
+    # ── 二元（左结合）──
+    '__op_add': OpSpec('+', 9, 'left', 2, True),
+    '__op_sub': OpSpec('-', 9, 'left', 2),
+    '__op_mul': OpSpec('*', 10, 'left', 2, True),
+    '__op_div': OpSpec('/', 10, 'left', 2),
+    '__op_floordiv': OpSpec('//', 10, 'left', 2),
+    '__op_mod': OpSpec('%', 10, 'left', 2),
+    '__op_pow': OpSpec('**', 12, 'right', 2),
+    # ── 前缀一元 ──
+    '__op_neg': OpSpec('-', 11, 'prefix', 1),
+    '__op_pos': OpSpec('+', 11, 'prefix', 1),
+    '__op_not': OpSpec('not', 3, 'prefix', 1),
+    '__op_invert': OpSpec('~', 11, 'prefix', 1),
+    # ── 比较（两侧按 prec+1 发射，防链式）──
+    '__op_eq': OpSpec('==', 4, 'compare', 2, True),
+    '__op_ne': OpSpec('!=', 4, 'compare', 2, True),
+    '__op_lt': OpSpec('<', 4, 'compare', 2),
+    '__op_le': OpSpec('<=', 4, 'compare', 2),
+    '__op_gt': OpSpec('>', 4, 'compare', 2),
+    '__op_ge': OpSpec('>=', 4, 'compare', 2),
+    # ── n 元布尔 / 三元 ──
+    '__op_and': OpSpec('and', 2, 'nary', -1, True),
+    '__op_or': OpSpec('or', 1, 'nary', -1, True),
+    '__op_ifelse': OpSpec('', 0, 'ternary', 3),
+}
+
+# ── 派生（名字/顺序/内容与重构前逐字一致）────────────────────────
+BINOP_NAMES = tuple(k for k, v in OPERATORS.items()
+                    if v.assoc in ('left', 'right'))
+UNARY_NAMES = tuple(k for k, v in OPERATORS.items() if v.assoc == 'prefix')
+CMP_NAMES = tuple(k for k, v in OPERATORS.items() if v.assoc == 'compare')
+BOOL_NAMES = tuple(k for k, v in OPERATORS.items() if v.assoc == 'nary')
+IF_NAME = next(k for k, v in OPERATORS.items() if v.assoc == 'ternary')
+
+_OPERATOR_NAMES = frozenset(OPERATORS)
 
 # 交换律算子（签名排序用；口径同 v3 signature 的 _COMMUTATIVE_*）
-COMMUTATIVE_OPS = frozenset(
-    ('__op_add', '__op_mul', '__op_eq', '__op_ne', '__op_and', '__op_or'))
+COMMUTATIVE_OPS = frozenset(k for k, v in OPERATORS.items() if v.commutative)
 
 # printer 优先级（对齐 Python 层级，数值小 = 结合松，需要括号）
-PRECEDENCE = {
-    '__op_or': 1, '__op_and': 2, '__op_not': 3,
-    '__op_eq': 4, '__op_ne': 4, '__op_lt': 4, '__op_le': 4,
-    '__op_gt': 4, '__op_ge': 4,
-    '__op_add': 9, '__op_sub': 9,
-    '__op_mul': 10, '__op_div': 10, '__op_floordiv': 10, '__op_mod': 10,
-    '__op_neg': 11, '__op_pos': 11, '__op_invert': 11,
-    '__op_pow': 12,
-    IF_NAME: 0,   # 三元一律打印成带括号原子
-}
+PRECEDENCE = {k: v.prec for k, v in OPERATORS.items()}
 
 
 def is_operator(name: str) -> bool:

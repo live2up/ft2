@@ -569,6 +569,83 @@ def test_printer_nested_comparison_parenthesized():
     assert v4.same(nested, v4.parse_expression(s)), s
 
 
+def test_printer_no_duplicate_parentheses():
+    """括号只加一次：`(a + b) * c` 不得打成 `((a + b)) * c`。
+
+    [新增] 2026-10-21：修复"父子各括一次"的重复括号（二元 / 一元分支）。
+    原先子节点按 `prec` 发射时内部已自括一次，父节点 lp/rp（或 o_prec）判据
+    又括一次 ⇒ 公式库 486 条中 199 条带冗余括号（纯字符串问题，不影响求值，
+    但污染日志 / SeedSpec / 归档 / LLM prompt 的可读性与字符串级去重）。
+
+    判据三条：① 精确字符串（多余括号会直接不等）② `((` 不得出现
+    ③ round-trip 结构等价（修复不得以丢括号为代价）。
+    """
+    cases = {
+        '(CLOSE + OPEN) * 2': '(CLOSE + OPEN) * 2',
+        '-(CLOSE * OPEN)': '-(CLOSE * OPEN)',
+        '(CLOSE + OPEN) * (HIGH - LOW)': '(CLOSE + OPEN) * (HIGH - LOW)',
+        'CLOSE - (OPEN - HIGH)': 'CLOSE - (OPEN - HIGH)',
+        '(CLOSE ** 2) ** 3': '(CLOSE ** 2) ** 3',
+        # pow 右结合是原生形态 ⇒ 右子不加括号（原行为，锁住不退化为"多括"）
+        'CLOSE ** (2 ** 3)': 'CLOSE ** 2 ** 3',
+    }
+    for src, want in cases.items():
+        tree = v4.parse_expression(src)
+        got = v4.expr_str(tree)
+        assert got == want, f'{src} -> {got}（期望 {want}）'
+        assert '((' not in got, f'重复括号: {got}'
+        assert v4.same(tree, v4.parse_expression(got)), f'round-trip 断裂: {got}'
+
+
+def test_operator_declaration_single_source():
+    """算子声明单一真源（C1）：`ir.OPERATORS` 派生元组，各投影表必须对齐。
+
+    [新增] 2026-10-21：算子知识原分散在多张手写表（ir 7 个常量 + printer 6 张，
+    compile 另 3 张求值表），靠人肉同步 —— 2026-10-08 波一一次修的 5 类投影缺陷
+    （裸名 vs `__op_` 前缀漂移 / `and`→`or` / `not` 投影 / `**` 结合性 / 嵌套比较）
+    全是同源症状。现改为 `ir.OPERATORS` 单表声明，本用例锁三件事：
+      ① 元组内容与**顺序**（`gp/v53/ops.py` 按位置索引 ⇒ 顺序是事实契约）；
+      ② 各投影表的键集合与声明一致（新增算子漏改一处即红）；
+      ③ `PRECEDENCE` / `COMMUTATIVE_OPS` 由声明派生、无手写漂移。
+    """
+    from utils.ast.v4 import ir, parse as v4_parse, printer
+    from utils.ast.v4 import compile as v4_compile
+
+    # ① 元组快照（顺序即契约，改动必须是有意识的）
+    assert ir.BINOP_NAMES == ('__op_add', '__op_sub', '__op_mul', '__op_div',
+                              '__op_floordiv', '__op_mod', '__op_pow')
+    assert ir.UNARY_NAMES == ('__op_neg', '__op_pos', '__op_not', '__op_invert')
+    assert ir.CMP_NAMES == ('__op_eq', '__op_ne', '__op_lt', '__op_le',
+                            '__op_gt', '__op_ge')
+    assert ir.BOOL_NAMES == ('__op_and', '__op_or')
+    assert ir.IF_NAME == '__op_ifelse'
+
+    # ② 声明完备性 + 派生一致
+    assert set(ir.OPERATORS) == set(
+        ir.BINOP_NAMES + ir.UNARY_NAMES + ir.CMP_NAMES + ir.BOOL_NAMES
+        + (ir.IF_NAME,))
+    assert ir.PRECEDENCE == {k: v.prec for k, v in ir.OPERATORS.items()}
+    assert ir.COMMUTATIVE_OPS == frozenset(
+        k for k, v in ir.OPERATORS.items() if v.commutative)
+    for name, spec in ir.OPERATORS.items():
+        assert spec.assoc in ('left', 'right', 'prefix', 'compare',
+                              'nary', 'ternary'), (name, spec.assoc)
+        assert spec.arity != 0, (name, spec.arity)
+        if spec.assoc != 'ternary':
+            assert spec.symbol, f'{name} 缺文本符号'
+
+    # ③ 投影表对齐（ast 类 / lowering / 求值，三处漏改都会在此变红）
+    assert set(printer._AST_OP_CLS) == (
+        set(ir.BINOP_NAMES) | (set(ir.UNARY_NAMES) - {printer._NOT_NAME})
+        | set(ir.CMP_NAMES))
+    assert set(v4_parse._AST_BINOP.values()) == set(ir.BINOP_NAMES)
+    assert set(v4_parse._AST_UNARY.values()) == set(ir.UNARY_NAMES)
+    assert set(v4_parse._AST_CMP.values()) == set(ir.CMP_NAMES)
+    assert set(v4_compile._BINOP_EVAL) == set(ir.BINOP_NAMES)
+    assert set(v4_compile._UNARY_EVAL) == set(ir.UNARY_NAMES)
+    assert set(v4_compile._CMP_EVAL) == set(ir.CMP_NAMES)
+
+
 def test_roundtrip_structure_lossless_signed_literals_boolop_ifexp():
     """「打印 → 回收」必须**结构无损**（`same(t, parse(expr_str(t)))`）。
 
