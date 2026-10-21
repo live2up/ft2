@@ -145,15 +145,37 @@ class Var(Node):
         return self._hash
 
 
+def _py_scalar(value):
+    """numpy 标量 → Python 原生标量（IR 值域归一；不 import numpy）。
+
+    [新增] 2026-10-21 A3：IR 的值域承诺 = **Python 标量**（int/float/bool/str）。
+    混入 numpy 标量的后果不是"慢"，是**静默错**：
+      · `np.bool_` 不是 `bool` 子类 ⇒ `_const_str` 落到 `repr(float(v))` ⇒ 打成
+        `1.0`（`cs_normalize(CLOSE, np.bool_(True))` 变 `cs_normalize(CLOSE, 1.0)`）；
+      · `np.str_` 虽是 `str` 子类，但 NumPy 2.x 的 `repr` 是 `np.str_('x')`
+        ⇒ `expr_str` 产物不可被 DSL 回收；`canonical_key` 的 `float(v)` 亦会抛。
+    duck-typing：任何带**可调用** `.item()` 的值都归一（Python 的 int/float/bool/str
+    均无 `.item()`，天然跳过）。
+    """
+    item = getattr(value, 'item', None)
+    return item() if callable(item) else value
+
+
 @dataclass(frozen=True)
 class Const(Node):
-    """数值字面量（int/float；bool 由 parse 期 gate 拒绝，不产出）。
+    """IR 常量字面量（int/float/bool/str；numpy 标量在构造期归一为 Python 标量）。
 
     eq 口径 = Python 数值相等（1 == 1.0 同键，与 v3 canonical_key 一致）。
+    [注] bool 由 **enum 槽采样**产出（如 `cs_normalize` 的 `use_std`）；parse 期
+    gate 只拒绝文本字面量 `True`/`False`，两者不矛盾。
     """
-    value: object  # int | float
+    value: object  # int | float | bool | str
 
     def __post_init__(self):
+        # [修复] 2026-10-21 A3：值域归一（numpy 标量 → Python 标量），见 `_py_scalar`
+        v = _py_scalar(self.value)
+        if v is not self.value:
+            object.__setattr__(self, 'value', v)
         object.__setattr__(self, '_hash', hash(('Const', self.value)))
 
     def __hash__(self):

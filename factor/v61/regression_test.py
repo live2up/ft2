@@ -192,14 +192,22 @@ def test_fac_engine_fast_mode_smoke():
 # E. 内部实现护栏（2026-10-21 复审补）
 # ============================================================
 
-def test_surgery_methods_return_factor_expression():
-    """手术面一律返回 FactorExpression（v4 父类硬编码 Expression，会丢面板语义）。"""
+def test_facade_boundary_excludes_v4_surgery():
+    """组合门面只暴露因子域成员：v4 的手术面 / 签名原料不得泄漏。
+
+    [重构] 2026-10-21 D：继承 → 组合。原 `test_surgery_methods_return_factor_expression`
+    随手术面一起退役 —— `FactorExpression` 不再承载树编辑；需要改树时用
+    `expr.tree` + `utils.ast.v4.surgery`（GP/MCTS 一直如此）。
+    """
     fe = FactorExpression('cs_rank(ts_roc(CLOSE, 5))')
-    sub = parse_expression('ts_mean(CLOSE, 5)')
-    outs = {'replace': fe.replace((0,), sub), 'simplify': fe.simplify()}
-    for name, out in outs.items():
-        assert type(out).__name__ == 'FactorExpression', (name, type(out).__name__)
-        assert out.evaluate(DATA).shape == (_T, _N), name
+    leaked = ('replace', 'swap', 'prune', 'mask', 'simplify',
+              'sites', 'param_sites', 'get', 'canonical_key', 'subtree_keys')
+    for name in leaked:
+        assert not hasattr(fe, name), f'不应暴露 v4 继承面: {name}'
+    for name in ('evaluate', 'evaluate_ranked', 'evaluate_panel',
+                 'variables', 'functions', 'depth', 'node_count', 'expr', 'tree'):
+        assert hasattr(fe, name), f'缺少因子域成员: {name}'
+    assert fe.evaluate(DATA).shape == (_T, _N)
 
 
 def _panel_neg_corr(T=200, N=60, seed=3):

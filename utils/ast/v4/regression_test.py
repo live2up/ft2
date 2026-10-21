@@ -745,6 +745,48 @@ def test_sample_space_weights_and_resample():
     assert 'ts_rank' in {sp.sample_function(random.Random(i)) for i in range(40)}
     v = sp.resample_slot('ts_mean', 0, random.Random(1))
     assert 1 <= float(v) <= 200, v
+
+
+def test_sample_space_enum_native_types_both_rngs():
+    """枚举槽采样必须产 **Python 原生** bool/str —— numpy Generator 也不例外。
+
+    [新增] 2026-10-21 A3：`rng.choice` 在 `np.random.Generator` 下返回
+    `np.bool_` / `np.str_`：
+      · `np.bool_` 不是 bool 子类 ⇒ 打印落到 `repr(float(v))` ⇒ `1.0`（值也错）；
+      · `np.str_` 的 NumPy 2.x repr 是 `np.str_('x')` ⇒ 打印产物不可被 DSL 回收。
+    本用例锁两件事：**类型原生** + `expr_str` **可回收**（结构等价）。
+    """
+    import random
+    sp = v4.SampleSpace({'cs_normalize': 1.0, 'cs_quantile': 1.0},
+                        variables={'CLOSE'})
+    factories = (('random.Random', lambda s: random.Random(s)),
+                 ('np.default_rng', lambda s: np.random.default_rng(s)))
+    for label, make in factories:
+        for fn in ('cs_normalize', 'cs_quantile'):
+            call = sp.build_call(fn, make(0),
+                                 subtree=lambda: v4.make_var('CLOSE'))
+            enum_val = call.args[-1].value
+            assert type(enum_val) in (bool, str), (label, fn, type(enum_val))
+            text = v4.expr_str(call)
+            assert v4.same(call, v4.parse_expression(text)), (label, fn, text)
+
+
+def test_const_normalizes_numpy_scalars():
+    """`Const` 构造期把 numpy 标量归一为 Python 标量（IR 值域承诺）。
+
+    [新增] 2026-10-21 A3：打印/签名/哈希都假设 Python 标量；numpy 标量混入会
+    静默错（`np.bool_` → `1.0`）或直接抛（`canonical_key` 的 `float(np.str_)`）。
+    """
+    cases = [
+        (np.bool_(True), bool, 'True'),
+        (np.str_('linear'), str, "'linear'"),
+        (np.int64(5), int, '5'),
+        (np.float64(1.5), float, '1.5'),
+    ]
+    for raw, want_type, want_text in cases:
+        c = v4.Const(value=raw)
+        assert type(c.value) is want_type, (raw, type(c.value))
+        assert v4.expr_str(c) == want_text, (raw, v4.expr_str(c))
     # 越界槽号必须明确报错（不静默）
     try:
         sp.resample_slot('ts_rank', 9, random.Random(1))

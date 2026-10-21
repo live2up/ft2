@@ -57,7 +57,7 @@ from __future__ import annotations
 from typing import List, Mapping, Optional, Tuple, Union
 
 from .errors import ScopeError
-from .ir import Call, Const, Node
+from .ir import Call, Const, Node, _py_scalar
 from .registry import ScopeFacts, Slot, make_const, make_var
 
 __all__ = ['SampleSpace', 'slot_const']
@@ -78,7 +78,9 @@ def slot_const(slot: Slot, value) -> Const:
     （bool/str），int/float 槽才走 `make_const(value, kind=slot.kind)`。
     """
     if slot.kind == 'enum':
-        return Const(value=value)
+        # [修复] 2026-10-21 A3：enum 值原样存（bool/str），但先把 numpy 标量
+        #   归一为 Python 原生标量（Const 构造期亦有同一道归一，此处双保险）。
+        return Const(value=_py_scalar(value))
     return make_const(value, kind=slot.kind)
 
 
@@ -195,10 +197,13 @@ class SampleSpace:
           · 否则 float 槽 → `uniform(lo, hi)`（缺省 0~1）。
         """
         slot = spec.slots[slot_idx]
+        # [修复] 2026-10-21 A3：`rng.choice` 在 numpy Generator 下返回 numpy 标量
+        #   （np.bool_ / np.str_ / np.int64），违反本方法"Python 类型严格按槽类型"
+        #   的承诺，并会打印出不可回收的表达式串 ⇒ 统一归一。
         if slot.kind == 'enum':
-            return rng.choice(list(slot.choices or ()))
+            return _py_scalar(rng.choice(list(slot.choices or ())))
         if slot.pool:
-            return rng.choice(list(slot.pool))
+            return _py_scalar(rng.choice(list(slot.pool)))
         if slot.kind == 'int':
             lo = _DEFAULT_INT_LO if slot.min is None else int(slot.min)
             hi = _DEFAULT_INT_HI if slot.max is None else int(slot.max)

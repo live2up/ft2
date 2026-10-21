@@ -33,7 +33,7 @@ v6:  纯评估硬件层 → 注入 utils/gp/v51 + utils/mcts/v2（四/五契约�
 
 v61: 纯评估硬件层（AST v4 原生）→ 注入 utils/gp/v53 + utils/mcts/v3（主力栈）
      变化: evaluator 收 v4 IR Node（零转换, 与 gp/v53 Individual.tree 同型）
-           表达式门面改基 v4 Expression, 回测/适应度硬件零 AST 依赖故原样平移
+           表达式门面以 v4 Expression 为内核（**组合**非继承）, 回测/适应度硬件零 AST 依赖故原样平移
      动机: v6 的 ast v3 后端已转维护, 且 v51/mcts-v2 均已非主力 ⇒ 主力栈配套层缺失
 ```
 
@@ -57,7 +57,7 @@ v61: 纯评估硬件层（AST v4 原生）→ 注入 utils/gp/v53 + utils/mcts/v
 factor/v61/      factor/v61/      factor/v61/
 expression.py   fitness.py      engine.py
 FactorExpression IndustryFitness FacEngine
-(基 v4 Expression) compute(面板)  fast/full/vector
+(组合 v4 Expression) compute(面板)  fast/full/vector
                   │               │
       ┌───────────┴───────┐       │
       ▼                   ▼       │
@@ -84,7 +84,7 @@ factor/
 ├── v61/                    # 主线 ← AST v4 原生纯评估硬件层（唯一演进版本）
 │   ├── __init__.py         # 统一导出
 │   ├── engine.py           # FacEngine (fast/full/vector 三模式, ft2.core 驱动)
-│   ├── expression.py       # FactorExpression (基 v4 Expression 门面, 面板求值)
+│   ├── expression.py       # FactorExpression (组合 v4 Expression 门面, 面板求值)
 │   ├── fitness.py          # IndustryFitness + FitnessCalculator (面板→分数)
 │   ├── hardware.py         # make_evaluator (收 v4 IR Node, 评估硬件组装工厂)
 │   ├── regression_test.py  # 入库回归 (11 项, 合成数据自包含)

@@ -58,7 +58,7 @@ from factor.v61 import make_evaluator, IndustryFitness, FacEngine, FactorExpress
 | 组件 | 作用 | 用法 |
 |---|---|---|
 | `make_evaluator(data, ranked=False)` | 工厂，闭包 data → `evaluator(tree)` → 面板（**收 v4 IR `Node`**，配 gp v53 / mcts v3；零转换直通 v4 `eval_panel`） | `ev = make_evaluator(data_dict)` |
-| `FactorExpression(expr)` | 表达式求值 / 自省（基 v4 `Expression` 门面，`evaluate` 返回面板） | `FactorExpression("cs_rank(ts_roc(CLOSE,20))").evaluate(data)` |
+| `FactorExpression(expr)` | 表达式求值 / 自省（**组合** v4 `Expression` 门面，`evaluate` 返回面板；不暴露 v4 手术面） | `FactorExpression("cs_rank(ts_roc(CLOSE,20))").evaluate(data)` |
 | `IndustryFitness(...)` | 行业轮动适应度 | `fitness.compute(面板) → float` |
 | `FacEngine` | 因子轮动回测（fast / full / vector 三模式） | `FacEngine.backtest(panel, assets, mode='fast', top_n=3)` |
 
