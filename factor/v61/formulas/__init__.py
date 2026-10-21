@@ -4,16 +4,20 @@ factor/v61/formulas/ — AST 语法公式库（v61 副本）
 [新增] 2026-10-21 自 factor/v6/formulas 复制（遵守 factor 模块「禁止跨版本依赖」）。
   纯字符串数据、无 AST 依赖 —— 但 **"求值口径一致" ≠ "全部可解析"**：
 
-  ⚠️ 已知不可解析 10 条（v4 与 v3 下**同样失败**，属 v6 时代既存缺陷）：
-    · gtja_076 / 142 / 144 / 146 / 148 —— 使用 `ts_reg_slope`（未注册原语）
-    · gtja_143 / 145 / 147 / 149 —— 使用 `ts_reg_resid`（未注册原语）
-    · gtja_141 —— `ts_rank` 缺窗口（声明要求 2 参）
-  根因：原语表只有**单变量** `ts_slope` / `ts_resid`，没有**双变量**
-  `ts_reg_slope(x, y, d)` / `ts_reg_resid(x, y, d)`。修复二选一（待拍板）：
-    ① 组合表达替代：β ≈ `ts_cov(x, y, d) / var(x, d)`；残差需再组合，写法冗长；
-    ② 补两个双变量回归原语（改 `utils/ast/core/declarations.py`，属核心原语层，须过兼容闸门）。
-  回归 `regression_test.py::test_formulas_all_parse_or_known_fail` 用白名单锁定本清单，
-  新增坏公式会红；用 `ALPHA191` 做 GP/MCTS 种子池时请先剔除这 10 条。
+  ✅ **2026-10-21 已修复 10 条"不可解析"**（原记录为 v6 时代既存缺陷）：
+    · 根因**不是缺原语**，而是**命名笔误** —— 双变量回归原语一直在，名为
+      `reg_slope` / `reg_resid`（**无 `ts_` 前缀**；另有 `reg_intercept` /
+      `reg_predict` / `reg_rsq`），v2 起即注册、v3/v4 沿用（组合原语，底层
+      `_regression_core` numba 内核）。
+    · gtja_142/144/146/148：`ts_reg_slope(...)` → `reg_slope(...)`
+    · gtja_143/145/147/149：`ts_reg_resid(...)` → `reg_resid(...)`
+    · gtja_076：原为"同类自回归"（y=x ⇒ 斜率恒 1，无信息）→ 按原注释改 `ts_slope(Δ, 60)`
+    · gtja_141：`ts_rank` 补窗口 5
+    · 数值对拍：`reg_slope` / `reg_resid` vs 手算滚动 OLS，max|diff| ≈ 3e-12；
+      内置 `beta(x,y,d)` 宏与 `reg_slope(x,y,d)` 原语亦逐位一致（3e-12 级）
+      ⇒ 「宏 ≡ 原语」在数值上成立（若将来要自定义组合，优先用宏）。
+    · 现 5 个库**全部可解析**（101 + 191 + 20 + 16 + 158 = 486 条）。
+  回归 `regression_test.py::test_formulas_all_parse` 锁死"全量可解析"（白名单已空）。
 
 子模块：
   wq101.py     — WorldQuant 101 Alpha (101 公式)

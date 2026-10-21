@@ -251,31 +251,30 @@ def test_future_returns_required():
     raise AssertionError('future_returns=None 必须在构造期报错')
 
 
-# 已知不可解析白名单（v6 时代既存缺陷；根因与修复选项见 formulas/__init__.py 头注释）
-_KNOWN_BAD_FORMULAS = {
-    'gtja_076', 'gtja_142', 'gtja_144', 'gtja_146', 'gtja_148',
-    'gtja_143', 'gtja_145', 'gtja_147', 'gtja_149', 'gtja_141',
-}
+def test_formulas_all_parse():
+    """公式库全量可解析性：5 个库 486 条必须全部通过（2026-10-21 已修复 10 条笔误）。
 
-
-def test_formulas_all_parse_or_known_fail():
-    """公式库全量可解析性：失败集合必须 == 已知白名单（新增坏公式会红）。"""
+    历史：gt191 曾有 10 条写 `ts_reg_slope`/`ts_reg_resid`（多了 `ts_` 前缀），
+    而原语真实名为 `reg_slope`/`reg_resid`（v2 起已注册）。修复后白名单为空，
+    本用例改为**零容忍**：任何新增不可解析公式都会红。
+    """
     from factor.v61.formulas import (ALPHA101, ALPHA158, ALPHA191,
                                      BASIC_FACTORS, INDUSTRY_ALPHA)
 
     def _expr(v):
         return v[0] if isinstance(v, (tuple, list)) else v
 
-    failed = set()
+    failed = []
+    total = 0
     for lib in (ALPHA101, ALPHA191, BASIC_FACTORS, INDUSTRY_ALPHA, ALPHA158):
         for name, val in lib.items():
+            total += 1
             try:
                 parse_expression(_expr(val))
-            except Exception:
-                failed.add(name)
-    assert failed == _KNOWN_BAD_FORMULAS, (
-        f'公式可解析性漂移：新增坏 {sorted(failed - _KNOWN_BAD_FORMULAS)}；'
-        f'已修复 {sorted(_KNOWN_BAD_FORMULAS - failed)} —— 修复后请从白名单移除')
+            except Exception as exc:
+                failed.append((name, str(exc)[:60]))
+    assert total == 486, f'公式总数变了：{total}（预期 486）'
+    assert not failed, f'{len(failed)} 条不可解析：{failed[:5]}'
 
 
 # ============================================================

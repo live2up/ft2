@@ -99,8 +99,9 @@ ALPHA191: Dict[str, Tuple[str, str]] = {
     "gtja_073": ("(-(ts_std(VOLUME, 20) / (ts_mean(VOLUME, 20) + 0.001)))", "波动率"),
     "gtja_074": ("((-ts_std((CLOSE - ts_delay(CLOSE, 1)), 20)) - ts_rank(VOLUME, 20))", "波动率"),
     "gtja_075": ("(-ts_rank(ts_std((CLOSE - ts_delay(CLOSE, 1)), 20), 20))", "波动率"),
-    # 对日收益自身回归: y=x=日收益, rettype=0(斜率)→ 等价于 ts_slope(ΔlogC,60)
-    "gtja_076": ("(-ts_reg_slope((CLOSE - ts_delay(CLOSE, 1)), (CLOSE - ts_delay(CLOSE, 1)), 60))", "波动率"),
+    # [修复] 2026-10-21 原写 ts_reg_slope(同类自回归)：y=x ⇒ slope≡1（常数无信息），
+    #   按原作者注释"等价于 ts_slope(ΔlogC,60)"改为对时间回归的单变量斜率。
+    "gtja_076": ("(-ts_slope((CLOSE - ts_delay(CLOSE, 1)), 60))", "波动率"),
     "gtja_077": (
         "(-ts_std(((CLOSE - ts_min(CLOSE, 20)) "
         "/ ((ts_max(CLOSE, 20) - ts_min(CLOSE, 20)) + 0.001)), 10))", "波动率"),
@@ -183,23 +184,25 @@ ALPHA191: Dict[str, Tuple[str, str]] = {
     # ── 量价类 (gtja_141 ~ gtja_160) — 补充完整 191 因子 ──
     # 来源: 国泰君安《基于短周期价量特征的多因子选股体系》(2017)
     # Alpha141: (-1 * TSRANK(MIN(VWAP-LOW,0),5))
-    "gtja_141": ("(-ts_rank(ts_min(VWAP - LOW, 5)))", "量价"),
+    # [修复] 2026-10-21 原 ts_rank 缺窗口（声明要求 2 参），补 5；
+    #   注：保留原实现的 ts_min(x,5)（5 日窗口最小），与 GTJA 原文 MIN(x,0) 的逐元素取小不同。
+    "gtja_141": ("(-ts_rank(ts_min(VWAP - LOW, 5), 5))", "量价"),
     # Alpha142: RANK(REGBETA(Δlog(CLOSE), Δlog(VOLUME),5))*-1 → 收益率~换手率的5日回归斜率(负号=放量下跌)
-    "gtja_142": ("(-cs_rank(ts_reg_slope(ts_delta(log(CLOSE), 1), ts_delta(log(VOLUME), 1), 5)))", "量价"),
+    "gtja_142": ("(-cs_rank(reg_slope(ts_delta(log(CLOSE), 1), ts_delta(log(VOLUME), 1), 5)))", "量价"),
     # Alpha143: RANK(REGRESI(Δlog(CLOSE), Δlog(VOLUME),5))*-1 → 收益率~换手率的5日回归残差
-    "gtja_143": ("(-cs_rank(ts_reg_resid(ts_delta(log(CLOSE), 1), ts_delta(log(VOLUME), 1), 5)))", "量价"),
+    "gtja_143": ("(-cs_rank(reg_resid(ts_delta(log(CLOSE), 1), ts_delta(log(VOLUME), 1), 5)))", "量价"),
     # Alpha144: RANK(REGBETA(Δlog(HIGH), Δlog(VOLUME),5))*-1
-    "gtja_144": ("(-cs_rank(ts_reg_slope(ts_delta(log(HIGH), 1), ts_delta(log(VOLUME), 1), 5)))", "量价"),
+    "gtja_144": ("(-cs_rank(reg_slope(ts_delta(log(HIGH), 1), ts_delta(log(VOLUME), 1), 5)))", "量价"),
     # Alpha145: RANK(REGRESI(Δlog(HIGH), Δlog(VOLUME),5))*-1
-    "gtja_145": ("(-cs_rank(ts_reg_resid(ts_delta(log(HIGH), 1), ts_delta(log(VOLUME), 1), 5)))", "量价"),
+    "gtja_145": ("(-cs_rank(reg_resid(ts_delta(log(HIGH), 1), ts_delta(log(VOLUME), 1), 5)))", "量价"),
     # Alpha146: RANK(REGBETA(Δlog(LOW), Δlog(VOLUME),5))*-1
-    "gtja_146": ("(-cs_rank(ts_reg_slope(ts_delta(log(LOW), 1), ts_delta(log(VOLUME), 1), 5)))", "量价"),
+    "gtja_146": ("(-cs_rank(reg_slope(ts_delta(log(LOW), 1), ts_delta(log(VOLUME), 1), 5)))", "量价"),
     # Alpha147: RANK(REGRESI(Δlog(LOW), Δlog(VOLUME),5))*-1
-    "gtja_147": ("(-cs_rank(ts_reg_resid(ts_delta(log(LOW), 1), ts_delta(log(VOLUME), 1), 5)))", "量价"),
+    "gtja_147": ("(-cs_rank(reg_resid(ts_delta(log(LOW), 1), ts_delta(log(VOLUME), 1), 5)))", "量价"),
     # Alpha148: RANK(REGBETA(Δlog(VWAP), Δlog(VOLUME),5))*-1
-    "gtja_148": ("(-cs_rank(ts_reg_slope(ts_delta(log(VWAP), 1), ts_delta(log(VOLUME), 1), 5)))", "量价"),
+    "gtja_148": ("(-cs_rank(reg_slope(ts_delta(log(VWAP), 1), ts_delta(log(VOLUME), 1), 5)))", "量价"),
     # Alpha149: RANK(REGRESI(Δlog(VWAP), Δlog(VOLUME),5))*-1 → VWAP~VOLUME 回归残差
-    "gtja_149": ("(-cs_rank(ts_reg_resid(ts_delta(log(VWAP), 1), ts_delta(log(VOLUME), 1), 5)))", "量价"),
+    "gtja_149": ("(-cs_rank(reg_resid(ts_delta(log(VWAP), 1), ts_delta(log(VOLUME), 1), 5)))", "量价"),
     # Alpha150: RANK(COUNT(CLOSE>DELAY(CLOSE,1),5))*-1
     "gtja_150": ("(-cs_rank(ts_sum((CLOSE > ts_delay(CLOSE, 1)), 5)))", "量价"),
     # Alpha151: RANK(COUNT(CLOSE>DELAY(OPEN,1),5))*-1
