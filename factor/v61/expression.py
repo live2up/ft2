@@ -15,7 +15,16 @@ FactorExpression 基于 `utils.ast.v4` 的 **Expression 门面**（v4 frozen IR�
     evaluate_panel(data, ranked=…, strict=…)  → v4 门面原生入口（1D/2D 自动分流）
 
   自省：
-    variables / functions / depth / node_count / complexity / expr / canonical_key()
+    variables / functions / depth / node_count / expr / canonical_key()
+
+  [删除] 2026-10-21：移除 v2 时代的两个兼容名（v61 建立次日、零消费窗口期，用户拍板）：
+    · `complexity` —— v2 在 `_init_from_tree` 里**预计算**（Python ast 上遍历贵）才需要
+      这个属性；v4 的 `node_count` 是 O(n) 属性 ⇒ `complexity` 只剩同义别名，删。
+    · `from_tree(tree)` —— v2 的 `__init__` **只收字符串**，才需要 `cls.__new__ +
+      _init_from_tree` 绕过解析；v4 构造器本身就是双入口（str → parse / Node → 直接用）
+      ⇒ 直接用 `FactorExpression(tree)`。
+    两名字全库**零生产消费**（仅本层回归测试），且 `from_tree` 无类型闸（传 Python ast
+    会静默给出 variables=[] / node_count=1）⇒ 按"一个语义一个名字"删除，不保留别名。
 
 ── 与 v4 Expression 的唯一语义差异（**刻意**，对外 API 承诺）──────────────────
   v4 `Expression.evaluate(data)`   = 1D 直接求值（表达式不得含 cs_*）
@@ -51,7 +60,7 @@ class FactorExpression(Expression):
         >>> ranked = expr.evaluate_ranked(data)  # ndarray(T,N) 截面排名 0~1
         >>> expr.variables                    # ['CLOSE']
         >>> expr.functions                    # ['cs_rank', 'ts_roc']
-        >>> expr.complexity                   # 节点数（v4 口径 node_count）
+        >>> expr.node_count                   # 节点数（IR 口径）
     """
 
     def evaluate(self, data: Dict[str, np.ndarray]) -> np.ndarray:
@@ -67,15 +76,8 @@ class FactorExpression(Expression):
         """截面排名求值 → ndarray(T,N)，每行 pct 排名 0~1（值越大排名越高）。"""
         return eval_panel(self.tree, data, ranked=True)
 
-    @property
-    def complexity(self) -> int:
-        """表达式复杂度（既有脚本兼容名）= v4 口径 `node_count`。"""
-        return self.node_count
-
-    @classmethod
-    def from_tree(cls, tree) -> 'FactorExpression':
-        """从 v4 IR 树构造（等价 `cls(tree)`，既有脚本兼容入口）。"""
-        return cls(tree)
+    # [删除] 2026-10-21：`complexity` 属性与 `from_tree` 类方法（v2 时代兼容壳，
+    #   零生产消费）。理由见模块头注释；新代码分别用 `node_count` 与 `FactorExpression(tree)`。
 
     # ── 手术面：一律返回本类，避免"面板语义丢失" ──────────────────────
     # [修复] v4 父类的手术方法内部硬编码 `Expression(...)`（不是 type(self)），

@@ -92,7 +92,7 @@ factor/
 ├── v6/                     # 转维护 (AST v3 后端, 服务 gp/v52b + mcts/v2)
 │   ├── __init__.py         # 统一导出
 │   ├── engine.py           # FacEngine (fast/full/vector 三模式, ft2.core 驱动)
-│   ├── expression.py       # FactorExpression (+ 基类 from_tree 入口, AST 求值)
+│   ├── expression.py       # FactorExpression (AST v3 求值；v3 无 from_tree 类方法)
 │   ├── fitness.py          # IndustryFitness + FitnessCalculator (面板→分数)
 │   └── hardware.py         # make_evaluator (v3 路径) + make_evaluator_ir (v4 路径)
 ├── v5/                     # 冻结 (评估硬件 + GP/MCTS 搜索包装器)
@@ -143,7 +143,8 @@ mcts = MCTSEngineV3(evaluator=evaluator, fitness=fitness,
 > v61 只含 engine/expression/fitness/hardware 四模块 + formulas 副本 + 回归测试；
 > 不含搜索包装器（gp_engine/mcts_engine 冻结在 v5）。详见 `factor/v61/__init__.py`。
 > 表达式侧：`FactorExpression("cs_rank(ts_roc(CLOSE, 20))").evaluate(data)` → 面板；
-> `evaluate_ranked(data)` → 0~1 排名面板；`variables/functions/complexity` 自省可用。
+> `evaluate_ranked(data)` → 0~1 排名面板；`variables/functions/node_count` 自省可用。
+> （`complexity` / `from_tree` 两个 v2 时代兼容名已于 2026-10-21 删除，见 `v61/expression.py` 头注释。）
 
 ## 核心 API (v5，冻结)
 

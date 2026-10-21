@@ -10,9 +10,11 @@ factor 层此前**从未有过测试**（v5/v6 均无），一旦评估口径静
 验收口径：
   ① evaluator(tree: v4 IR Node) → 面板 (T,N)：形状正确、数值有限（NaN 输入不外泄）；
   ② FactorExpression 求值与 v4 `eval_panel` **逐位一致**（含 ranked 与 NaN 政策）；
-  ③ 自省 API（variables / functions / complexity）可用且口径正确；
+  ③ 自省 API（variables / functions / node_count）可用且口径正确；
   ④ IndustryFitness 冒烟：N<50 走 sharpe_only、N≥100 走严格 IC 门控；
-  ⑤ FacEngine 回测冒烟：fast 模式产出可读 Sharpe。
+  ⑤ FacEngine 回测冒烟：fast 模式产出可读 Sharpe；
+  ⑥ 公式库投影闭环：`parse(expr_str(t))` 结构等价 + canonical_key 稳定 + 无冗余括号
+     （2026-10-21 补：重复括号 bug 原落在"只测源码可解析、不测打印可回收"的盲区）。
 
 运行: OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
       python -m pytest factor/v61/regression_test.py -q
@@ -108,19 +110,26 @@ def test_factor_expression_panel_and_ranked():
 
 
 def test_factor_expression_accepts_ir_node():
-    """构造收 v4 IR 树（gp/v53 的 Individual.tree 形态）⇒ 零转换可用。"""
+    """构造收 v4 IR 树（gp/v53 的 Individual.tree 形态）⇒ 零转换可用。
+
+    [删除] 2026-10-21：不再断言 `from_tree`（v2 时代兼容壳，已删；构造器本身
+    即双入口，`FactorExpression(tree)` 是唯一入口）。
+    """
     tree = parse_expression('ts_mean(CLOSE, 5)')
     expr = FactorExpression(tree)
     assert expr.evaluate(DATA).shape == (_T, _N)
-    assert expr.from_tree(tree).evaluate(DATA).shape == (_T, _N)
 
 
 def test_factor_expression_introspection():
-    """自省 API：variables / functions / complexity(=node_count) / depth。"""
+    """自省 API：variables / functions / node_count / depth。
+
+    [删除] 2026-10-21：`complexity` 已删（v2 时代预计算属性，v4 下只剩 `node_count`
+    的同义别名）；本用例改直接断言 `node_count`。
+    """
     expr = FactorExpression('cs_rank(ts_roc(CLOSE, 20))')
     assert expr.variables == ['CLOSE'], expr.variables
     assert set(expr.functions) == {'cs_rank', 'ts_roc'}, expr.functions
-    assert expr.complexity == expr.node_count
+    assert expr.node_count > 0, expr.node_count
     assert expr.depth >= 3, expr.depth
     assert 'ts_roc' in expr.expr
 
@@ -275,6 +284,65 @@ def test_formulas_all_parse():
                 failed.append((name, str(exc)[:60]))
     assert total == 486, f'公式总数变了：{total}（预期 486）'
     assert not failed, f'{len(failed)} 条不可解析：{failed[:5]}'
+
+
+def test_formulas_expr_str_roundtrip():
+    """公式库投影闭环：`parse(expr_str(t))` 必须与 t 结构等价、签名稳定、无冗余括号。
+
+    [新增] 2026-10-21：补「打印→回收」这一层的资产护栏。原
+    `test_formulas_all_parse` 只验证「源码能解析」，覆盖不到「打印产物能否回收」——
+    而 `expr_str` 正是 GP/MCTS 归档、motif 池键、orchestrator 去重
+    （`key = str(s.expression)`）的实际载体。2026-10-21 的**重复括号 bug**
+    恰好落在这个盲区：双括号不影响 round-trip，故当时全绿。
+
+    判据三条：
+      ① 结构往返：`same(t, parse(expr_str(t)))` —— 签名唯一性的前提
+      ② 签名稳定：`canonical_key` 往返前后一致（跨引擎去重/归档键依赖它）
+      ③ 形状最小：输出里不允许存在「删掉后仍结构等价」的括号对
+         （`((a+b))` 这种纯冗余；函数调用自身的括号删掉会语法错误，天然被跳过）
+    """
+    from factor.v61.formulas import (ALPHA101, ALPHA158, ALPHA191,
+                                     BASIC_FACTORS, INDUSTRY_ALPHA)
+    from utils.ast.v4 import canonical_key, expr_str, same
+
+    def _expr(v):
+        return v[0] if isinstance(v, (tuple, list)) else v
+
+    def _paren_pairs(s):
+        stack, out = [], []
+        for i, ch in enumerate(s):
+            if ch == '(':
+                stack.append(i)
+            elif ch == ')' and stack:
+                out.append((stack.pop(), i))
+        return out
+
+    bad_rt, bad_key, bad_paren = [], [], []
+    total = 0
+    for lib in (ALPHA101, ALPHA191, BASIC_FACTORS, INDUSTRY_ALPHA, ALPHA158):
+        for name, val in lib.items():
+            total += 1
+            tree = parse_expression(_expr(val))
+            text = expr_str(tree)
+            tree2 = parse_expression(text)
+            if not same(tree, tree2):
+                bad_rt.append((name, text[:60]))
+                continue
+            if canonical_key(tree) != canonical_key(tree2):
+                bad_key.append((name, text[:60]))
+            for l, r in _paren_pairs(text):
+                cand = text[:l] + text[l + 1:r] + text[r + 1:]
+                try:
+                    if same(tree, parse_expression(cand)):
+                        bad_paren.append((name, text[:60]))
+                        break
+                except Exception:
+                    continue
+
+    assert total == 486, f'公式总数变了：{total}（预期 486）'
+    assert not bad_rt, f'{len(bad_rt)} 条打印后不可回收：{bad_rt[:5]}'
+    assert not bad_key, f'{len(bad_key)} 条 canonical_key 漂移：{bad_key[:5]}'
+    assert not bad_paren, f'{len(bad_paren)} 条存在冗余括号：{bad_paren[:5]}'
 
 
 # ============================================================

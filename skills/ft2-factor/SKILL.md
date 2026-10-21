@@ -67,7 +67,7 @@ from factor.v61 import make_evaluator, IndustryFitness, FacEngine, FactorExpress
 > 新代码一律用 v61。
 | `FacEngine.backtest(...)` | 因子轮动回测 | 返回 `AccountAnalyzer`，详见 ft2-backtest |
 
-**FactorExpression 自省**：`expr.variables` / `expr.functions` / `expr.complexity`（AST 节点数）
+**FactorExpression 自省**：`expr.variables` / `expr.functions` / `expr.node_count`（IR 节点数；v2 时代的 `complexity` 别名已于 2026-10-21 删除）
 
 **表达式语法**（表面语法 = Python 表达式子集；原语声明在**版本中立的** `utils/ast/core/declarations.py`，与 signals.v5 共用同一套 DSL 基础设施；v4 引擎见 `utils/ast/v4/AI.md`）：
 - 数据源：`CLOSE OPEN HIGH LOW VOLUME AMOUNT`
