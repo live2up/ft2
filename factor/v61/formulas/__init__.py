@@ -13,9 +13,12 @@ factor/v61/formulas/ — AST 语法公式库（v61 副本）
     · gtja_143/145/147/149：`ts_reg_resid(...)` → `reg_resid(...)`
     · gtja_076：原为"同类自回归"（y=x ⇒ 斜率恒 1，无信息）→ 按原注释改 `ts_slope(Δ, 60)`
     · gtja_141：`ts_rank` 补窗口 5
-    · 数值对拍：`reg_slope` / `reg_resid` vs 手算滚动 OLS，max|diff| ≈ 3e-12；
-      内置 `beta(x,y,d)` 宏与 `reg_slope(x,y,d)` 原语亦逐位一致（3e-12 级）
-      ⇒ 「宏 ≡ 原语」在数值上成立（若将来要自定义组合，优先用宏）。
+    · 数值对拍：`reg_slope` / `reg_resid` vs 手算滚动 OLS，max|diff| ≈ 3e-12。
+    · ⚠️ 内置 `beta(x,y,d)` 宏**不是** `reg_slope` 的等价别名：干净数据下一致
+      （1.8e-12），但**含 NaN 时偏差可达 0.24**（`ts_cov` 按 x/y 配对过滤而
+      `ts_std` 只过滤 y 单边 ⇒ 不是同一批点），近零方差还会给百万级数值。
+      明细见 `utils/ast/core/declarations.py` 的 BETA_MACRO 注释。
+      ⇒ 严格 OLS 一律用原语；宏仅作示例 / GP 种子模板。
     · 现 5 个库**全部可解析**（101 + 191 + 20 + 16 + 158 = 486 条）。
   回归 `regression_test.py::test_formulas_all_parse` 锁死"全量可解析"（白名单已空）。
 
