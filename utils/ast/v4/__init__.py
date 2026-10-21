@@ -49,9 +49,9 @@ v2 冻结不动；v3 停更转维护（消费端零迁移 ⇒ 无三轨外部负
      被移出 `__all__` 的名字**未删除**，仍在各子模块可直接 import
      （如 `from utils.ast.v4.ir import Hole`）——「子模块属内部实现」本就如此。
 
-  3) **投影修复**：`printer.to_ast` 全算子 KeyError / and→or 静默反转 /
-     not 投影成内部名 / `**` 结合性丢失 四处已修（同源根因：裸名 vs `__op_`
-     前缀漂移），并补入 `regression_test.py` 的 G 组用例。
+  3) **投影收敛**：`expr_str` 是**唯一输出**；`to_tokens` / `to_ast` 已删除
+     （2026-10-21 S1：零生产消费，且 v4 不再把 Python ast 当输出格式）。
+     历史算子投影缺陷（and→or / not 内部名 / `**` 结合性）由 G 组用例锁住。
 ────────────────────────────────────────────────────────────────────────────
 """
 from .errors import (
@@ -79,7 +79,7 @@ from .surgery import (
     # [新增] 2026-10-08 波二补回 `get`：路径寻址是"取 + 换"一对（`get(tree, path)`
     #   取位点子树、`replace` 换），只有 replace 无法让消费端检视/筛选位点
     #   （v53 变异要按位点节点的类型/算子名分流）。
-    get, sites, param_sites, replace, swap, prune, mask, simplify,
+    get, sites, param_sites, replace, mask, simplify,
     # [新增] 2026-10-10 `const_data_sites`（R-d 消费方 = mcts/v3 expand 类型闸，
     #   M3-02/03）：类型层事实谓词"已注册原语/宏的数据位不得为裸 Const"，
     #   与 replace 的参数位护栏互为镜像。未来 GP v53 变异后置校验可复用同一
@@ -88,13 +88,9 @@ from .surgery import (
 )
 # parse 已就绪 → 内置宏数据转 IR 模板（beta / ts_var）
 load_core_macros()
-# [调整] 2026-10-08 v4 独立化（用户拍板：v4 不考虑兼容 v3，消费端为独立的
-#   gp/mcts 适配层）：to_tokens / to_ast **出契约面**（28→26）——
-#   · to_ast 定位是"过渡期适配/与 v2·v3 对拍互操作"，兼容使命随独立化结束；
-#   · to_tokens 按 R-d 判据零消费方，不占契约面（未来 MCTS 缓存启用再加回，
-#     守卫变红 = 强制登记消费方）。
-#   两者本体保留 printer 子模块（v4 回归 G 组改从 printer 直取）；expr_str
-#   仍是契约面（gp/v53 消费）。
+# [调整] 2026-10-21 S1：`to_tokens` / `to_ast` **已删除**（零生产消费；
+#   v4 不再把 Python ast 当作输出/交换格式，ast 只作 parse 的输入前端）。
+#   printer 只剩 `expr_str` 一个出口（契约面，gp/v53 等消费）。
 from .printer import expr_str
 from .signature import canonical_key, subtree_keys
 from .compile import eval_panel, evaluate
@@ -107,12 +103,11 @@ from .registry import (
 )
 # [重命名] 2026-10-08 spec.py → expression.py（v4 抛历史包袱：模块名表意化，
 #   原名系 v3 版图遗产；唯一 import 方即此行，子模块层零外部消费）
-# [重命名] 2026-10-08 AstExpression → Expression / grammar_spec_compact →
-#   compact_grammar（**v4 命名独立于 v3**：v4 树是自有 frozen IR，不是
-#   Python `ast` ⇒ "Ast" 无所指；"spec" 对应的 v3 spec.py 已删）。
-#   两个旧名在 v4 侧零外部消费端，独立化成本=0；契约面计数不变（26+21=47），
-#   仅名单内两项换名 —— 守卫测试锁定的是名字，故断言同步改写。
-from .expression import Expression, compact_grammar
+# [重命名] 2026-10-08 AstExpression → Expression（v4 树是自有 frozen IR，
+#   不是 Python `ast` ⇒ "Ast" 无所指）。
+# [删除] 2026-10-21 S1：`compact_grammar`（原 grammar_spec_compact，LLM 语法
+#   出口）零生产消费，随 S1 删除；语法说明由文档承担。
+from .expression import Expression
 # [新增] 2026-10-08 gpv53 波一：采样层（GP v53 与计划的 MCTS v3 共用的消费面）。
 from .space import SampleSpace, slot_const
 
@@ -122,8 +117,8 @@ from .space import SampleSpace, slot_const
 #
 #   · CONTRACT_CALLS = **引擎消费面**（gp/v53 + mcts/v3 + factor/v61 +
 #     utils/search 真正调用的能力），目标带 26±4；
-#     [2026-10-21] 零生产消费的 evaluate / make_call / prune / swap /
-#     compact_grammar 已出契约面（函数保留在子模块）。
+#     [2026-10-21] 零生产消费的 evaluate / make_call 已出契约面（函数保留在
+#     子模块）；prune / swap / compact_grammar 已直接删除（S1 概念精简）。
 #   · CONTRACT_EXTENSIONS = **公共扩展面**（register_* / unregister_*）：
 #     给外部用户注册自定义原语/宏/变量，不是引擎依赖，故单列、不占调用带宽。
 #   · CONTRACT_DECLS = **声明面**（IR 数据类型 + 算子名词汇 + 错误基类），
@@ -134,15 +129,13 @@ from .space import SampleSpace, slot_const
 # ============================================================================
 
 CONTRACT_CALLS = (
-    # ── 解析与多视图投影（R7）──
-    #   [调整] 2026-10-08：to_tokens/to_ast 出契约面（28→26）——登记见 import 处
+    # ── 解析与字符串投影（R7）──
+    #   [调整] 2026-10-21：to_tokens/to_ast 已删除，唯一输出 = expr_str
     'parse_expression', 'expr_str',
     # ── 结构事实 ──
     'walk', 'depth', 'node_count', 'same',
     # ── 手术（路径寻址 · 纯函数返回新树）──
-    #   [调整] 2026-10-21：`swap` / `prune` 零生产消费（gp/v53、mcts/v3 只用
-    #   get/sites/param_sites/replace/mask/simplify/const_data_sites）⇒ 出契约面，
-    #   函数保留在 surgery 子模块。
+    #   [调整] 2026-10-21：`swap` / `prune` 零生产消费 ⇒ 已删除（不是"出契约"）。
     'get', 'sites', 'param_sites', 'const_data_sites', 'replace',
     'mask', 'simplify',
     # ── 签名（原料 + 默认键；口径族在消费侧）──
@@ -157,8 +150,7 @@ CONTRACT_CALLS = (
     'make_var', 'make_const', 'SampleSpace', 'slot_const',
     # ── 范围事实（无采样：arity/slots/siblings/check/violations）──
     'ScopeFacts',
-    # ── 门面 ──
-    #   [调整] 2026-10-21：`compact_grammar`（LLM 语法出口）零生产消费 ⇒ 出契约面。
+    # ── 门面（求值 + 自省；手术方法已删除，树编辑走 surgery 函数）──
     'Expression',
 )
 

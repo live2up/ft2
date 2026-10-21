@@ -2,10 +2,12 @@
 """
 utils/ast/v4/surgery.py — IR 手术原语（纯函数 · 路径寻址 · 全公共名）
 =============================================================================
-[新增] 2026-10-06 astv4 阶段 1（拍板 R6：v3 node_ops 搬用并补 swap/prune/mask）。
+[新增] 2026-10-06 astv4 阶段 1（拍板 R6：v3 node_ops 搬用并补 mask）。
+[调整] 2026-10-21 S1：`swap` / `prune` 零生产消费，已删除；手术面收敛为
+  get / sites / param_sites / const_data_sites / replace / mask / simplify。
 
 与 v3 node_ops 的三处结构性差异（IR 本性使然）:
-  ① **纯函数**: IR frozen ⇒ replace/swap/prune/mask/simplify 全部返回**新树**，
+  ① **纯函数**: IR frozen ⇒ replace/mask/simplify 全部返回**新树**，
     旧树永不改变（可安全共享/缓存；v3 的就地改写 + deepcopy 防污染整类消失）
   ② **路径寻址**: Path = Call.args 下标元组（root = ()）——interning 下
     结构相同子树共享身份，按 id 寻址有歧义；路径无歧义且是纯数据
@@ -38,7 +40,7 @@ from .ir import Node, Var, Const, Call, Hole, BOOL_NAMES, walk, same
 
 __all__ = [
     'Path', 'get', 'sites', 'param_sites', 'const_data_sites',
-    'replace', 'swap', 'prune', 'mask', 'simplify',
+    'replace', 'mask', 'simplify',
 ]
 
 Path = Tuple[int, ...]
@@ -293,33 +295,6 @@ def replace(tree: Node, path: Path, new: Node, *,
         if parent is not None and guard(parent, idx):
             return None
     return _rebuild(tree, path, new)
-
-
-def swap(tree: Node, p1: Path, p2: Path) -> Node:
-    """交换两棵子树（TreEvo 子树交换算子；纯函数）。"""
-    n1, n2 = get(tree, p1), get(tree, p2)
-    out = _rebuild(tree, p1, n2)
-    out = _rebuild(out, p2, n1)
-    return out
-
-
-def prune(tree: Node, path: Path, terminal: Optional[Node] = None) -> Node:
-    """剪枝: 把 path 子树替换为终端节点（默认 Var('CLOSE')）。
-
-    terminal 为 None 时取 Var('CLOSE')（v4 的 GP 缺省嫁接终端与 v3 造树
-    默认一致）；标量位剪枝请显式给**该槽合法**的 Const（2026-10-08 起枚举槽
-    也接受其 choices 成员常量，见模块 docstring）。
-    """
-    if terminal is None:
-        terminal = Var(name='CLOSE')
-    hit = _param_slot(tree, path)
-    if hit is not None:
-        _, spec, slot = hit
-        coerced = _coerce_param_const(spec, slot, terminal)
-        if coerced is None:
-            raise DSLError("参数位剪枝只接受该槽声明合法的 Const 终端")
-        terminal = coerced
-    return _rebuild(tree, path, terminal)
 
 
 def mask(tree: Node, path: Path, hint: str = '') -> Node:

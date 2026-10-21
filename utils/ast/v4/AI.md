@@ -47,17 +47,16 @@
 >   `BOOL_NAMES` / `IF_NAME`。造树必须知道每类运算符的**名字与元数**；不发布则
 >   引擎只能自己复制一份等价常量表（双源漂移：v4 新增算子时引擎静默失配）。
 
-> **[调整] 2026-10-08 v4 独立化**：`to_tokens` / `to_ast` **出契约面**（28→26）——
-> 前者 R-d 零消费方（未来 MCTS 缓存启用再加回，守卫变红 = 强制登记消费方），
-> 后者定位"与 v2·v3 对拍互操作"随独立化使命结束；本体保留 `printer` 子模块（§10）。
+> **[删除] 2026-10-21 S1**：`to_tokens` / `to_ast` **已删除**（零生产消费；
+> v4 不再把 Python ast 当作输出/交换格式，ast 只作 `parse` 的输入前端）。
+> 唯一输出 = `expr_str`。
 
 > **[重命名] 2026-10-08 v4 符号独立化**（用户口径：**v4 内部用 IR，命名不受 v3
 > 影响**）：`AstExpression` → **`Expression`** —— v4 的树是自有 frozen IR
 > （`Var`/`Const`/`Call`），不是 Python `ast`，原名的 "Ast" 已无所指；
-> `grammar_spec_compact` → **`compact_grammar`** —— "spec" 对应的是已删除的
-> v3 `spec.py` 模块。两个旧名在 v4 侧**零外部消费端**（`git grep "from
-> utils.ast.v4 import AstExpression"` 为空；全库同名命中皆是 v2/v3 自身导入）
-> ⇒ 独立化成本 = 0，只动本包 + 回归 + 本手册。**契约面计数不变（26+21=47）**，
+> `grammar_spec_compact` → `compact_grammar`（**已于 2026-10-21 S1 删除**，
+> 零生产消费）。`AstExpression` → `Expression` 保留。两个旧名在 v4 侧
+> **零外部消费端** ⇒ 独立化成本 = 0。**契约面计数不变**，
 > 守卫断言按新名同步。caveat：v3 仍是**数值/行为语义** parity 锚（§14），
 > 本次独立的是**命名**，不是求值语义。
 
@@ -211,12 +210,12 @@ frozen 子树共享只发生在**对象层面** ⇒ 内存可 DAG、**值层面�
 | `param_sites(tree, space=None)` | 标量参数位 `(path, 槽序号0基)`；**宏整块不透明** |
 | `const_data_sites(tree)` | **类型闸谓词**（2026-10-10 新增）：已注册原语/宏的数据位上裸 `Const` 的路径列表；算子不在注册表天然豁免；恒走全局注册表。消费方 = mcts/v3 expand 类型闸（M3-02/03） |
 | `replace(tree, path, new, *, guard=None)` | 返回新树；被护栏拒绝返回 **`None`** |
-| `swap / prune / mask / simplify` | 交换 / 剪枝（终端默认 `Var('CLOSE')`）/ 掩码为 `Hole` / 恒等化简（含 **同名 `and`/`or` 嵌套展平**，见 §10 波三） |
+| `mask / simplify` | 掩码为 `Hole` / 恒等化简（含 **同名 `and`/`or` 嵌套展平**，见 §10 波三）。`swap` / `prune` 已随 S1 删除 |
 
 护栏（**2026-10-08 扩展**）：**标量参数位只接受"该槽声明合法"的 Const**
 （数值槽收数值、按 int/float 与值域校验；**枚举槽收 `choices` 成员**，如
 `cs_normalize(x, True/False)`；写入时按 `validate_slot` 归一化，`0/1` → `False/True`）。
-非 `Const`（子树/变量）与不合法的值一律拒（`replace` 返回 `None`、`prune` 抛错）；
+非 `Const`（子树/变量）与不合法的值一律拒（`replace` 返回 `None`）；
 `mask` 参数位直接抛错。`guard(parent_call, arg_index)` 供消费端注入"深度已满不加子树"类策略。
 
 > **为何扩展**：原护栏"只接受数值 Const（bool 不算）"使**枚举槽根本无法被写入** ——
@@ -350,24 +349,17 @@ ScopeFacts(functions=None, variables=None, allow_diagnostics=False)
 |---|---|
 | `expr_str(node)` | DSL 字符串（人 / LLM / 存量资产；**契约面**） |
 
-> [调整] 2026-10-08 v4 独立化：以下两个**出契约面**（28→26），本体保留本目录
-> `printer.py`——`to_tokens` 按 R-d 零消费方（未来 MCTS 缓存启用再加回）；
-> `to_ast` 的"与 v2·v3 对拍互操作"定位随独立化结束（v4 自身回归 G 组仍直取）：
-
-| 出口（`utils.ast.v4.printer` 子模块级） | 产物 |
-|---|---|
-| `to_tokens(node)` | 全括号前缀 token 序列（规范序列化；缓存键载体；无中缀歧义） |
-| `to_ast(node)` | `ast.Expression`（调试投影） |
+> [删除] 2026-10-21 S1：`to_tokens` / `to_ast` **已删除**。`printer` 只剩
+> `expr_str` 一个出口（唯一输出形态 = DSL 字符串）。
 
 > **[修复] 2026-10-08 波一 / 波二**（投影缺陷 **5 处**）
-> `to_ast` 与 `expr_str` 的算子投影错误（同源根因：映射表/判据用**裸名**
+> `expr_str` 的算子投影错误（同源根因：映射表/判据用**裸名**
 > `'add'/'not'/'pow'`，而 IR 内部名带 `__op_` 前缀）：
 > ① 含算子即 `KeyError`；② `and` 静默变 `or`；③ `not` 投影成内部名 `Call`；
 > ④ `(a ** b) ** c` 丢失括号被打印成右结合（**语义静默改变**）；
 > ⑤ **嵌套比较** `(a < b) < c` 被打印成 `a < b < c`（链式比较），而 parse 明确拒绝
 > ⇒ 产物**不可回收**（GP 造树可产出该形态；落盘/接力/日志全失效）。
-> `to_ast` 另补 `fix_missing_locations`（原产物无 `lineno`，`compile()` 直接报错）。
->
+
 > **[修复] 2026-10-08 波三**（"打印 → 回收"**结构无损**缺陷 **3 处** —— 与上面同源：
 > 都是"库内合法树 ↔ 字符串"这条链不闭合，后果是**同一语义两个结构 ⇒ 两个
 > `canonical_key`**（去重失效 / 种子接力后签名漂移）；验收判据必须是**结构相等**
@@ -468,6 +460,6 @@ pow 特化位级用例 + `VM_MIN_N=8` 阈值与小面板安全）。
 3. **`node_count` 口径 ≠ v3**：IR 无 op/ctx 辅助节点，约为 v3 的一半。跨引擎比结构规模时注意。
 4. **`canonical_key` 键形 ≠ v3**：不能与 v3 存量签名混用同一去重表。
 5. **`Hole` 不可求值**：`compile` 遇之即拒（一期仅预留类型）。
-6. **`expr_str` 失败静默返回 `'<invalid>'`**（与 v3 同口径）—— 需要"必须成功"时用 `to_tokens` 或自查。
+6. **`expr_str` 失败静默返回 `'<invalid>'`** —— 需要"必须成功"时用 `parse(expr_str(t))` 自查。
 7. **v4 不 import `constraints.py`**：想把 `ScopeSpec` 直接塞给 `SampleSpace` 会被 C4 硬边界挡住；
    先解析成 `{函数名: 权重}`。

@@ -18,7 +18,7 @@
   D. 事实面          arity / data_args / siblings / violations（显式期望）
   E. 签名            交换律稳定 / 非交换律区分 / 宏≡手写展开式键等价
   F. 手术面冒烟      sites / param_sites / replace（路径寻址）/ simplify
-  G. 投影（printer）  to_ast 全算子往返 + 布尔/否定不反转 + 幂结合性（2026-10-08 波一）
+  G. 投影（printer）  expr_str 全算子往返 + 布尔/否定不反转 + 幂结合性（2026-10-08 波一）
   H. 采样层            SampleSpace 槽类型/枚举原值/同 seed 复现/权重/重采样（2026-10-08 波一）
   I. 契约面冻结        __all__ ≡ CALLS ∪ EXTENSIONS ∪ DECLS，调用面带 26±4 守卫
 """
@@ -30,8 +30,6 @@ import numpy as np
 sys.path.insert(0, r'd:\01-Doc\Quant\ft2')
 
 import utils.ast.v4 as v4
-# [调整] 2026-10-08 to_ast 出契约面（零生产消费端），G 组改从 printer 子模块直取
-from utils.ast.v4.printer import to_ast
 
 
 def _eq_nan(a, b) -> bool:
@@ -378,39 +376,39 @@ def test_surgery_param_guard_accepts_slot_legal_consts():
     起已把 enum 做成一等槽类型（"让 GP 主动搜枚举维度"）。
     """
     # 注：根路径 = ()，Call 的第 i 个实参 = (i,) ⇒ 平铺调用的标量槽在 (1,)
-    f = v4.Expression('cs_normalize(CLOSE, True)')
+    f = v4.parse_expression('cs_normalize(CLOSE, True)')
     # ① 枚举槽：合法成员可写入（含 0/1 → False/True 归一化）
-    g = f.replace((1,), v4.Const(value=False))
-    assert g is not None and g.expr == 'cs_normalize(CLOSE, False)', g
-    g2 = f.replace((1,), v4.Const(value=0))
-    assert g2 is not None and g2.expr == 'cs_normalize(CLOSE, False)', g2
+    g = v4.replace(f, (1,), v4.Const(value=False))
+    assert g is not None and v4.expr_str(g) == 'cs_normalize(CLOSE, False)', g
+    g2 = v4.replace(f, (1,), v4.Const(value=0))
+    assert g2 is not None and v4.expr_str(g2) == 'cs_normalize(CLOSE, False)', g2
     # ② 枚举槽：choices 外成员仍拒
-    assert f.replace((1,), v4.Const(value='bogus')) is None
+    assert v4.replace(f, (1,), v4.Const(value='bogus')) is None
     # ③ 数值槽：子树仍拒 / int 槽拒 float / 越界仍拒
-    m = v4.Expression('ts_mean(CLOSE, 20)')
-    assert m.replace((1,), v4.make_var('VOLUME')) is None, '参数位不得放子树'
-    assert m.replace((1,), v4.Const(value=2.5)) is None, 'int 槽不得收 float'
-    assert m.replace((1,), v4.Const(value=0)) is None, '窗口 < 1 应拒'
-    ok = m.replace((1,), v4.Const(value=30))
-    assert ok is not None and '30' in ok.expr, ok
+    m = v4.parse_expression('ts_mean(CLOSE, 20)')
+    assert v4.replace(m, (1,), v4.make_var('VOLUME')) is None, '参数位不得放子树'
+    assert v4.replace(m, (1,), v4.Const(value=2.5)) is None, 'int 槽不得收 float'
+    assert v4.replace(m, (1,), v4.Const(value=0)) is None, '窗口 < 1 应拒'
+    ok = v4.replace(m, (1,), v4.Const(value=30))
+    assert ok is not None and '30' in v4.expr_str(ok), ok
 
 
 def test_surgery_sites_param_sites_replace_simplify():
-    f = v4.Expression('ts_mean(CLOSE, 20) + 1')
-    assert len(f.sites()) >= 3
-    ps = f.param_sites()
+    f = v4.parse_expression('ts_mean(CLOSE, 20) + 1')
+    assert len(v4.sites(f)) >= 3
+    ps = v4.param_sites(f)
     # 与 v3 同口径: 只有 Call 节点暴露参数位；__op_add 是归约算子（非注册
     # 函数），其右侧 Const(1) 不是参数位 ⇒ 仅 ts_mean.d 一个
     assert len(ps) == 1, f'param_sites 应只暴露 ts_mean.d: {ps}'
-    g = f.replace((0, 1), v4.make_const(30, kind='int'))
-    assert g is not None and '30' in g.expr, '参数位应可换 Const'
-    assert f.replace((0, 1), v4.make_var('VOLUME')) is None, \
+    g = v4.replace(f, (0, 1), v4.make_const(30, kind='int'))
+    assert g is not None and '30' in v4.expr_str(g), '参数位应可换 Const'
+    assert v4.replace(f, (0, 1), v4.make_var('VOLUME')) is None, \
         '参数位应拒非 Const'
-    assert v4.Expression('CLOSE + VOLUME').simplify() is not None
-    s2 = v4.Expression('(CLOSE * 1) + 0').simplify()
-    assert s2.expr == 'CLOSE', s2.expr
-    s3 = v4.Expression('CLOSE - CLOSE').simplify()
-    assert s3.expr == '0', s3.expr
+    assert v4.simplify(v4.parse_expression('CLOSE + VOLUME')) is not None
+    s2 = v4.simplify(v4.parse_expression('(CLOSE * 1) + 0'))
+    assert v4.expr_str(s2) == 'CLOSE', v4.expr_str(s2)
+    s3 = v4.simplify(v4.parse_expression('CLOSE - CLOSE'))
+    assert v4.expr_str(s3) == '0', v4.expr_str(s3)
 
 
 def test_simplify_idempotent_nesting_and_log_excluded():
@@ -489,12 +487,10 @@ def test_surgery_const_data_sites():
 
 
 # ============================================================
-# G. 投影（printer）—— to_ast / expr_str 的算子还原（2026-10-08 波一新增）
+# G. 投影（printer）—— expr_str 的算子还原（2026-10-08 波一新增）
 # ============================================================
-# 背景：printer 的四处算子投影缺陷（裸名 vs `__op_` 前缀漂移）此前**未被任何
-#   用例覆盖**（原 parity 清单不含嵌套 `**`、不调 to_ast），故"存在但坏"。
-#   本组把该投影纳入红线：to_ast 全算子可用 + 布尔/否定不静默反转 + 幂结合性
-#   往返结构等价。
+# [调整] 2026-10-21 S1：`to_ast` / `to_tokens` 删除后，G 组只测字符串投影：
+#   布尔/否定不静默反转 + 幂结合性往返结构等价 + 嵌套比较加括号。
 
 _PRINTER_EXPRS = EXPRS_PANEL + [
     '(CLOSE ** 2) ** 3', 'CLOSE ** (2 ** 3)', 'CLOSE ** 2 ** 3',
@@ -503,31 +499,25 @@ _PRINTER_EXPRS = EXPRS_PANEL + [
 ]
 
 
-def test_printer_to_ast_roundtrip_all_operators():
-    """`to_ast` 必须覆盖全部归约算子（原实现含算子即 KeyError），且可编译。
-
-    判据：to_ast 往返后回到 v4 求值必须同值（算子还原正确）；并显式 `compile()`
-    一次，锁住 `fix_missing_locations` 带来的"投影可用"。
-    """
-    import ast as _ast
+def test_printer_all_operators_roundtrip():
+    """`expr_str` 必须覆盖全部归约算子，且往返结构等价 + 求值同值。"""
     for e in _PRINTER_EXPRS:
         tree = v4.parse_expression(e)
-        py = to_ast(tree)                       # 原实现此处对含算子表达式抛 KeyError
-        compile(py, '<v4printer>', 'eval')         # 无 lineno 时编译报错（波一修复点）
-        s = _ast.unparse(py)
+        s = v4.expr_str(tree)
+        assert '__op_' not in s, f'内部算子名泄漏到投影: {s}'
+        assert v4.same(tree, v4.parse_expression(s)), f'往返结构不等价: {e} -> {s}'
         r_ref = v4.eval_panel(tree, DATA2D, ranked=True)
         r_rt = v4.eval_panel(v4.parse_expression(s), DATA2D, ranked=True)
-        assert _eq_nan(r_ref, r_rt), f'to_ast 往返不同值: {e} -> {s}'
+        assert _eq_nan(r_ref, r_rt), f'expr_str 往返不同值: {e} -> {s}'
 
 
 def test_printer_boolean_and_negation_not_reversed():
-    """`and` 不得静默变 `or`；`not` 不得投影成内部名 Call。"""
-    import ast as _ast
-    s_and = _ast.unparse(to_ast(v4.parse_expression('CLOSE > 1 and OPEN > 1')))
+    """`and` 不得静默变 `or`；`not` 不得投影成内部名。"""
+    s_and = v4.expr_str(v4.parse_expression('CLOSE > 1 and OPEN > 1'))
     assert ' and ' in s_and, f'and 被静默改写: {s_and}'
-    s_or = _ast.unparse(to_ast(v4.parse_expression('CLOSE > 1 or OPEN > 1')))
+    s_or = v4.expr_str(v4.parse_expression('CLOSE > 1 or OPEN > 1'))
     assert ' or ' in s_or, s_or
-    s_not = _ast.unparse(to_ast(v4.parse_expression('not (CLOSE > 1)')))
+    s_not = v4.expr_str(v4.parse_expression('not (CLOSE > 1)'))
     assert s_not.strip().startswith('not '), f'not 投影错误: {s_not}'
     assert '__op_' not in s_not, f'内部算子名泄漏到投影: {s_not}'
 
@@ -618,9 +608,8 @@ def test_operator_declaration_single_source():
             assert spec.symbol, f'{name} 缺文本符号'
 
     # ③ 投影表对齐（ast 类 / lowering / 求值，三处漏改都会在此变红）
-    assert set(printer._AST_OP_CLS) == (
-        set(ir.BINOP_NAMES) | (set(ir.UNARY_NAMES) - {printer._NOT_NAME})
-        | set(ir.CMP_NAMES))
+    # [调整] 2026-10-21 S1：to_ast 删除后 printer 不再有 ast 投影表
+    assert not hasattr(printer, '_AST_OP_CLS'), 'printer 不应再有 ast 投影表'
     assert set(v4_parse._AST_BINOP.values()) == set(ir.BINOP_NAMES)
     assert set(v4_parse._AST_UNARY.values()) == set(ir.UNARY_NAMES)
     assert set(v4_parse._AST_CMP.values()) == set(ir.CMP_NAMES)
