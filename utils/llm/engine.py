@@ -27,7 +27,7 @@ from dataclasses import dataclass, field, asdict
 from typing import Any, Dict, List, Optional
 
 from utils.ast.signature import SubtreeHasher
-# [调整] 2026-10-06 波一迁移：utils.ast.v2 → v3。
+# [调整] 2026-10-07 波一迁移：utils.ast.v2 → v3。
 #   改名：ast_depth→tree_depth、ast_node_count→tree_node_count；
 #   口径修正：v2 的 ast_* 会自动剥 ast.Expression 包装（tree.body），
 #   v3 的 tree_* 不剥 ⇒ 传 tree.body 保持原深度/节点数口径（少算会 +1）。

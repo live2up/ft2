@@ -6,7 +6,7 @@ LLM 内核在 utils/llm 独立演进），核心逻辑不变：
   - SYSTEM 原语表动态同步自 utils.ast.v2.grammar_spec_compact()
   - GENERATE / MUTATE / EXPLAIN / FEEDBACK 四种场景
   - build_feedback_prompt 兼容裸元组 + 契约4 FeedbackSpec
-[调整] 2026-10-06 波一迁移：原语表来源 utils.ast.v2 → v3
+[调整] 2026-10-07 波一迁移：原语表来源 utils.ast.v2 → v3
   （用户拍板「分两步真替代」）。函数同名直迁；v3 的语法出口**多一段
   "Macro seeds"**（beta/ts_var 宏进表）——LLM prompt 文本因此与 v2 时代
   不逐位一致，属预期（本模块是文本消费者，验收口径 = 功能等价）。
@@ -17,7 +17,7 @@ LLM 内核在 utils/llm 独立演进），核心逻辑不变：
 
 from typing import List, Optional
 
-# [调整] 2026-10-06 波一迁移：utils.ast.v2 → v3 同名直迁。
+# [调整] 2026-10-07 波一迁移：utils.ast.v2 → v3 同名直迁。
 from utils.ast.v3 import grammar_spec_compact
 from utils.search.llm_interface import FeedbackSpec
 

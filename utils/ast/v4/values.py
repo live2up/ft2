@@ -11,13 +11,12 @@ utils/ast/v4/values.py — Const 值域契约与投影（唯一出口）
 
   · `const_kind`            —— 唯一判别（bool 先于 int：bool 是 int 子类）
   · `const_text`            —— DSL 文本（printer 唯一出口；可被 parse 回收）
-  · `const_semantic_token`  —— 语义 token（**canonical_key 已接入**；`structural_key` /
-                               `diversity._label` 属二期，尚未接入）
+  · `const_semantic_token`  —— 语义 token（canonical_key / structural_key /
+                               diversity._label 均已接入）
   · `const_numeric`         —— 编译期数值（1D 闭包 + 面板 VM 共用；str 明确报错）
 
-**当前接入进度（一期，2026-10-22）**：printer / canonical_key / compile / panel_vm
-四个消费点已收口；`structural_key` 与 `diversity._label` 仍是自有口径，二期处理。
-〔表述纪律：不要写成"6 个消费点已唯一出口"——那是二期目标，不是现状。〕
+**当前接入进度（2026-10-22）**：6 个消费点**全部收口** —— printer / canonical_key /
+structural_key / diversity / compile / panel_vm（一期 4 个 + 二期 2 个，同日完成）。
 
 设计约束（勿破）:
   · 本模块只依赖 `errors`（不 import ir —— 值域投影是对**值**的函数，不需要节点；

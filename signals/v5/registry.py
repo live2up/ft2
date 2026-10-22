@@ -6,7 +6,7 @@ signals/v5/registry.py — 便捷重导出
 
     from utils.ast.v3 import register_function, register_variable
 
-[调整] 2026-10-06 波一迁移：重导出来源 utils.ast.v2 → v3。
+[调整] 2026-10-07 波一迁移：重导出来源 utils.ast.v2 → v3。
   `VALID_VAR_PREFIXES`（v2 常量）→ `valid_var_prefixes()`（v3 函数，
   实时快照，避免 v2 P3-N12 的值导入过期问题）；全库无下游消费该名字。
   `SAFE_CONSTANTS` 不再重导出：它是 U2 迁移表中的「v2 独有」名，不在 v3

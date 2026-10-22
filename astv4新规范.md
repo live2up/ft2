@@ -11,7 +11,8 @@
 > **采样（`SampleSpace`）、键族（`canonical_key`/`subtree_keys`）、范围链（`ScopeSpec` 族）
 > 已迁出 v4 核 → `utils/search/{sampling,keys,scope,scope_adapter}.py`**；
 > 核内保留解析/投影/求值/结构事实/手术/造树 + 声明面。随之：
-> 契约面 **42 名 → 41 名**（改为 `CONTRACT_CALLS` 18 + `CONTRACT_EXTENSIONS` 6 + `CONTRACT_DECLS` 17 三表），
+> 契约面 **42 名 → 41 名**（改为 `CONTRACT_CALLS` 18 + `CONTRACT_EXTENSIONS` 6 + `CONTRACT_DECLS` 17 三表；
+> **此为 C 方案阶段值，4.2 后为 42**），
 > 模块 **13 → 12**（删 `signature.py` / `space.py`），非测试行数 **3,816 → 3,502**。
 > 设计稿：`docs/plans/2026-10-22-ast-v4-kernel-search-adapter-design.md`。
 > **本篇 §4 的四层冻结（T1~T4）是 C 方案前的模型，现已被三表模型取代**——见 §4.1 的新旧对照。
@@ -19,8 +20,8 @@
 > **[4.2 · 2026-10-22 常量值域收口]** 新增 `values.py`（`const_kind` / `const_text` /
 > `const_semantic_token` / `const_numeric`），把「Const 值域 4 类 × 6 个消费点各写一套」
 > 收成单一出口；`const_semantic_token` 上声明面。
-> **一期已接入 4 个消费点**（printer / canonical_key / compile / panel_vm），
-> `structural_key` 与 `diversity._label` 属二期（尚未接入，不得表述为已收口）。
+> **6 个消费点已全部接入**（printer / canonical_key / structural_key / diversity /
+> compile / panel_vm）——一期 4 个 + 二期 `structural_key` / `diversity._label`（同日完成）。
 > 随之：契约面 **41 → 42**（`CONTRACT_DECLS` 17 → 18）、模块 **12 → 13**、
 > 非测试 **3,502 → 3,612** 行。
 
@@ -405,7 +406,7 @@ panel_vm._OP_BIN/_OP_UNARY + _VM_UNSUPPORTED
 | `factor/v61` | 18/18 |
 | `utils/ast/v3` | 52/52 |
 | `utils/gp/v52b` | 25/25 |
-| `utils/search` | **11/11**（+ `test_sampling_keys.py` 10/10） |
+| `utils/search` | **11/11**（+ `test_sampling_keys.py` 12/12） |
 
 ### 9.3 开放决策（待拍）
 

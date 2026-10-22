@@ -9,7 +9,9 @@ utils/search/keys.py — 表达式签名键族（统一收拢点）
   · canonical_key / subtree_keys —— 自 `utils/ast/v4/signature.py` 迁入
     （原文件删除；**实现原样、键形不变**，v53/mcts 进程内缓存零影响）。
   · structural_key / structural_subtree_keys —— 自 `utils/mcts/v3/ops.py`
-    迁入（实现原样；变量匿名 + 常数舍 4 位的结构同构口径）。
+    迁入（变量匿名 + 常数舍 4 位的结构同构口径）。
+    [调整] 2026-10-22 二期：常量分量改走 `values.const_semantic_token`（先按 IR 判等
+    归一、再粗化），不再自行判 bool/int/float/str，也不截断字符串。
 
 三键分工（mcts/v3 头注释"三键分工显式化"口径延续）：
   精确语义键（canonical_key，保留变量名） → 缓存/查重/谱系签名；
@@ -87,7 +89,12 @@ def subtree_keys(tree: Node, *, min_depth: int = 2,
 
 def structural_key(tree: Node,
                    _var_map: Optional[dict] = None) -> str:
-    """结构同构键（v4 IR）：变量按首现顺序匿名（V0/V1…）+ 数值常数舍 4 位。
+    """结构同构键（v4 IR）：变量按首现顺序匿名（V0/V1…）+ 常量归一后舍 4 位。
+
+    常量口径（2026-10-22 二期）：**先按 IR 判等归一，再粗化** ——
+    `True ≡ 1 ≡ 1.0`（同 token `'1.0'`）、`-0.0 ≡ 0.0`、str 走 `repr` 不截断。
+    不变式：`Const(a) == Const(b)` ⟹ 两者在本键中的常量分量相同
+    （结构键可以**粗**＝不同的值可能同键，但不得把相等的值判成不同结构）。
 
     与 v2 `SubtreeHasher.compute` 的差异：产物是**可读结构串**而非 sha256
     前 16 位（键空间由构造保证一致，可读性利于人工审查）；交换律算子
@@ -105,14 +112,15 @@ def structural_key(tree: Node,
                 _var_map[name] = f'V{len(_var_map)}'
             return _var_map[name]
         if isinstance(node, Const):
-            v = node.value
-            if isinstance(v, bool):
-                return 'True' if v else 'False'
-            if isinstance(v, (int, float)):
-                if isinstance(v, float):
-                    v = round(v, 4)
-                return f'CONST_{v}'
-            return f'CONST_{str(v)[:20]}'
+            # [重构] 2026-10-22 二期（常量值域收口）：常量先按 **IR 判等口径归一**，
+            #   再做 4 位粗化。结构键允许"粗"（round 4 位），但**不得把 IR 判等为
+            #   同一节点的值判成不同结构**：
+            #     · True ≡ 1 ≡ 1.0  → 同为 '1.0'（原实现 True vs CONST_1.0 分叉）
+            #     · -0.0 ≡ 0.0      → 同为 '0.0'（原实现 CONST_-0.0 分叉）
+            #     · str 不再截断 20 字符（原实现长串前缀相同会误合并）
+            if isinstance(node.value, str):
+                return f'CONST_{const_semantic_token(node.value)}'
+            return f'CONST_{const_semantic_token(round(float(node.value), 4))}'
         if isinstance(node, Call):
             ks = [_key(a) for a in node.args]
             if node.name in COMMUTATIVE_OPS:

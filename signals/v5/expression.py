@@ -14,7 +14,7 @@ from typing import Dict, List
 from utils.ast.v3 import AstExpression
 from utils.ast.v3 import evaluate
 # [收口] 2026-09-28 求值路径迁移至 eval_panel 门面；CsResolver 降级为门面内部策略
-# [调整] 2026-10-06 波一迁移：v2 → v3 同名直迁。
+# [调整] 2026-10-07 波一迁移：v2 → v3 同名直迁。
 from utils.ast.v3 import normalize_data_keys, eval_panel
 
 
@@ -38,14 +38,14 @@ class Expression(AstExpression):
             pd.Series, index 对齐 data，值 >0 做多
         """
         data_dict = _build_data_dict(data, self.variables, extra_features)
-        # [调整] 2026-10-06 波一迁移：v3 AstExpression 的树属性名
+        # [调整] 2026-10-07 波一迁移：v3 AstExpression 的树属性名
         #   `_tree` → `tree`（同为 ast.Expression 容器）。
         result = evaluate(self.tree, data_dict)
         if result.size == 1:
             result = np.full(len(data), result.item())
         result = result.flatten()
         # 对齐索引：若 result 短于 data，对齐到 data 尾部
-        # [调整] 2026-10-06 波一迁移：v3 AstExpression 无 `.name` 属性（v2
+        # [调整] 2026-10-07 波一迁移：v3 AstExpression 无 `.name` 属性（v2
         #   默认 = 表达式串前 60 字符），改由 `.expr` 派生同语义值。
         if len(result) < len(data):
             offset = len(data) - len(result)

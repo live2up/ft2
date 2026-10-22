@@ -387,7 +387,7 @@ unregister_variable('MY_VAR')
 ```
 ast.parse(expr) → 三层白名单校验 (实现在 utils/ast/v3/parse.py):
   1. 节点类型白名单 (Import/Attribute/Lambda 等35种禁止)
-  2. 函数名白名单 (88个注册原语 + beta宏 + 临时注册)
+  2. 函数名白名单（全部注册原语 + 宏 + 临时注册；权威清单见 `FUNC_REGISTRY`）
   3. 变量名白名单 (70+合法变量前缀)
 
 LLM 生成 → ast.parse → 白名单校验 → 回测 → 报告，全链路安全。

@@ -1,6 +1,6 @@
 # [独立] 2026-08-17 从 factor/v5/expression.py 独立复制，评估硬件唯一演进版本
 #   不跨 factor.v5 引用，只依赖 utils.ast.v2（只读共享底层）。
-# [调整] 2026-10-06 波一迁移：求值引擎由 utils.ast.v2 切到 v3
+# [调整] 2026-10-07 波一迁移：求值引擎由 utils.ast.v2 切到 v3
 #   （用户拍板「分两步真替代」，v3 主线化）。同名直迁，零行为变化 ——
 #   parity 由 utils/ast/v3/regression_test.py（v2↔v3 逐位比对）锁定。
 """
@@ -37,7 +37,7 @@ from typing import Dict
 #          → FactorExpression.from_tree(tree).evaluate(data)   （逐位等价，同走门面）
 #   保留位置: signals/v5._SignalFromAST 不在此删除——它承载信号域 NaN→0 政策
 #   （"NaN 表示无信号"），与因子端保留 NaN 的政策相反，非重复代码。
-# [调整] 2026-10-06 波一迁移：utils.ast.v2 → v3（同名直迁，门面签名一致）。
+# [调整] 2026-10-07 波一迁移：utils.ast.v2 → v3（同名直迁，门面签名一致）。
 from utils.ast.v3 import AstExpression, eval_panel
 
 
@@ -67,7 +67,7 @@ class FactorExpression(AstExpression):
             陷阱已消除，警告随之删除）
           · 1D 路径保留 NaN（P2-N20），不再 nan_to_num 伪装 0
         """
-        # [调整] 2026-10-06 波一迁移：v3 AstExpression 树属性 `_tree` → `tree`。
+        # [调整] 2026-10-07 波一迁移：v3 AstExpression 树属性 `_tree` → `tree`。
         return eval_panel(self.tree, data, ranked=False)
 
     def evaluate_ranked(self, data: Dict[str, np.ndarray]) -> np.ndarray:

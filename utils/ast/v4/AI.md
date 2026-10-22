@@ -141,8 +141,8 @@ Hole(hint: str = '')               # D4=① 一期仅预留：parse 不产生、
 
 `Const` 值域 = **bool / int / float / str**（构造期 `py_scalar` 归一；`bool` 必须先于 `int` 判别）。
 值域投影**只允许**走 `v4/values.py`，禁止消费点自行 `float(...)` / `str(...)`。
-**接入进度（一期）**：printer / canonical_key / compile / panel_vm 已收口；
-`structural_key` 与 `diversity._label` 仍是自有口径（二期），不要表述为"已全部唯一出口"。
+**接入进度**：**6 个消费点全部收口**（printer / canonical_key / structural_key /
+diversity / compile / panel_vm）——一期 4 个，二期 `structural_key` / `diversity._label` 同日完成。
 
 | 投影 | 规则 | 消费点 |
 |---|---|---|
@@ -506,7 +506,7 @@ OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 python utils/ast/v4/regression_test.py
 
 用例组（2026-10-22 常量值域收口后 **34 项**）：A 求值 golden 指纹（v4 自基准）· B round-trip（v4 自身结构等价）· B2 严格参数/枚举槽 ·
 C 契约闸 · D 事实面 · F 手术冒烟 · **G 投影（printer）** ·
-**I 契约面冻结** ·〔E 签名 + H 采样 原 12 项已于 C 方案随迁 `utils/search/test_sampling_keys.py`（现 10 个测试函数）〕·
+**I 契约面冻结** ·〔E 签名 + H 采样 原 12 项已于 C 方案随迁 `utils/search/test_sampling_keys.py`（现 12 个测试函数）〕·
 **J 面板 VM**（2026-10-10 阶段 2：E0/E1 全原语 bit 对拍矩阵 + 组合/回落 +
 pow 特化位级用例 + `VM_MIN_N=8` 阈值与小面板安全）。
 

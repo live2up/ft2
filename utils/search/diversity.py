@@ -100,11 +100,15 @@ class TreeEditDiversity:
 
     @staticmethod
     def _label(node) -> str:
-        from utils.ast.v4 import Var, Const, Call, Hole
+        from utils.ast.v4 import Call, Const, Hole, Var, const_semantic_token
         if isinstance(node, Var):
             return f'var:{node.name}'
         if isinstance(node, Const):
-            return f'const:{node.value}'
+            # [重构] 2026-10-22 二期：常量标签走 `const_semantic_token` ——
+            #   IR 判等的值必须同标签（True ≡ 1 ≡ 1.0、-0.0 ≡ 0.0），
+            #   且 str 带引号避免与数值撞标签（原 `const:{value}` 会让
+            #   Const('1') 与 Const(1) 都得到 'const:1'）。
+            return f'const:{const_semantic_token(node.value)}'
         if isinstance(node, Call):
             return f'call:{node.name}'
         if isinstance(node, Hole):

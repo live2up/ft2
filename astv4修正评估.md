@@ -128,7 +128,7 @@ const_numeric(v)         -> bool→1.0/0.0；int/float→float；str→DSLParamE
 | `utils/ast/surgery.py` | 421 | 421 |
 | v4 回归 | 32 | **34** |
 | v3 回归 | 51 | **52** |
-| `test_sampling_keys.py` | 8 | **10**（+键形快照、-0.0 同键） |
+| `test_sampling_keys.py` | 8 | **12**（+键形快照、-0.0 同键、二期 2 条不变式） |
 
 ### 5.2 方法论事故记档（v1 已记，保留）
 
@@ -157,9 +157,9 @@ CRLF 文件（如 `ir.py`）两者一致，所以当轮没露馅。
 | `utils/mcts/v3` | **44/44** |
 | `factor/v61` | **18/18** |
 | `utils/search`（架构守卫） | **11/11** |
-| `utils/search/test_sampling_keys` | **10/10** |
+| `utils/search/test_sampling_keys` | **12/12** |
 | `utils/gp/v52b` | **25/25** |
-| **合计** | **240 passed**；lints 0 |
+| **合计** | **242 passed**；lints 0 |
 
 **键形零变化对拍**（一期核心承诺）：928 条语料（gt191 / wq101 / alpha158 / basic）
 → 477 条可解析 → 476 条走旧路径 → **476/476 键逐位相同、0 条不同**；
@@ -170,9 +170,11 @@ CRLF 文件（如 `ir.py`）两者一致，所以当轮没露馅。
 已在 `const_semantic_token` 归一（`-0.0 → 0.0`）并补两条断言（v4 不变式 + keys 同键），
 **keys 9 → 10、全量 239 → 240**。
 
-**行为差异清单（仅两项，均符合预期）**：
+**行为差异清单（三项，均符合预期）**：
 1. 1D 求值遇字符串常量：`ValueError: could not convert string to float` → `DSLParamError: …仅用于 2D 面板语义`
-2. 新增 `values.py` 与 5 条用例（v4 K 组 2 + v3 1 + keys 键形快照 1 + keys -0.0 同键 1）；数值/面板/VM 全路径无变化（golden + VM parity 全绿）
+2. `structural_key` 常量口径（二期）：`True ≡ 1 ≡ 1.0` 统一为 `CONST_1.0`、`-0.0 ≡ 0.0`、str 带引号且不截断；int 常量形如 `CONST_20.0`（原 `CONST_20`）。
+   影响**进程内**结构去重/相似度/频繁子树（不落盘，无迁移成本）；`diversity` 标签同步统一。
+3. 新增 `values.py` 与 7 条用例（v4 K 组 2 + v3 1 + keys 5）；数值/面板/VM 全路径无变化（golden + VM parity 全绿）
 
 ---
 
@@ -180,9 +182,9 @@ CRLF 文件（如 `ir.py`）两者一致，所以当轮没露馅。
 
 | 项 | 说明 | 建议 |
 |---|---|---|
-| **二期：`structural_key` / `diversity._label`** | 两者仍是自有口径：`structural_key` 区分 bool（`True` vs `CONST_1`），`diversity` 的 `const:{value}` 让 `Const('1')` 与 `Const(1)` 相撞 | 改调 `const_semantic_token`；会动最优池去重与多样性距离，需先跑对照 |
-| **D1 残留 13 处** | `2026-10-06 波一迁移` 与提交 `f4cedb4`（10-07）冲突，且文件内混用 | 统一口径（建议 10-07）一次性刷完，或全部回退到 10-06 |
-| **D3 残留 1 处** | `signals/AI.md:390`「88个注册原语」 | 改为不写死数字（指向 `FUNC_REGISTRY`） |
+| ~~二期：`structural_key` / `diversity._label`~~ | ✅ **已完成（2026-10-22）**：两者改调 `const_semantic_token`，`True≡1≡1.0`、`-0.0≡0.0` 同键/同标签，`Const('1')` 与 `Const(1)` 不再相撞；4 位粗化语义保留 | 新增 2 条不变式用例；全量 240 → 242 |
+| ~~D1 残留 13 处~~ | ✅ **已完成（2026-10-22）**：13 处 `2026-10-06 波一迁移` 全部改为 `2026-10-07`（提交 `f4cedb4` 实际日期），代码内 0 残留 | 与 `signals/v5/expression.py:5` 口径统一 |
+| ~~D3 残留 1 处~~ | ✅ **已完成**：`signals/AI.md:390` 改为「全部注册原语 + 宏 + 临时注册（权威见 `FUNC_REGISTRY`）」，不再写死数字 | — |
 | **`Const` 构造期校验（可选）** | `Const(None)` 能构造，直到投影期才报错 | 若要"边界即契约"，在 `__post_init__` 拒绝非 4 类值（会引入 TypeError，需拍板） |
 
 ---
@@ -191,6 +193,6 @@ CRLF 文件（如 `ir.py`）两者一致，所以当轮没露馅。
 
 - **外部 AI 的 P1 修复成立**：缺陷真实、可达、实现正确；其"只修一个点"的局限由一期补齐。
 - **初版评估是症状级**：C1–C5 逐条打补丁，掩盖了"值域投影无单一出口"的结构问题；v2 已改为根因方案。
-- **一期已落地**：4 个消费点收口到 `values.py`（`structural_key` / `diversity` 二期），键形逐位不变，240 项回归全绿。
+- **一期+二期已落地**：6 个消费点全部收口到 `values.py`，键形/结构键口径统一，242 项回归全绿。
 - **C3 必须维持现状**（`#1.0` 合并 True/1/1.0）——这是 IR 判等的直接推论，不是风格选择。
-- **剩余风险集中在 D1/D3 的文档尾巴与二期两个口径统一**。
+- **剩余风险集中在仓库级遗留**：顶层 `surgery.py`（零消费）/ `signature.py`（仅 llm）/ `constraints.py`（维护版）的处置，以及 v3 的退出条件（均需拍板）。

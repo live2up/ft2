@@ -4,7 +4,7 @@ utils/search/test_sampling_keys.py — 采样层 + 键族回归（自 v4 回归�
 =============================================================================
 [迁移] 2026-10-22 C 方案：SampleSpace/slot_const 迁 `search/sampling.py`、
   canonical_key/subtree_keys 迁 `search/keys.py` 后，原 v4 regression_test 的
-  E 组（签名）与 H 组（采样）用例随迁本文件（合并为 10 个测试函数），判据原样。
+  E 组（签名）与 H 组（采样）用例随迁本文件（合并为 12 个测试函数），判据原样。
 
 [修正] 2026-10-22：原 `test_const_normalizes_numpy_scalars` 尾部
   `sp.resample_slot('ts_rank', 9, ...)` 引用**未定义**的 `sp`/`random`
@@ -97,6 +97,33 @@ def test_canonical_key_negative_zero_same_key():
     k_neg = canonical_key(v4.parse_expression('CLOSE * -0.0'))
     k_pos = canonical_key(v4.parse_expression('CLOSE * 0.0'))
     assert k_neg == k_pos, f'-0.0 与 0.0 键分叉: {k_neg!r} vs {k_pos!r}'
+
+
+def test_structural_key_respects_ir_equality():
+    """结构键也必须遵守 IR 判等（二期，2026-10-22）。
+
+    结构键允许"粗"（数值舍 4 位 ⇒ 不同的值可以同键），但**不得把 IR 判等为
+    同一节点的值判成不同结构**：`True ≡ 1 ≡ 1.0`、`-0.0 ≡ 0.0`；
+    str 不得与数值同标签（`'1'` ≠ `1`）。
+    """
+    from utils.search.keys import structural_key
+    for a, b in ((True, 1), (1, 1.0), (False, 0), (0, 0.0), (-0.0, 0.0)):
+        assert v4.Const(a) == v4.Const(b)
+        assert structural_key(v4.Const(a)) == structural_key(v4.Const(b)), \
+            f'结构键把相等常量判成不同结构: {a!r} vs {b!r}'
+    assert structural_key(v4.Const('1')) != structural_key(v4.Const(1))
+    # 4 位粗化语义保留（粗 ≠ 破坏判等）
+    assert structural_key(v4.Const(1.23456)) == structural_key(v4.Const(1.23457))
+
+
+def test_diversity_label_uses_value_token():
+    """`TreeEditDiversity` 的常量标签必须走语义 token（二期，2026-10-22）。"""
+    from utils.search.diversity import TreeEditDiversity
+    label = TreeEditDiversity._label
+    assert label(v4.Const(True)) == label(v4.Const(1.0))
+    assert label(v4.Const(-0.0)) == label(v4.Const(0.0))
+    assert label(v4.Const('1')) != label(v4.Const(1)), \
+        "Const('1') 与 Const(1) 不得同标签（原实现都是 'const:1'）"
 
 
 # ============================================================
