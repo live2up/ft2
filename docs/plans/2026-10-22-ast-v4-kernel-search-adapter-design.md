@@ -41,9 +41,7 @@ Hole·COMMUTATIVE_OPS 先直取后转正 / SampleSpace 落 v4 的 D7 翻转）�
 |---|---|---|
 | `search/sampling.py` | SampleSpace + slot_const | v4/space.py 整体迁入（删） |
 | `search/keys.py` | canonical_key / subtree_keys + 统一键族（收拢 mcts structural 族） | v4/signature.py 迁入（删）+ mcts/v3/ops.py |
-| `search/scope.py` | 范围链（ScopeSpec/CategoryScope/PrimitiveScope/resolve_scope/
-  weights_to_scope_spec/fields_to_scope_spec/narrow_by_variables），
-  **事实源改注入式** | constraints.py 范围链迁出；该文件只剩约束器族（供维护版 v52/v52b） |
+| `search/scope.py` | 范围链（ScopeSpec/CategoryScope/PrimitiveScope/resolve_scope/weights_to_scope_spec/fields_to_scope_spec/narrow_by_variables），**事实源改注入式** | constraints.py 范围链迁出；该文件只剩约束器族（供维护版 v52/v52b） |
 | `search/scope_adapter.py` | default_scope_spec + to_flat_pool 双生子合并 | 删 gp/v53、mcts/v3 两份 |
 
 ## 顺手清偿的挂账
@@ -73,3 +71,19 @@ Hole·COMMUTATIVE_OPS 先直取后转正 / SampleSpace 落 v4 的 D7 翻转）�
 全套回归（v4 守卫更新 / gp/v53 / mcts/v3 / factor/v61 / search / v52b / v3）
 + 新增分层守卫（消费端零 constraints 直取、search 不 import gp/mcts/factor）
 + build_experiment(gp_v53 + factor_v61) 端到端冒烟。
+
+---
+
+## 实施结果回写（2026-10-22，落地后补记）
+
+**本文 §"v4 核名单（42 → 38）"是设计与拍板时的目标值，实施后实际为 41 名**，差额来自三处
+实施期修正（均已随代码 + 守卫冻结，**以 `utils/ast/v4/__init__.py` 为准**）：
+
+| 项 | 设计值 | 落地值 | 原因 |
+|---|---|---|---|
+| `CONTRACT_CALLS` | 17 | **18** | +`expand_macro`：键族迁出后 `search/keys` 需宏展开语义，宏展开必须走 v4 唯一出口（否则 search 侧私取 `parse` 子模块名） |
+| `CONTRACT_DECLS` | 15 | **17** | +`Slot`（`search/sampling` 的类型标注与槽读取）+ `py_scalar`（IR 值域归一，采样层跨包消费） |
+| 合计 | 38 | **41** | 三表 18 + 6 + 17 |
+
+另：`mask` 按计划出契约面（函数留 `surgery` 子模块）；`FUNC_REGISTRY` 兼容别名硬删除；
+diversity IR 化、orchestrator 键族切换、gp/v53 `_OP_ARITY` 双源与 `const_data_sites` 欠接线四条挂账全部清偿。

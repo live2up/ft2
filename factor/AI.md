@@ -11,7 +11,7 @@
 | 版本 | 状态 | 说明 |
 |------|------|------|
 | **v61** | **主线** | AST v4 原生纯评估硬件层，注入 utils/gp/v53 + utils/mcts/v3 主力栈，`from factor.v61 import ...` |
-| v6 | 转维护（2026-10-21） | AST v3 后端纯评估硬件层，服务 gp/v52b + mcts/v2 维护版；既有调用继续可用、缺陷可修、不再接收新功能 |
+| v6 | 转维护（2026-10-21） | AST v3 后端纯评估硬件层，服务 `gp/v52b`（mcts/v2 已于 2026-10-21 删除，v6 不再有 MCTS 配套）；既有调用继续可用、缺陷可修、不再接收新功能 |
 | v5 | 冻结 | 评估硬件 + GP/MCTS 搜索包装器（gp/v5 + mcts/v1），不再演进 |
 | v4 | 已归档（2026-08-25） | 与 v5 接口一致，功能已被 v5 全量覆盖 |
 | v3 | 已归档（2026-08-25） | 自研 Parser + 23 原语，公式库已由 v5 完整版（191+alpha158）替代 |
@@ -28,7 +28,7 @@ v4:  signals.v4 AST DSL → 72原语实时计算 → ft2.core Engine回测 → F
 v5:  signals.v4 AST DSL → 72原语 → ft2.core Engine → GP/MCTS 包装层（已冻结）
      局限: 评估硬件与搜索包装器耦合, 搜索算法演进受 factor 层牵制
 
-v6:  纯评估硬件层 → 注入 utils/gp/v51 + utils/mcts/v2（四/五契约）  [转维护]
+v6:  纯评估硬件层 → 注入 utils/gp/v52b（四/五契约）  [转维护；原 gp/v51 + mcts/v2 已删除]
      优势: 评估与搜索彻底解耦, 引擎零 factor 依赖, 一对多注入
 
 v61: 纯评估硬件层（AST v4 原生）→ 注入 utils/gp/v53 + utils/mcts/v3（主力栈）
@@ -40,7 +40,7 @@ v61: 纯评估硬件层（AST v4 原生）→ 注入 utils/gp/v53 + utils/mcts/v
 > **为什么叫 v61（次版本）而不是 v7**：按版本号语义（表示换代 ⇒ 主版本号；
 > 能力/口径演进 ⇒ 次版本号）。v6 → v61 对 factor 层而言只是**求值后端换代**
 > （ast v3 → ast v4），factor 层对外契约（evaluator→面板 / fitness→float /
-> FacEngine 三模式）完全未变，故走次版本；v6 转维护保留（服务 gp/v52b + mcts/v2）。
+> FacEngine 三模式）完全未变，故走次版本；v6 转维护保留（服务 gp/v52b）。
 
 ## 架构总览
 

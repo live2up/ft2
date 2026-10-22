@@ -1,6 +1,6 @@
 ---
 name: ft2-factor
-description: ft2 因子/特征探索——用 GP 遗传编程与 MCTS 搜索特征表达式。当用户要"挖因子""特征探索""跑 GP""MCTS 搜索""构造适应度函数""评估硬件""表达式搜索""搜索空间声明""结论严谨性检验"，或涉及 factor.v61（v6 转维护）/ utils.gp.v53（v52b 转维护）/ utils.mcts.v3（v2 转维护）/ utils.validate / DescriptiveFitness / make_evaluator 时使用。覆盖契约3 两段式、契约7 搜索空间（weights 声明）、v61 评估硬件四件套（AST v4 原生）、GP v53 全 DI 构造（ast v4 原生）、MCTS v3（ast v4 原生、组件可替换）、utils/validate 严谨性检验。
+description: ft2 因子/特征探索——用 GP 遗传编程与 MCTS 搜索特征表达式。当用户要"挖因子""特征探索""跑 GP""MCTS 搜索""构造适应度函数""评估硬件""表达式搜索""搜索空间声明""结论严谨性检验"，或涉及 factor.v61（v6 转维护）/ utils.gp.v53（v52b/v52 转维护）/ utils.mcts.v3（v2 已删）/ utils.validate / DescriptiveFitness / make_evaluator 时使用。覆盖契约3 两段式、契约7 搜索空间（weights 声明）、v61 评估硬件四件套（AST v4 原生）、GP v53 全 DI 构造（ast v4 原生）、MCTS v3（ast v4 原生、组件可替换）、utils/validate 严谨性检验。
 agent_created: true
 ---
 
@@ -9,8 +9,9 @@ agent_created: true
 用 GP / MCTS 在表达式空间里搜索特征。主线组合：**factor.v61 评估硬件（AST v4 原生，`make_evaluator` 收 v4 IR）+ `utils/gp/v53` + `utils/mcts/v3`（三者 ast v4 原生同代）**。
 
 > **版本状态**：`utils/gp/v53` 与 `utils/mcts/v3` 是**主力**（消费 ast v4 frozen IR）；
-> `utils/gp/v52b` 与 `utils/mcts/v2` **转维护**（分别消费 ast v3 / ast v2），
-> 保留作对照基线与回退路径。**新探索一律用 v53 / mcts v3**。
+> `utils/gp/v52b` / `utils/gp/v52` **转维护**（消费 ast v3），保留作对照基线与回退路径。
+> **`utils/mcts/v2` 与 `utils/gp/v51`·`v5`·`v6`·`utils/ast/v2` 已于 2026-10-21 整体删除**
+> （提交 `0180260`，随 ast v2 退出）——MCTS 侧**只有 v3**。**新探索一律用 v53 / mcts v3**。
 
 **前置**：通用铁律（防前视 / 费率 / WF / 命名）与版本状态见 **`ft2`** 导航技能。
 **下游**：搜到的特征要回测出报告 → **`ft2-backtest`** + **`notebook-report`**。
@@ -242,8 +243,8 @@ MCTSEngineV3(
 ```
 
 > **版本状态**：`utils/mcts/v3` 是**主力**（ast v4 原生：frozen IR + 路径寻址手术 +
-> `SampleSpace` 采样 + `ScopeFacts.violations` 验证闸）；`utils/mcts/v2` **转维护**
-> （绑 ast v2 + surgery 私有名，配 `make_evaluator`——新代码勿用）。
+> `SampleSpace` 采样〔2026-10-22 起在 `utils/search/sampling.py`〕+ `ScopeFacts.violations` 验证闸）；
+> `utils/mcts/v2` 已于 2026-10-21 随 ast v2 **删除**，MCTS 无维护版。
 > v3 **断代**：不与 v2 同 seed 复现（键形/rng/手术三处切点）；对照走分布对照。
 > `ActionConfig` 在 v3 **顶层直接导出**（v2 的"不在顶层"坑已修复）；
 > [契约7] 支持 `ActionConfig(weights={...})`（集合档——权重忽略、方向交给 UCB）

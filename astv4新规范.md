@@ -1,11 +1,20 @@
-# astv4 新规范（v4 1.0）
+# astv4 新规范（v4 1.1）
 
 > **文档性质**：`astv4方案.md` 是 2026-10-06 的历史提案（决策依据）；本文是
 > v4 独立后的**架构与契约规范**（实施口径）。两者冲突时以本文 + 代码为准。
 >
-> **版本**：4.0-draft ｜ **日期**：2026-10-21
+> **版本**：4.1-draft ｜ **日期**：2026-10-22
 > **适用范围**：`utils/ast/v4/` 及其全部消费端（gp/v53、mcts/v3、factor/v61、
 > signals v6 规划中）。
+>
+> **[4.1 · 2026-10-22 C 方案]** 本版按「只装与 IR 表示层同变化轴的件」重划边界：
+> **采样（`SampleSpace`）、键族（`canonical_key`/`subtree_keys`）、范围链（`ScopeSpec` 族）
+> 已迁出 v4 核 → `utils/search/{sampling,keys,scope,scope_adapter}.py`**；
+> 核内保留解析/投影/求值/结构事实/手术/造树 + 声明面。随之：
+> 契约面 **42 名 → 41 名**（改为 `CONTRACT_CALLS` 18 + `CONTRACT_EXTENSIONS` 6 + `CONTRACT_DECLS` 17 三表），
+> 模块 **13 → 12**（删 `signature.py` / `space.py`），非测试行数 **3,816 → 3,465**。
+> 设计稿：`docs/plans/2026-10-22-ast-v4-kernel-search-adapter-design.md`。
+> **本篇 §4 的四层冻结（T1~T4）是 C 方案前的模型，现已被三表模型取代**——见 §4.1 的新旧对照。
 
 ---
 
@@ -23,7 +32,7 @@
 | **解析** | `parse_expression(str)` | IR |
 | **求值** | `eval_panel(tree, data)` / `Expression.evaluate*` | 面板 / 1D |
 | **打印** | `expr_str(tree)` | DSL 字符串（唯一输出） |
-| **结构操作** | `surgery` 函数 / `signature` / `SampleSpace` | 新 IR / 签名键 / 新 IR |
+| **结构操作** | `surgery` 函数（核内）/ `signature`·`SampleSpace`（**2026-10-22 已迁 `utils/search`**） | 新 IR / 签名键 / 新 IR |
 
 ### 0.3 设计目标
 
@@ -81,19 +90,21 @@
 | `errors.py` | 错误族（DSLError + 4 子类） | 44 |
 | `ir.py` | IR 节点 + `OpSpec` / `OPERATORS` + 遍历/深度/节点数 | 265 |
 | `declarations.py` | `Slot` / `VarSpec` / `slots_from_declaration` / `validate_slot` | 209 |
-| `registry.py` | `CALLABLES` 状态 + core 装载 + `register_*` + `make_*` | 526 |
+| `registry.py` | `CALLABLES` 状态 + core 装载 + `register_*` + `make_*` | 489 |
 | `facts.py` | `ScopeFacts` 只读事实 | 131 |
 | `parse.py` | 安全闸 + lowering + 静态字面量 + 宏注册/展开 + 自省 | 549 |
 | `printer.py` | `expr_str`（唯一文本投影） | 125 |
 | `compile.py` | 闭包编译 + 面板调度 + cs 提升 + `_OP_EVAL` | 407 |
 | `panel_vm.py` | 面板 VM（第二求值器） | 559 |
-| `surgery.py` | 路径寻址手术（get/sites/replace/mask/simplify…） | 380 |
-| `signature.py` | `canonical_key` / `subtree_keys` | 70 |
-| `space.py` | `SampleSpace` 采样策略 | 280 |
-| `expression.py` | `Expression` 门面（求值 + 自省） | 94 |
-| `__init__.py` | 契约面装配 | 177 |
+| `surgery.py` | 路径寻址手术（get/sites/param_sites/const_data_sites/replace/simplify） | 380 |
+| `expression.py` | `Expression` 门面（求值 + 自省） | 86 |
+| `__init__.py` | 契约面装配（三表 + `__all__`） | 221 |
 
-**非测试合计约 3,816 行**（2026-10-21 S1 后）。
+**非测试合计 3,465 行 / 12 模块**（2026-10-22 C 方案后实测）。
+
+> **[迁出·2026-10-22]** 原 `signature.py`（70 行）与 `space.py`（280 行）已删除，内容分别迁
+> `utils/search/keys.py`（`canonical_key` / `subtree_keys` + mcts structural 族）与
+> `utils/search/sampling.py`（`SampleSpace` / `slot_const`）。**v4 核不得反向 import `utils.search`**（§3.3 I9）。
 
 ### 3.2 依赖方向（只算模块级 import）
 
@@ -104,14 +115,17 @@ ir ─────┴──▶ declarations ──▶ registry ──▶ facts
                                   ▼
                                 parse
                                   │
-        ┌─────────────┬───────────┼────────────┬──────────────┐
+        ┌─────────────┬───────────┬────────────┬──────────────┐
         ▼             ▼           ▼            ▼              ▼
-     printer       signature    surgery      compile       panel_vm
+     printer       surgery     compile      panel_vm     expression
         └─────────────┴───────────┴────────────┴──────────────┘
                                   │
-                            expression / space
-                                  │
                               __init__（装配）
+
+ ── 包外（不属 v4 核）──────────────────────────────────────────
+ utils/search：sampling.py（SampleSpace）· keys.py（canonical_key/subtree_keys）
+               scope.py（ScopeSpec 范围链）· scope_adapter.py（v4_sources/v3_sources）
+               ↑ 单向：search → v4 核（v4 核不 import search）
 ```
 
 ### 3.3 依赖不变量（架构测试必须守）
@@ -123,21 +137,34 @@ ir ─────┴──▶ declarations ──▶ registry ──▶ facts
 | I3 | `registry` 只 import `declarations / ir / errors / utils.ast.core` |
 | I4 | `facts` 只 import `registry / ir / core` |
 | I5 | `parse` 只 import `registry / ir / errors / core` |
-| I6 | `compile` / `printer` / `signature` / `surgery` / `panel_vm` 只 import 下层，不 import `expression / space / __init__` |
+| I6 | `compile` / `printer` / `surgery` / `panel_vm` 只 import 下层，不 import `expression / __init__` |
 | I7 | 任何模块**不得引用其他模块的下划线私有名**（`_xxx`） |
 | I8 | 模块级 import 图**无环**；延迟 import 不得用于掩盖反向边 |
+| I9 | **v4 核不 import `utils.search`**（C4 延伸）；`utils.search` 不 import 任何引擎（gp/mcts/factor） |
 
 > 违反以上任一，视为架构回归。
 
 ---
 
-## 4. 契约面：四层冻结
+## 4. 契约面（**现行 = 三表**；4.2~4.5 的四层分级为设计意图存档）
 
-### 4.1 总量
+### 4.1 总量（2026-10-22 实测：**三表模型**）
 
 ```
-42 名 = T1 CORE 10 + T2 ENGINE 13 + T3 EXTENSIONS 6 + T4 DECLS 13
+41 名 = CONTRACT_CALLS 18 + CONTRACT_EXTENSIONS 6 + CONTRACT_DECLS 17
 ```
+
+> **[4.1 · C 方案变更]** 原「四层冻结 42 名」是 2026-10-21 模型。落地改为**按消费端分三表**
+> （`utils/ast/v4/__init__.py` 三个常量，守卫测试 `test_contract_face_frozen` 增删皆红）。
+> 新旧映射与差额：
+> - T1 CORE (10) + T2 ENGINE (13) → **`CONTRACT_CALLS` (18)**：−`canonical_key`/`subtree_keys`/
+>   `SampleSpace`/`slot_const`（迁 `utils/search`，−4）· −`mask`（零生产消费）· −`is_valid_variable`
+>   （移入 DECLS）· +`expand_macro`（宏语义唯一出口，键族跨包消费）。
+> - T3 EXTENSIONS (6) → **`CONTRACT_EXTENSIONS` (6)**：**不变**。
+> - T4 DECLS (13) → **`CONTRACT_DECLS` (17)**：+`Slot` / `OPERATORS`（灭 gp/v53 `_OP_ARITY` 双源）/
+>   `py_scalar`（IR 值域归一）· +`is_valid_variable`。
+>
+> 下方 4.2~4.5 保留为**冻结承诺的强弱分级**（设计意图），**名单以 `v4/__init__.py` 为准**。
 
 ### 4.2 T1 CORE（10）—— 4.x 冻结
 
@@ -336,13 +363,13 @@ panel_vm._OP_BIN/_OP_UNARY + _VM_UNSUPPORTED
 | 声明 | 可变 `FunctionSpec` | **frozen `FuncSpec` + `Slot` + `ScopeFacts`** |
 | 手术 | `node_ops` | **`surgery` 路径寻址纯函数** |
 | 错误 | 散落 | **`DSLError` 单一基类 + 4 子类** |
-| 对外名字 | 57 | **42**（T1 10 / T2 13 / T3 6 / T4 13） |
-| 代码行（非测试） | 4,467 | **3,816** |
+| 对外名字 | 57 | **41**（CALLS 18 / EXT 6 / DECLS 17，2026-10-22 C 方案） |
+| 代码行（非测试） | 4,467 | **3,465**（12 模块） |
 | 与 v2 关系 | 曾以 v2 为 parity 锚 | **零依赖**（v2 已删除） |
 
 ---
 
-## 9. 当前状态基线（2026-10-21）
+## 9. 当前状态基线（2026-10-22 实测）
 
 ### 9.1 已完成
 
@@ -352,7 +379,8 @@ panel_vm._OP_BIN/_OP_UNARY + _VM_UNSUPPORTED
 | registry 拆三件 | 831 → declarations 209 + registry 526 + facts 131 |
 | 反向依赖解除 | `ir → registry` / `registry → parse` 均清零 |
 | 私有名跨模块 | 5 → **0** |
-| 契约分层 | 42 名四层；36 名核心/声明 100% 有生产消费 |
+| 契约分层 | **41 名三表**（CALLS 18 / EXT 6 / DECLS 17）；核/声明面全部有生产消费 |
+| C 方案（2026-10-22） | 采样/键族/范围链下沉 `utils/search`；`constraints.py` 1419 → 455；架构倒挂（v53 → constraints → v3.registry）清零 |
 | S1 概念精简 | −210 行；`Expression` 18 → 10 方法；printer 3 → 1 出口 |
 | 算子单源 | 声明 1 + ast 投影 1 + 求值投影 1 |
 | 采样类型 | numpy 标量归一（fuzz 不可回收 36 → 0） |
@@ -362,13 +390,13 @@ panel_vm._OP_BIN/_OP_UNARY + _VM_UNSUPPORTED
 
 | 套件 | 结果 |
 |---|---|
-| `utils/ast/v4` | 38/38 |
+| `utils/ast/v4` | **32/32**（C 方案把 E 组签名 6 + H 组采样 6 随迁） |
 | `utils/gp/v53` | 46/46 |
 | `utils/mcts/v3` | 44/44 |
 | `factor/v61` | 18/18 |
 | `utils/ast/v3` | 51/51 |
 | `utils/gp/v52b` | 25/25 |
-| `utils/search` | 8/8 |
+| `utils/search` | **11/11**（+ `test_sampling_keys.py` 7/7） |
 
 ### 9.3 开放决策（待拍）
 
@@ -385,5 +413,5 @@ panel_vm._OP_BIN/_OP_UNARY + _VM_UNSUPPORTED
 ## 10. 一句话
 
 > **v4 的竞争力不在"功能更多"，而在"边界更清"：一个 IR、一个输出、一条编辑路径、
-> 一张算子表、四层契约、零 v3 依赖。**
+> 一张算子表、三表契约、零 v3 依赖、零反向依赖。**
 > 任何新增能力，先回答"它属于哪一层、谁是消费方、怎么测"；答不上来就不进 v4。

@@ -16,11 +16,11 @@
 >   `func_allowlist`，零外部消费者）+ `legacy_to_scope_spec` + 坏的 `pool_of` +
 >   `_sig` 死兜底；默认池改由 `default_scope_spec()` 等价声明，`flat_pool` 逐位不变
 >   （验收：快照对拍 + 真实链路复跑逐位一致）。
-> - **`v51`**：旧引擎（仍绑 ast v2），保留供历史对照；新探索不再走它。
-> - **`v5`**：已冻结 —— **只读复现历史成果，不再演进**。
-> - **`v6`（AURORA）**：**不是冻结层，而是另一种 GP 算法** —— AURORA-XCon 的选择与种群
->   管理层（复用 v5 的变异/求值）。它既非任何组件化版的演进版，也不承担"只读复现"职责；
->   是否使用按算法需要定。〔订正依据：用户 2026-10-06「gpv6 不是冻结的，是 gp 的另一种算法」〕
+> - **`v52`**：AST v3 维护版（无外部消费），保留作历史对照。
+> - **〔已删除 · 2026-10-21〕`v51` / `v5` / `v6`（AURORA）**：随 `utils/ast/v2` 一并删除
+>   （提交 `0180260`，目录已空）。**AURORA 算法本身未消失**——已于 2026-10-11 组件化并入
+>   `v53`（`v53/aurora.py`：`FactorEncoder` / `BehaviorRegistry` / `AuroraArchive` /
+>   `AuroraPopulationManager`），经 `population` 注入槽位使用；`gp/v6` 本体作为历史实现已删除。
 > - 冻结理由与演进方式见 `utils/search/规范架构.md` 与 `utils/本地搜索框架.md`。
 > - **下文的 §1~§11 描述的是 `v5` 的用法**（原文档主体），v52b/v53 的 API 以各自
 >   `__init__.py` 头注释为准；两代的关键差异见 `v53/__init__.py` 的「与 v52b 的关系」。
@@ -253,7 +253,7 @@ cfg = TreeGenConfig(
 > `math_function` / `cs_function` / `feature_function` / `stat_function`）换代成
 > **8 个搜索场景分类 + `diagnostic` 隔离标记**：`trend` / `momentum` / `volatility` /
 > `location` / `relation` / `stats` / `math` / `cross_section`。
-> 权威定义（含中文标题/说明）见 `utils/ast/v2/registry.py::VALID_FUNC_CATEGORIES`
+> 权威定义（含中文标题/说明）见 `utils/ast/v3/registry.py::VALID_FUNC_CATEGORIES`（v2 已删除）
 > 与 `CATEGORY_TITLES` / `CATEGORY_NOTES`；手册见 `docs/原语手册.md`。
 > 旧名传参会**直接报错**（不静默），迁移对照见 registry.py 顶部注释。
 

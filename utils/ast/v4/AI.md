@@ -6,8 +6,8 @@
 > `utils/search/`（`sampling.py` / `keys.py` / `scope.py` + `scope_adapter.py`）。
 > v4 只保留"与 IR 表示层同变化轴"的件：解析 / 投影 / 求值 / 手术 / IR 事实。
 > **本文中标 [迁出] 的段落保留作历史，实际入口以迁出后的新址为准。**
-> 本文是 **v4 的消费面手册**。目录级导航（三轨边界 / surgery.py 缺口 / 版本路由）见
-> `../AI.md`；v2 手册见 `../v2/AI.md`。
+> 本文是 **v4 的消费面手册**。目录级导航（共享件现状 / 版本路由）见 `../AI.md`；
+> 〔`../v2/AI.md` 已随 `utils/ast/v2` 于 2026-10-21 删除〕。
 > 行为一律以本目录当前代码为准；**本文不写死计数**（原语数 / 出口名数）——
 > 出口名单由 `__init__.CONTRACT_CALLS` / `CONTRACT_EXTENSIONS` / `CONTRACT_DECLS`
 > 锁定，计数由守卫测试保证。
@@ -16,15 +16,15 @@
 
 ## 1. 定位与版本状态
 
-| | `utils/ast/v2` | `utils/ast/v3` | `utils/ast/v4` |
+| | `utils/ast/v2`（**已删除 2026-10-21**） | `utils/ast/v3` | `utils/ast/v4` |
 |---|---|---|---|
-| 定位 | 冻结保留（parity 红线） | parity 锚（停更转维护） | **主线** |
+| 定位 | ~~冻结保留（parity 红线）~~ 已删除 | 维护（既有消费端，48 项回归） | **主线** |
 | 树类型 | `ast.Expression` | `ast.Expression` | **自有 frozen IR**（`Var/Const/Call/Hole`） |
 | 手术 | `surgery.py` 私有名 | `v3/node_ops.py`（就地改，返回 bool） | **`v4/surgery.py`**（纯函数 + 路径寻址，返回新树） |
 | 声明 | `FunctionSpec` 可变 | frozen dataclass + `SearchSpace` 六出口 | frozen dataclass + **`ScopeFacts`**（采样已迁 search，见 §6） |
 
 - **新代码一律经顶层**：`from utils.ast.v4 import ...`（`v4/<子模块>` 属内部实现，随版本变动）。
-- **v2 不触碰**（含注释）；**v3 不动**（parity 锚）。
+- **v2 已删除**（2026-10-21，`0180260`）；**v3 不动**（维护版，既有消费端的 parity 锚）。
 - `core/`（`utils/ast/core`）是版本中立资产层（numba 内核 + 原语声明数据 + 宏数据）：
   **引擎可换代，原语不换代**。新增原语改 `core/declarations.py`，对 v3/v4 同时生效。
 - v4 硬边界 **C4 零外依赖**：v4 只 import `utils/ast/core` + 包内，**不 import**
@@ -36,7 +36,7 @@
 
 ## 2. 契约面（消费端只需要这些）
 
-`utils/ast/v4/__init__.py` 的两张表 + `__all__` 由守卫测试
+`utils/ast/v4/__init__.py` 的三张表 + `__all__` 由守卫测试
 （`regression_test.py::test_contract_face_frozen`）**增删皆红**：
 
 | 表 | 语义 | 带宽约束 |
@@ -432,8 +432,12 @@ resolved = resolve_scope(spec, func_registry=CALLABLES,
 
 - **原方案**：D7=① —— 事实留引擎（`ScopeFacts`）、**采样策略逐出引擎**落
   `utils/search`（配套 Y2：采样器直读 `core` 声明）。
-- **现状（用户 2026-10-08 拍板）**：采样落 **v4 内**（`space.py` / `SampleSpace`）。
+- **历史现状（用户 2026-10-08 拍板）**：采样曾落 **v4 内**（`space.py` / `SampleSpace`）。
   理由：改动集中、上手快，且 v4 当时**零消费端**，接口可自由塑形。
+- **最终落地（2026-10-22 C 方案，再翻转）**：采样回迁 **`utils/search/sampling.py`**，
+  `v4/space.py` 已删除。分层尺子改为「只装与 IR 表示层同变化轴的件」——采样属**搜索策略**，
+  随搜索引擎演进，不进表示层契约。**模块搬家未改逻辑**，§13 的 rng 顺序基线原样保留
+  （现固定在 `search/sampling.py` 文件头）。
 - **代价与缓解**：
   - 代价：v4 的 **C3「引擎零策略」口径要重新表述** —— 见 §6 的"边界"段。
   - 缓解：接口做成"纯事实 + rng → IR"，**不含 GP 专有语义**；未来 MCTS v3 直接复用。
@@ -465,9 +469,9 @@ OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 python -m pytest utils/ast/v4/regressio
 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 python utils/ast/v4/regression_test.py
 ```
 
-用例组：A 求值 parity（v3↔v4）· B round-trip + 跨引擎字符串 parity · B2 严格参数/枚举槽 ·
-C 契约闸 · D 事实面 · E 签名 · F 手术冒烟 · **G 投影（printer）** ·
-**H 采样层** · **I 契约面冻结**（末三组为 2026-10-08 波一新增）·
+用例组（2026-10-22 后 **32 项**）：A 求值 parity（v3↔v4）· B round-trip + 跨引擎字符串 parity · B2 严格参数/枚举槽 ·
+C 契约闸 · D 事实面 · F 手术冒烟 · **G 投影（printer）** ·
+**I 契约面冻结** ·〔E 签名 + H 采样 共 12 项已于 C 方案随迁 `utils/search/test_sampling_keys.py`〕·
 **J 面板 VM**（2026-10-10 阶段 2：E0/E1 全原语 bit 对拍矩阵 + 组合/回落 +
 pow 特化位级用例 + `VM_MIN_N=8` 阈值与小面板安全）。
 
