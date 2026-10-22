@@ -1,11 +1,11 @@
 # astv4 修正评估（外部 AI 审核 + 值域收口 + 版本独立）
 
-> **审核日期**：2026-10-22 ｜ **修订**：v3.7（同日，补审核后修改建议）
+> **审核日期**：2026-10-22 ｜ **修订**：v3.8（同日，§8.8 三条边界已实施）
 > **审核基线**：提交 `8c94357`（文档口径统一）→ 后续 4 次修复提交（`c61173c` / `bdeefd5` / `f1f120b` / `ccb1afd`）
 > **审核方式**：逐行读 diff + 逐条实跑复现 + 全量回归实测（非纸面判断）
 > **一句话结论**：外部 AI 报的 P1 是真缺陷，但初版评估是**症状级**；根因是「Const 值域 4 类、6 个消费点各写一套」。
 > 经一期（4 点）+ 二期（2 点）+ 版本独立守卫，**C1–C6 / D1–D3 全部闭环**，全量 **258 passed**；
-> 剩余：**v3 的退出路径**（5 个维护消费组）、**消费接口 2 个边界修复**（§8.8，待实施）。
+> 剩余：**v3 的退出路径**（5 个维护消费组）；**消费接口边界已闭环**（v3.8，§8.8 三条全部实施）。
 
 ---
 
@@ -21,7 +21,7 @@
 | v3.3 | 按评审意见补全 §8.4/§8.5：**GP `var_weights` 闭集规则**、`function_weights` 命名（不用 `functions`）、`resolved`/`category_weights` 缺省 `None`、**MCTS 四路径**（from_scope 只覆盖两条）、**默认范围 variables 注入规则** |
 | v3.4 | 补三个实施级缺口：① `variables` 必须在 `resolve_scope` **前**注入 `ScopeSpec`（否则只约束 facts、不裁函数池）；② `effective_var` 空集合归一为 `None`；③ MCTS `fields_to_scope_spec` 也要拿 `effective_vars`；并补 `scope` + `blacklist` 合并/冲突规则 |
 | v3.5 | 复核修正 v3.4 伪代码三处坑：① `sources` 必须先默认再取 `is_valid_var`（否则 `sources=None` 时 AttributeError）；② **`variables=set()` 显式 `ValueError`**（不静默放宽为全部）；③ GP 回读 `facts.variables is None` 时必须回退 `var_weights`（`or ()` 会得空集）；另修 `scope.variables` 冲突判定用 `names()` |
-| **v3.6** | **§8 方案已实施**：`sampling.py` 新增 `from_scope` + `resolved/category_weights/function_weights`；GP `TreeGenConfig` / MCTS `ActionConfig` 装配段收编；新增 10 条测试（keys 9 + GP 1）；全量 **258 passed** |
+| **v3.6** | **§8 方案已实施**：`sampling.py` 新增 `from_scope` + `resolved/category_weights/function_weights`；GP `TreeGenConfig` / MCTS `ActionConfig` 装配段收编；新增 10 条测试（keys 9 + GP 1）；全量 **255 passed** |
 | v3.7 | 补 §8.8 审核后修改建议：① 默认路径 `blacklist` 必须与 `SYNONYM_PAIRS` **合并**（当前 replace 导致同义去重失效）；② GP `ScopeSpec.variables=PrimitiveScope()` 空对象时 `scope_vars` truthiness 误判，`var_weights` 闭集失效；③ 文档重复 v3.5 行 / 行数计数清理 |
 | **v3.8（本文）** | **§8.8 三条全部实施**：默认 blacklist 并集、GP `is_empty` 判定、`from_scope` 空 `PrimitiveScope` 拒绝；新增 3 条用例（keys 23 / GP 48），全量 **258 passed**；`3,612 → 3,626`、`values.py 101 → 113` 计数回填 |
 
@@ -496,7 +496,7 @@ self._allowed_variables = {
 
 ### 8.8 审核后修改建议（v3.7 提出，v3.8 已实施）
 
-> 2026-10-22 复核：主体实现正确、255 项全绿；以下两项是现有测试未覆盖到的边界，修完后消费接口才算真正闭环。
+> 2026-10-22 复核：主体实现正确（v3.7 复核时 **255** 项全绿；v3.8 实施后 **258**）；以下边界修完后消费接口才算真正闭环。
 
 #### 8.8.1 默认路径的 `blacklist` 必须合并，不能覆盖（P1）
 
@@ -603,7 +603,7 @@ assert cfg.facts.variables == frozenset({'CLOSE'})
 | 项 | 说明 | 建议 |
 |---|---|---|
 | **v3 退出路径** | v3 仍服务 5 个消费组：`factor/v6`（4 文件）、`signals/v5`（4）、`utils/llm`（3）、`gp/v52`（9）、`gp/v52b` | 先定"谁最后迁"：signals/v5 → factor/v6 → gp/v52/v52b → 删 v3；否则"两套契约"的维护面会一直存在 |
-| ~~消费接口 `SampleSpace.from_scope`~~ | ✅ **主体已实现（2026-10-22）**：`from_scope` 吃 `weights/scope/variables`；GP 1 次调用、MCTS 声明路径 2 条；keys 21 / GP 47，全量 258 passed | 先修 §8.8 两个边界，再评估外部直用 |
+| ~~消费接口 `SampleSpace.from_scope`~~ | ✅ **主体已实现（2026-10-22）**：`from_scope` 吃 `weights/scope/variables`；GP 1 次调用、MCTS 声明路径 2 条；**keys 23 / GP 48，全量 258 passed** | §8.8 三个边界已修（v3.8）；再评估外部直用 |
 | ~~§8.8.1 默认 `blacklist` 合并~~ | ✅ **已修（v3.8）**：`spec.blacklist ∪ blacklist`；`linearreg`/`wma` 不再被用户黑名单挤掉 | 新增 `test_from_scope_default_blacklist_merges` |
 | ~~§8.8.2 GP 空 `PrimitiveScope`~~ | ✅ **已修（v3.8）**：改判 `scope_vars is not None and not scope_vars.is_empty`；`facts.variables` 不再被放宽 | 新增 `test_tree_config_empty_scope_variables_falls_back` |
 | ~~`from_scope` 空 `PrimitiveScope`~~ | ✅ **已修（v3.8）**：与 `variables=set()` 同罪，显式 `ValueError` | 新增 `test_from_scope_empty_primitive_scope_rejected` |
