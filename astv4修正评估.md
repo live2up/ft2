@@ -1,11 +1,11 @@
-# astv4 修正评估（外部 AI 改动审核 + 值域收口一期）
+# astv4 修正评估（外部 AI 审核 + 值域收口 + 版本独立）
 
-> **审核日期**：2026-10-22 ｜ **修订**：v2（同日，含修复落地后的状态回写）
-> **审核基线**：提交 `8c94357`（我方文档口径统一）+ 其后工作区未提交改动
+> **审核日期**：2026-10-22 ｜ **修订**：v3.3（同日，补全 §8.4/§8.5 实施细节）
+> **审核基线**：提交 `8c94357`（文档口径统一）→ 后续 4 次修复提交（`c61173c` / `bdeefd5` / `f1f120b` / `ccb1afd`）
 > **审核方式**：逐行读 diff + 逐条实跑复现 + 全量回归实测（非纸面判断）
-> **一句话结论**：外部 AI 的 P1 修复方向正确（`canonical_key` 遇枚举 str 必崩，已复现）；
-> 但我方初版评估是**症状级**，真正根因是「Const 值域有 4 类、6 个消费点各写一套」。
-> 一期已按根因落地 `values.py` 单点投影；**C1/C2/C4/C5 已解决、C3 被否决、D1/D3 仍有残留**。
+> **一句话结论**：外部 AI 报的 P1 是真缺陷，但初版评估是**症状级**；根因是「Const 值域 4 类、6 个消费点各写一套」。
+> 经一期（4 点）+ 二期（2 点）+ 版本独立守卫，**C1–C6 / D1–D3 全部闭环**，全量 **245 passed**；
+> 剩余两条非缺陷项：**v3 的退出路径**（5 个维护消费组）与**消费接口 `SampleSpace.from_scope`**（§8，方案已定待实施）。
 
 ---
 
@@ -13,36 +13,32 @@
 
 | 版本 | 变更 |
 |---|---|
-| v1 | 初版：审核外部 AI 的 11 文件改动，列出 C1–C5 / D1–D3 并给处置建议 |
-| **v2（本文）** | ① 逐项回写**最终处置状态**（已修 / 否决 / 仍残留）；② 更正本文自身的过时数字（3,502 → 3,612 等）；③ 补根因分析与一期方案；④ **把 C3 的建议由"不建议做"升级为"不能做"**（IR 判等证据）；⑤ 修正 C5 的推荐方案（原推荐"1D 入口特判 cs_"不成立） |
+| v1 | 初版：审核外部 AI 的 11 文件改动，列 C1–C5 / D1–D3 并给处置建议 |
+| v2 | 回写最终处置状态；更正本文自身过时数字（3,502 → 3,612 等）；补根因与一期方案；C3 由"不建议做"升级为"不能做"；修正 C5 推荐方案 |
+| v3 | ① 补**二期**（`structural_key` / `diversity`）与 `-0.0` 复核结果；② 补**版本独立**章节（v3↔v4 关系 + 3 条守卫）；③ D1/D3 标记完成；④ 待办收敛为「v3 退出路径」；⑤ 基线更新为 **245 passed** |
+| v3.1 | 补 §8「为什么还不算化繁为简」：区分 **v4 核内简化** 与 **消费端装配成本**，给出可选 `make_sample_space` facade 方案；明确这是接口层缺口，不是 P0/P1 缺陷 |
+| v3.2 | 重写 §8：把"化繁为简"缺口定位为 **`SampleSpace` 输入类型**（只吃 flat_pool、不吃声明），给出 `SampleSpace.from_scope()` 方案；评审并否决 `make_sample_space` + `SampleSpaceBundle` facade 方案 |
+| **v3.3（本文）** | 按评审意见补全 §8.4/§8.5：**GP `var_weights` 闭集规则**、`function_weights` 命名（不用 `functions`）、`resolved`/`category_weights` 缺省 `None`、**MCTS 四路径**（from_scope 只覆盖两条）、**默认范围 variables 注入规则** |
 
 ---
 
-## 1. 审核对象
+## 1. 审核对象（三轮叠加）
 
-两轮改动叠加，当前工作区 = **20 个已改文件 + 2 个新增文件**（`utils/ast/v4/values.py`、本文）。
-
-**第一轮（外部 AI，5 项低风险修复）**
-
-| 项 | 文件 | 结果 |
+| 轮次 | 内容 | 结果 |
 |---|---|---|
-| C1 docstring | `utils/search/keys.py` | ✅ 已修 |
-| C2 测试断言 | `utils/search/test_sampling_keys.py` | ✅ 已修（后被一期矩阵/快照测试强化） |
-| D1 迁移日期 | `signals/AI.md`、`signals/v5/{__init__,expression}.py` | ⚠️ **只改 4 处，剩 13 处** |
-| D2 parity 旧句 | `AGENTS.md:109`、`utils/ast/v4/AI.md:76` | ✅ 已修 |
-| D3 原语计数 | `signals/AI.md:426` | ⚠️ **line 426 已修，line 390 仍写"88个注册原语"** |
+| 第一轮（外部 AI） | 5 项低风险修复：C1 docstring / C2 断言 / D1 日期 / D2 parity / D3 计数 | 3 项完成，D1/D3 半修复（后由我方收尾） |
+| 第二轮（我方一期） | `values.py` 四投影 + printer / canonical_key / compile / panel_vm 收口；v3 同规则 | 4 个消费点 |
+| 第三轮（我方二期 + 守卫） | `structural_key` / `diversity._label` 收口；`-0.0` 归一；3 条版本独立守卫 | 6 个消费点全收口 + 红线锁定 |
 
-**第二轮（我方一期：常量值域收口）**
+**第一轮逐项终态**
 
-| 文件 | 改动 |
-|---|---|
-| `utils/ast/v4/values.py`（新增） | 四投影唯一出口：`const_kind` / `const_text` / `const_semantic_token` / `const_numeric` |
-| `utils/ast/v4/printer.py` | `_const_str` 12 行实现 → 转发 `const_text` |
-| `utils/search/keys.py` | `canonical_key` 常量分支 → `'#' + const_semantic_token(v)` |
-| `utils/ast/v4/compile.py` / `panel_vm.py` | 常量数值投影 → `const_numeric`（两份重复判断合一） |
-| `utils/ast/v3/signature.py` | 维护版同规则副本（不跨版本 import） |
-| `utils/ast/v4/__init__.py` | `const_semantic_token` 上 `CONTRACT_DECLS`（41 → 42 名） |
-| 回归 | v4 +2 用例、v3 +1、keys +1（含键形快照守卫） |
+| 项 | 文件 | 终态 |
+|---|---|---|
+| C1 docstring | `utils/search/keys.py` | ✅ 已修（规则收敛到 `values.py`） |
+| C2 测试断言 | `utils/search/test_sampling_keys.py` | ✅ 已被矩阵/快照/不变式用例取代 |
+| D1 迁移日期 | 7 个 py 文件 | ✅ 13 处 `2026-10-06` → `2026-10-07`，代码内 0 残留 |
+| D2 parity 旧句 | `AGENTS.md:109`、`v4/AI.md:76` | ✅ 已修 |
+| D3 原语计数 | `signals/AI.md` | ✅ 已改为不写死（指向 `FUNC_REGISTRY`） |
 
 ---
 
@@ -66,7 +62,7 @@ canonical_key(parse_expression("cs_quantile(CLOSE, 0.5, 'linear')"))
 
 ### 2.3 判定
 
-**修复方向正确、实现可用**。但初版评估把它当"补一个 str 分支"是**症状级** —— 同一个 `Const` 值域假设在 6 个消费点各写了一遍。
+修复方向正确、实现可用。但初版评估把它当"补一个 str 分支"是**症状级** —— 同一个 `Const` 值域假设在 6 个消费点各写了一遍。
 
 ---
 
@@ -74,50 +70,88 @@ canonical_key(parse_expression("cs_quantile(CLOSE, 0.5, 'linear')"))
 
 | # | 级别 | 问题 | 最终处置 | 落点 / 证据 |
 |---|---|---|---|---|
-| **C1** | P3 | `canonical_key` docstring 未同步 | ✅ **已修（并被一期强化）** | docstring 现指向 `values.const_semantic_token`；规则只在 `values.py` 一处 |
+| **C1** | P3 | `canonical_key` docstring 未同步 | ✅ **已修** | 规则只在 `values.py` 一处，键层 docstring 指向 `const_semantic_token` |
 | **C2** | P3 | 测试断言只验子串 | ✅ **已修（被更强用例取代）** | v4 K 组 `test_const_value_domain_matrix`（4 类 × 4 投影）+ keys `test_canonical_key_shape_frozen`（8 条字面量键形） |
-| **C3** | P2 | bool 与 1.0 同键（`#1.0`），与 `structural_key` 区分 bool 不一致 | ❌ **否决（不能改）** | `Const(True) == Const(1) == Const(1.0)`，hash 也相等（实测）⇒ IR 已定义三者同一节点 ⇒ 键必须同 token。改 `#True` 会制造"相等树不同键"，破坏去重/缓存。由 `test_const_token_respects_ir_equality` 锁死 |
-| **C4** | P1 | `utils/ast/v3/signature.py:85` 同族缺陷 | ✅ **已修** | v3 维护版复制同规则（不跨版本 import）；新增用例 `test_signature_enum_string_constants`；v3 回归 51 → **52** |
-| **C5** | P3 | 1D 求值路径对 str 常量抛裸 `ValueError` | ✅ **已修（换方案）** | 不是在"1D 入口特判 cs_"（原建议错误：`DSLSecurityError` 是解析期错误、`cs_*` 需要 2D 是运行期形状错误）。改为 `compile._build` / `panel_vm` 共用 `const_numeric`，str → `DSLParamError`（"仅 2D 面板语义"） |
-| **D1** | P2 | 迁移日期 10-06 / 10-07 混用 | ⚠️ **仍有 13 处残留** | 外部 AI 只改了 `signals/AI.md`×2 + `signals/v5/__init__.py` + `signals/v5/expression.py` 1 处；`signals/v5/expression.py` 同文件 line 5 与 line 17/41/48 **日期并存**；另有 `factor/v6/{expression,hardware}.py`、`utils/llm/{prompts,engine}.py`、`signals/v5/{registry,smoke_test}.py` |
+| **C3** | P2 | bool 与 1.0 同键（`#1.0`），与 `structural_key` 区分 bool 不一致 | ❌ **否决（不能改）** | `Const(True) == Const(1) == Const(1.0)`，hash 也相等（实测）⇒ IR 已定义三者同一节点 ⇒ 键必须同 token。改 `#True` 会制造"相等树不同键"。由 `test_const_token_respects_ir_equality` 锁死 |
+| **C4** | P1 | `utils/ast/v3/signature.py:85` 同族缺陷 | ✅ **已修** | 维护版复制同规则（不跨版本 import）；`test_signature_enum_string_constants`；v3 回归 51 → **52** |
+| **C5** | P3 | 1D 求值路径对 str 常量抛裸 `ValueError` | ✅ **已修（换方案）** | 不特判 cs_（原建议错误：`DSLSecurityError` 是解析期错误、"需要 2D"是运行期形状错误）。`compile._build` / `panel_vm` 共用 `const_numeric`，str → `DSLParamError` |
+| **C6** | P2 | `-0.0` 与 `0.0` 在 IR 判等但 token 不同（`'-0.0'` vs `'0.0'`） | ✅ **已修** | `const_semantic_token` 数值零归一；`CLOSE * -0.0` 与 `* 0.0` 同键；v4 + keys 各 1 条断言 |
+| **D1** | P2 | 迁移日期 10-06 / 10-07 混用 | ✅ **已完成** | 13 处全部改 `2026-10-07`（提交 `f4cedb4` 实际日期），代码内 0 残留 |
 | **D2** | P2 | `AGENTS.md:109` 的 v4-vs-v3 parity 旧口径 | ✅ **已修** | 改为"v4 golden 自指纹，不 import v3"；`v4/AI.md:76` 同步 |
-| **D3** | P3 | 原语计数写死 | ⚠️ **部分修复** | `signals/AI.md:426` 已改（指向 `DECLARATIONS`）；**line 390 仍写"88个注册原语 + beta宏"**（实际 93 条声明 / 95 条注册） |
+| **D3** | P3 | 原语计数写死 | ✅ **已完成** | `signals/AI.md` 改为「全部注册原语 + 宏 + 临时注册（权威见 `FUNC_REGISTRY`）」 |
 
 ---
 
-## 4. 根因：Const 值域有 4 类，6 个消费点各写一套
+## 4. 根因与两期方案
 
 ### 4.1 收口前矩阵（实测）
 
 | 消费点 | bool | int | float | str |
 |---|---|---|---|---|
 | `printer._const_str` | `True` | `1` | `1.0` | `'linear'` |
-| `canonical_key` | `#1.0` | `#1.0` | `#1.0` | ❌ `ValueError`（外部 AI 修） |
+| `canonical_key` | `#1.0` | `#1.0` | `#1.0` | ❌ `ValueError` |
 | `structural_key` | `True` | `CONST_1` | `CONST_1.0` | `CONST_linear`[:20] |
 | `diversity._label` | `const:True` | `const:1` | `const:1.0` | `const:linear`（`'1'` → `const:1` **撞 int**） |
 | `compile._build` | 1.0 | float | float | ❌ `ValueError` |
 | `panel_vm` 指令化 | 1.0 | float | float | ❌ `ValueError` |
 
-**6 个点、4 套口径、2 处必崩**（键层 + 编译层）。且 `printer._const_str` 早在 **2026-10-21 A3** 就修过同类问题 —— 同一根因长出的第三个症状。
+**6 个点、4 套口径、2 处必崩**（键层 + 编译层）。`printer._const_str` 早在 **2026-10-21 A3** 就修过同类问题 —— 同一根因的第三个症状。
 
-### 4.2 一期方案（已落地）
+### 4.2 方案（已全部落地）
 
 ```python
 # utils/ast/v4/values.py（101 行，只依赖 errors）
 const_kind(v)            -> 'bool'|'int'|'float'|'str'   # 唯一判别（bool 先于 int）
 const_text(v)            -> 'True' | '1' | '1.0' | "'linear'"   # printer 唯一出口
-const_semantic_token(v)  -> bool/int/float → repr(float(v))（-0.0 归一）；str → repr(v)  # 键族
+const_semantic_token(v)  -> bool/int/float → repr(float(v))（-0.0 归一）；str → repr(v)  # 键族/多样性
 const_numeric(v)         -> bool→1.0/0.0；int/float→float；str→DSLParamError
 ```
 
-**硬不变式**：`Const(a) == Const(b)` ⟹ `token(a) == token(b)`。
-这是 C3 不能改的根本理由，也是去重/缓存的正确性前提。
+**硬不变式**：`Const(a) == Const(b)` ⟹ `token(a) == token(b)`。这是 C3 不能改的根本理由，也是去重/缓存的正确性前提。
+
+**二期（`structural_key` / `diversity`）**：先按 IR 判等归一再粗化 ——
+`str → token(v)`；`numeric → token(round(float(v), 4))`。保留 4 位粗化（不同的值可同键），
+但相等的值不再被判成不同结构；`Const('1')` 与 `Const(1)` 不再同标签。
 
 ---
 
-## 5. 文档数字校正（含我方上一轮的错误）
+## 5. 版本独立（2026-10-22 追加）
 
-### 5.1 现状值（以 Python 实测为准）
+> 用户口径：顶层 `surgery.py` / `signature.py` / `constraints.py` **保留**（维护版/历史资产），
+> **astv4 不得依赖**；v3 与 v4 平行独立，唯一共享只允许发生在 `utils/ast/core`（原语层）。
+
+### 5.1 依赖实测
+
+| 方向 | 结果 |
+|---|---|
+| `v4 → v3` | **0 命中** |
+| `v3 → v4` | **0 命中** |
+| `v4 → 三个顶层共享件` | **0 import**（仅 `__init__.py:62` 有一条"不 import 它们"的历史注释，非依赖） |
+| `gp/v53 · mcts/v3 · factor/v61 → v3` | **0 命中** |
+| `utils/search → v3` | 仅 `scope_adapter.v3_sources()` 惰性工厂（维护版专用）+ `scope.py::to_syntax_constraint` 的 `SyntaxConstraint` 桥 |
+| `utils/ast/core → v3/v4` | **0 命中**（原语层，版本中立） |
+
+### 5.2 三条守卫（`utils/search/regression_test.py`，11 → 14 项）
+
+1. `test_v4_kernel_no_legacy_shared_dependency` —— v4 不得 import 三个顶层件
+2. `test_v4_v3_mutually_independent` —— v4 ↛ v3 且 v3 ↛ v4（双向）
+3. `test_core_layer_version_neutral` —— `core/*.py` 不得 import 任何版本包
+
+实现用 **AST 口径**（`ast.Import` / `ast.ImportFrom`），不用文本扫描：
+首版文本扫描被 `v4/__init__.py:62` 的历史注释「**不 import** `utils/ast/constraints.py`」误报，
+已做负向自检（真 import 被抓、注释/文档串不误报）。
+
+### 5.3 关系结论
+
+- **v3 与 v4 是平行两代**：共享原语层，零代码依赖、零契约共享。
+- v3 仍服务 **5 个消费组**：`factor/v6`、`signals/v5`、`utils/llm`、`gp/v52`、`gp/v52b` —— 这是它暂不能删的唯一原因。
+- 三个顶层件保留，但已从 v4 视野中隔离（守卫锁定）。
+
+---
+
+## 6. 文档数字校正（含我方上一轮的错误）
+
+### 6.1 现状值（以 Python 实测为准）
 
 | 项 | v1 评估时 | 现值 |
 |---|---:|---:|
@@ -129,25 +163,26 @@ const_numeric(v)         -> bool→1.0/0.0；int/float→float；str→DSLParamE
 | v4 回归 | 32 | **34** |
 | v3 回归 | 51 | **52** |
 | `test_sampling_keys.py` | 8 | **12**（+键形快照、-0.0 同键、二期 2 条不变式） |
+| `utils/search` 架构守卫 | 11 | **14**（+3 条版本独立守卫） |
 
-### 5.2 方法论事故记档（v1 已记，保留）
+### 6.2 方法论事故记档（保留）
 
 我最早用 PowerShell `(Get-Content $f).Count` 统计行数，对 **LF-only 文件会少算**：
 `registry.py` 真实 526 → 数成 489；`constraints.py` 真实 556 → 数成 455。
 CRLF 文件（如 `ir.py`）两者一致，所以当轮没露馅。
 **铁律：行数一律用 Python `splitlines()` / `count('\n')`，不用 PowerShell `Get-Content`。**
 
-### 5.3 对 v1 建议的自我修正
+### 6.3 对 v1 建议的自我修正
 
-| v1 建议 | v2 修正 |
+| v1 建议 | 终版修正 |
 |---|---|
 | "C3 不建议做（收益≈0）" | **不能做** —— 不是收益问题，是违反 IR 判等不变式 |
 | "C5 建议 B（不改）或 A（`_build` 通用报错）" | 已按 A 落地，且**不特判 cs_**；原"1D 入口抛 `DSLSecurityError`"是错的（异常族语义不符） |
-| "D1 只是文档日期" | 实际波及 **13 处代码注释**，外部 AI 的半修复造成 `signals/v5/expression.py` 文件内两个日期并存 |
+| "D1 只是文档日期" | 实际波及 **13 处代码注释**，外部 AI 的半修复曾造成 `signals/v5/expression.py` 文件内两个日期并存 |
 
 ---
 
-## 6. 验证基线（当前实测，2026-10-22）
+## 7. 验证基线（当前实测，2026-10-22）
 
 | 套件 | 结果 |
 |---|---|
@@ -165,34 +200,239 @@ CRLF 文件（如 `ir.py`）两者一致，所以当轮没露馅。
 → 477 条可解析 → 476 条走旧路径 → **476/476 键逐位相同、0 条不同**；
 唯一旧实现崩点 `cs_quantile(..., 'linear')` 现可用。
 
-**复核补丁（2026-10-22，外部评估指出）**：`-0.0` 与 `0.0` 在 IR 判等（`==`/hash 均相同）
-但 `repr(-0.0)='-0.0'` ⇒ `CLOSE * -0.0` 与 `CLOSE * 0.0` 键分叉，违反硬不变式。
-已在 `const_semantic_token` 归一（`-0.0 → 0.0`）并补两条断言（v4 不变式 + keys 同键），
-**keys 9 → 10、全量 239 → 240**。
-
 **行为差异清单（三项，均符合预期）**：
 1. 1D 求值遇字符串常量：`ValueError: could not convert string to float` → `DSLParamError: …仅用于 2D 面板语义`
-2. `structural_key` 常量口径（二期）：`True ≡ 1 ≡ 1.0` 统一为 `CONST_1.0`、`-0.0 ≡ 0.0`、str 带引号且不截断；int 常量形如 `CONST_20.0`（原 `CONST_20`）。
-   影响**进程内**结构去重/相似度/频繁子树（不落盘，无迁移成本）；`diversity` 标签同步统一。
-3. 新增 `values.py` 与 7 条用例（v4 K 组 2 + v3 1 + keys 5）；数值/面板/VM 全路径无变化（golden + VM parity 全绿）
+2. `structural_key` 常量口径（二期）：`True ≡ 1 ≡ 1.0` → `CONST_1.0`、`-0.0 ≡ 0.0`、str 带引号不截断、int 形如 `CONST_20.0`。
+   影响**进程内**结构去重/相似度/频繁子树（不落盘，无迁移成本）；`diversity` 标签同步统一
+3. 新增 `values.py` 与 8 条用例（v4 K 组 2 + v3 1 + keys 5）+ 3 条版本独立守卫；数值/面板/VM 全路径无变化（golden + VM parity 全绿）
 
 ---
 
-## 7. 仍待办
+## 8. 消费接口：化繁为简的最后一公里（2026-10-22 补充）
+
+> **结论：v4 核已简化、GP/MCTS 默认路径已简化；未简化的是 `SampleSpace` 的构造入口 ——
+> 它只接受"已解析的 flat_pool"，不接受"声明"。这不是缺一个 facade，是接口的输入类型错了；
+> 正解是让 `SampleSpace` 自己吃声明（`from_scope`），而不是在坏接口外面再套一层。**
+
+### 8.1 已经简化掉的部分
+
+| 维度 | 现状 | 判断 |
+|---|---|---|
+| v4 核 | 13 个非测试模块 / 约 3.6k 行；42 名契约面 = CALLS 18 + EXT 6 + DECLS 18 | 已简化 |
+| 搜索语义 | 采样 / 键族 / 范围链已下沉 `utils/search`，v4 不再装搜索策略 | 已分层 |
+| 默认消费 | `TreeGenConfig()` / `ActionConfig` 裸配置即可运行 | 已简化 |
+| 常量值域 | `values.py` 6 个消费点全部收口（含二期 structural/diversity） | 已闭合 |
+| 版本关系 | v4↔v3 双向零 import，v4↛三个顶层共享件，core 版本中立 | 已隔离 |
+
+所以如果"化繁为简"指 **核内部件少、边界清楚、默认路径能跑**，这部分已经实现。
+
+### 8.2 缺口：接口只认中间产物，不认声明
+
+调用方手里是**声明**（`weights` / `scope` / `variables`），而 `SampleSpace.__init__` 只收
+**解析后的 `functions`（flat_pool）** —— 类型不匹配，于是每个调用方都必须自己跑完整装配：
+
+```python
+sources = v4_sources()
+spec = weights_to_scope_spec(weights, variables=..., sources=sources)
+resolved = resolve_scope(spec, sources=sources)
+flat_pool, category_weights = to_flat_pool(resolved)
+facts = ScopeFacts(functions=set(flat_pool), variables=...)
+space = SampleSpace(flat_pool, facts=facts)
+```
+
+实测两份副本：`gp/v53/config.py:162-185` 与 `mcts/v3/config.py:184-236`。
+两者还不完全同构（GP 用 `to_flat_pool` 保留逐函数权重；MCTS 只取 `set(flatten_functions())`）。
+
+**6 个概念、2 份副本** —— 这就是"消费接口不够规范"的具体形态。
+
+对照 v4 的 `Expression("..." )`：它吃**声明**（字符串）、内部解析；`SampleSpace` 是它的反面 ——
+只吃**中间产物**，把解析责任推给所有调用方。
+
+### 8.3 为什么"加 facade"不是正解
+
+对原 §8.4 方案（`make_sample_space()` + `SampleSpaceBundle`）的评审：
+
+| 问题 | 说明 |
+|---|---|
+| 多一个入口 | `SampleSpace` 仍只吃 flat_pool；下一个消费者仍会绕过 facade 直接用构造函数 |
+| 多一个类型 | `SampleSpaceBundle` 只是为了保住 `resolved` 诊断 —— 这可以直接做成 `SampleSpace` 的属性 |
+| 不消除重复 | 若 GP/MCTS 两个 config 不改调 facade，重复仍在（变成 3 份实现） |
+
+**结论：facade 是"在坏接口外面再套一层好接口"，治标；应直接修 `SampleSpace` 的输入类型。**
+
+### 8.4 正解：`SampleSpace.from_scope()` 吃声明
+
+用法（注意：`natr`/`atr` 需要 `HIGH,LOW`，否则 `ScopeError` —— 原 §8.4 示例即因缺变量而跑不通）：
+
+```python
+from utils.search.sampling import SampleSpace
+
+space = SampleSpace.from_scope(
+    weights={'trend': 30, 'volatility': ({'natr': 3, 'atr': 1}, 20)},
+    variables={'CLOSE', 'HIGH', 'LOW', 'AMOUNT'},
+)
+space.facts               # 事实面（验证闸共用）
+space.resolved.dropped    # 解析诊断不丢
+```
+
+签名（草案）：
+
+```python
+@classmethod
+def from_scope(
+    cls,
+    *,
+    weights=None,                 # 组语法声明；与 scope 二选一
+    scope=None,                   # 显式 ScopeSpec（fields_to_scope_spec 路径用）
+    variables=None,               # 候选变量闭集（注入规则见 8.4.2）
+    blacklist=(),                 # 原语黑名单（仅 weights 路径）
+    auto_narrow=False,            # 变量闭集自动收窄（仅 scope 解析）
+    sources=None,                 # 默认 v4_sources()；维护版可传 v3_sources()
+    allow_diagnostics=False,
+) -> 'SampleSpace': ...
+```
+
+#### 8.4.1 构造规则（唯一实现）
+
+```
+spec = scope                                    if scope  is not None
+     = weights_to_scope_spec(weights, variables=variables,
+                             blacklist=blacklist, sources=sources)
+                                                if weights is not None
+     = default_scope_spec(allow_diagnostics=allow_diagnostics)
+                                                # 两者皆空 = 默认范围（87 原语 / 8 分类）
+
+resolved      = resolve_scope(spec, sources=sources, auto_narrow=auto_narrow)
+flat_pool, cw = to_flat_pool(resolved)
+effective_var = resolved.variables or variables  # tuple 为空即回落；None = 全部
+facts         = ScopeFacts(functions=set(flat_pool), variables=effective_var,
+                           allow_diagnostics=allow_diagnostics)
+space         = cls(flat_pool, facts=facts)
+space.resolved = resolved
+space.category_weights = cw
+```
+
+- `weights` 与 `scope` **同时给 → `ValueError`**（与 `TreeGenConfig` 的互斥口径一致）
+- 两者皆空 → `default_scope_spec()`（实测 87 原语 / 8 分类）
+
+#### 8.4.2 `variables` 注入规则（**GP `var_weights` 在此**）
+
+| 情形 | 生效闭集 | 说明 |
+|---|---|---|
+| `resolved.variables` 非空（scope/weights 声明了变量） | `resolved.variables` | 声明优先，与 GP 现状一致 |
+| `resolved.variables` 为空 + `variables` 传入 | 传入的 `variables` | GP 用 `var_weights` 的**键**、MCTS 用 `var_allowlist` |
+| 两者都为空 | `None` = 全部注册变量 | 与 `SampleSpace()` 现状一致（默认范围无变量收窄） |
+
+**GP `var_weights` 的处理（最容易漏的一点）**：
+- `var_weights` 是**变量权重**（默认 `{v: 1.0 for v in GP_VARIABLES}`），消费方是 `tree_gen`（候选 = `var_weights` 键 ∩ 生效变量集），**不是 `SampleSpace` 的职责**。
+- 因此 `from_scope` 只接收**闭集**，GP 传：
+  ```python
+  variables = set(self.var_allowlist) if self.var_allowlist else set(self.var_weights)
+  ```
+- 变量**权重**仍留在 `TreeGenConfig`（`tree_gen` 读），不迁入 `SampleSpace`；
+  `space.facts.variables` 只保证"可抽样变量不越界"，不表达权重。
+- 生效变量集回读：`self._allowed_variables = {str(v).upper() for v in space.facts.variables}`；
+  这样 GP 原有的"闭集优先、`var_weights` 兜底"语义不变（`config.py:176-180`）。
+
+**MCTS `ActionConfig`**：生效变量集是 `allowed_variables`（**必填非空**，`config.py:212-217` 校验）；
+`var_allowlist` 是**可选**的收窄器（只在声明路径上裁函数集）。因此 `from_scope` 的 `variables` 传
+`self.var_allowlist or set(self.allowed_variables)`；`resolved.variables` 非空时优先
+（与 `ActionConfig.from_scope` 的现有口径一致）。
+附：`ActionConfig.from_scope(resolved, variables=...)` **已存在**（`config.py:128-164`，集合档），
+`SampleSpace.from_scope` 与其同名同风格 —— 命名有先例，不是新造词。
+
+#### 8.4.3 新增属性（命名定案）
+
+| 属性 | 类型 | 直接构造（flat_pool） | `from_scope` | 说明 |
+|---|---|---|---|---|
+| `resolved` | `Optional[ResolvedScope]` | **`None`** | `ResolvedScope` | 没走解析就是 `None`，不造空对象（避免"有对象没数据"的假阳性） |
+| `category_weights` | `Optional[Mapping[str,float]]` | **`None`** | `to_flat_pool` 第二返回值 | 分类权重 |
+| `function_weights` | `Optional[Mapping[str,float]]` | 构造时传 Mapping → 该映射；否则 `None` | 带权重 flat pool | **不用 `space.functions`**：与 `facts.functions`（name→FuncSpec）语义冲突 |
+| `function_names` | `Tuple[str,...]` | 已有 | 同 | 排序快照 |
+| `facts` | `ScopeFacts` | 已有 | 同 | 事实面 |
+
+> 命名结论：权重池叫 **`function_weights`**（等价 GP 的 `_flat_pool`）；
+> `functions` 一词在 v4 已被 `ScopeFacts.functions`（声明对象表）占用，不能复用。
+
+### 8.5 两个 config 收编（按路径写清）
+
+**GP `TreeGenConfig`（1 次调用，三种声明归一）**
+
+```python
+space = SampleSpace.from_scope(
+    weights=self.weights, scope=self.scope,
+    variables=(set(self.var_allowlist) if self.var_allowlist
+               else set(self.var_weights)),      # var_weights 只取键
+    sources=_registry_sources())
+self._resolved = space.resolved
+self._flat_pool = dict(space.function_weights)   # Mapping[str, float]
+self._category_weights = dict(space.category_weights or {})
+self._facts = space.facts
+self._allowed_variables = {str(v).upper() for v in space.facts.variables}
+```
+
+行为不变要点：
+- 声明优先级 `weights > scope > 默认` 由 `from_scope` 承接（GP 不再自己 if/elif）
+- `var_weights` 的**权重**仍由 `tree_gen` 消费（未迁入 space），只有键作为闭集
+- `var_allowlist` 的 `is_valid_variable` 校验仍在 config（`config.py:154-160`）
+
+**MCTS `ActionConfig`（四路径，from_scope 只覆盖前两条）**
+
+| 输入 | 路径 |
+|---|---|
+| `weights` | `SampleSpace.from_scope(weights=..., variables=self.var_allowlist or set(self.allowed_variables), sources=v4_sources())` |
+| `category_weights` / `func_weights` | `SampleSpace.from_scope(scope=fields_to_scope_spec(...), variables=同上, sources=...)` |
+| `allowed_functions` 显式集合（无声明） | 保持 `SampleSpace(set(self.allowed_functions), variables=...)`（不经过 from_scope） |
+| 仅 `var_allowlist`、无范围声明 | `narrow_by_variables(...)` → `SampleSpace(set(kept), variables=...)`（不经过 from_scope） |
+
+行为不变要点：
+- `allowed_functions` 与声明**互斥**（`config.py:176-180` 已有校验），from_scope 只处理声明路径
+- MCTS 不需要 `to_flat_pool` 的权重（只取 `set(flatten_functions())`）→ 用 `space.function_names` 即可
+- `resolved` 仍存 `self._resolved`（报告/一致性核对）
+- `ActionConfig.from_scope(resolved, variables=...)` 已存在（集合档 + 权重忽略告警）；
+  `SampleSpace.from_scope` 只负责产 space，两者不重复：前者产配置，后者产采样空间
+
+### 8.6 顺带的接口规范修正
+
+| 问题 | 现状 | 应改为 |
+|---|---|---|
+| `facts` 给出时，`variables` / `allow_diagnostics` 被**静默忽略** | 仅 docstring 约定 | 显式 `ValueError`（冲突声明不允许静默降级） |
+| `functions` 的 Mapping 值隐式当"权重" | `SampleSpace({'ts_rank': 3.0})` 里 `3.0` 是权重，语义藏在类型里 | 保留兼容，但 `weights=` 升为一等参数并在签名/文档写明 |
+| 直接构造时 `resolved` / `category_weights` 缺省 | 无该属性 | 一律 `None`（不造空 `ResolvedScope`），`from_scope` 才赋值 |
+
+### 8.7 判定与代价
+
+| 问题 | 是否解决 |
+|---|---|
+| v4 核内部件少、边界清晰 | ✅ 已实现 |
+| GP/MCTS 默认路径简单 | ✅ 已实现 |
+| 直接构造 `SampleSpace` 一步完成 | ❌ 当前需 6 步 → **本方案解决** |
+| 调用方需知道的概念数 | **6 → 1**（`SampleSpace`），`weights/scope/variables` 只是参数 |
+| GP `var_weights` 语义 | ✅ 闭集进 space、权重留 tree_gen（§8.4.2） |
+
+实施代价：`sampling.py` +~80 行（`from_scope` + `resolved/category_weights` 属性）；
+GP/MCTS config 各删 ~20 行装配；测试 6 条（weights / scope / 默认 / 二选一冲突 / 诊断可见 /
+`var_weights` 闭集）+ v53 46 / mcts 44 回归确认行为不变。
+现有 `SampleSpace(flat_pool)` 构造**完全不动**（向后兼容，`resolved` 为 `None`）。
+
+---
+
+## 9. 仍待办
 
 | 项 | 说明 | 建议 |
 |---|---|---|
-| ~~二期：`structural_key` / `diversity._label`~~ | ✅ **已完成（2026-10-22）**：两者改调 `const_semantic_token`，`True≡1≡1.0`、`-0.0≡0.0` 同键/同标签，`Const('1')` 与 `Const(1)` 不再相撞；4 位粗化语义保留 | 新增 2 条不变式用例；全量 240 → 242（后续 +3 条版本独立守卫 = **245**） |
-| ~~D1 残留 13 处~~ | ✅ **已完成（2026-10-22）**：13 处 `2026-10-06 波一迁移` 全部改为 `2026-10-07`（提交 `f4cedb4` 实际日期），代码内 0 残留 | 与 `signals/v5/expression.py:5` 口径统一 |
-| ~~D3 残留 1 处~~ | ✅ **已完成**：`signals/AI.md:390` 改为「全部注册原语 + 宏 + 临时注册（权威见 `FUNC_REGISTRY`）」，不再写死数字 | — |
+| **v3 退出路径** | v3 仍服务 5 个消费组：`factor/v6`（4 文件）、`signals/v5`（4）、`utils/llm`（3）、`gp/v52`（9）、`gp/v52b` | 先定"谁最后迁"：signals/v5 → factor/v6 → gp/v52/v52b → 删 v3；否则"两套契约"的维护面会一直存在 |
+| **消费接口 `SampleSpace.from_scope`** | 方案见 §8.4：`SampleSpace` 直接吃 `weights/scope/variables`；GP 1 次调用（var_weights 只取键），MCTS 四路径中两条走 from_scope；当前未实施 | 先落 `from_scope` + 两 config 收编，再谈外部使用；现有 `SampleSpace(flat_pool)` 不动 |
 | **`Const` 构造期校验（可选）** | `Const(None)` 能构造，直到投影期才报错 | 若要"边界即契约"，在 `__post_init__` 拒绝非 4 类值（会引入 TypeError，需拍板） |
+| ~~三个顶层共享件处置~~ | ✅ **已拍板**：保留，但 v4 不得依赖（3 条守卫锁定） | — |
 
 ---
 
-## 8. 结论
+## 10. 结论
 
 - **外部 AI 的 P1 修复成立**：缺陷真实、可达、实现正确；其"只修一个点"的局限由一期补齐。
-- **初版评估是症状级**：C1–C5 逐条打补丁，掩盖了"值域投影无单一出口"的结构问题；v2 已改为根因方案。
-- **一期+二期已落地**：6 个消费点全部收口到 `values.py`，键形/结构键口径统一，245 项回归全绿。
-- **C3 必须维持现状**（`#1.0` 合并 True/1/1.0）——这是 IR 判等的直接推论，不是风格选择。
-- **剩余风险集中在仓库级遗留**：顶层 `surgery.py`（零消费）/ `signature.py`（仅 llm）/ `constraints.py`（维护版）的处置，以及 v3 的退出条件（均需拍板）。
+- **初版评估是症状级**：C1–C5 逐条打补丁，掩盖了"值域投影无单一出口"的结构问题；v2/v3 已改为根因方案。
+- **值域线已闭合**：6 个消费点全部收口到 `values.py`，`True/1/1.0`、`-0.0/0.0`、`'1'/1` 三类判等/碰撞均有测试锁死。
+- **版本线已闭合**：v4 ↔ v3 双向零 import、v4 ↛ 三个顶层件、core 版本中立——从"事实"变成"红线"。
+- **消费接口线尚未闭合，但根因已定位**：不是缺 facade，是 `SampleSpace` 只接受已解析的 flat_pool；方案 = `SampleSpace.from_scope()`（§8.4），调用方概念 6 → 1，GP/MCTS 两份装配副本随之消失。待实施。
+- **剩余结构性事项**：v3 的退出路径（5 个维护消费组），以及可选的 `Const` 构造期校验。
