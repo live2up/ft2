@@ -23,7 +23,8 @@ import numpy as np
 
 from utils.search import FailureCounter
 # [调整] 2026-10-08 去 v3 参照前缀：v4 侧导入名直取原名
-from utils.ast.v4 import Call, walk
+# [调整] 2026-10-22 C 方案：const_data_sites 类型闸接线（见 _constraint_check）。
+from utils.ast.v4 import Call, walk, const_data_sites
 
 from .config import Individual, TreeGenConfig
 from .evaluator import evaluate_individual
@@ -280,16 +281,25 @@ class PopulationManager:
             logger.info("[GP] 种子越界（已豁免，仅记录）: %s", list(outside))
 
     def _constraint_check(self, individual) -> bool:
-        """范围校验（v4 事实面，IR 原生）。
+        """范围校验 + 类型闸（v4 事实面，IR 原生）。
 
         [调整] 2026-10-08 波二：换源 —— v52b 的 `ConstraintManager.check(tree)`
         绑 Python `ast`，喂 IR 会**静默判非法**（其 `SyntaxConstraint` 内部
         `ast.walk(str)` 抛 TypeError 被 try/except 吞 ⇒ 全体个体 -999）。
         v4 `ScopeFacts.violations` 直接吃 IR，返回明确违约清单。
+
+        [新增] 2026-10-22 C 方案清债：补 `const_data_sites` 类型闸——已注册
+        原语/宏的**数据位**不得为裸 Const（求值必炸的废子，如
+        `reg_predict(0.0, CLOSE, 60)`；造树通道 `_random_terminal` 15% 概率
+        产常量可能漏入）。mcts/v3 已在 expand 验证链挂同谓词（M3-02/03），
+        本闸是 GP 侧同族欠债的接线清偿；挂统一验证点（渠道无关），且与
+        范围闸独立（`scope_facts=None` 显式关范围闸时类型闸仍生效，
+        与 mcts/v3 口径一致）。
         """
-        if self.scope_facts is None:
-            return True
-        return not self.scope_facts.violations(individual.tree)
+        if self.scope_facts is not None \
+                and self.scope_facts.violations(individual.tree):
+            return False
+        return not const_data_sites(individual.tree)
 
     def _evaluate(self, individual):
         """两段式评估编排（evaluator(tree)→面板 + fitness.compute(面板)→分数）。"""

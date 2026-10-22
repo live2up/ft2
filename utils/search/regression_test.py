@@ -252,6 +252,63 @@ def test_macro_seeds_parse_and_eval_with_v3():
     assert get_functions(parse_expression('beta(CLOSE, VOLUME, 20)')) == ['beta']
 
 
+# ============================================================
+# 分层守卫（2026-10-22 C 方案：v4 最小核 + search 适配层）
+# ============================================================
+
+def _import_lines(path):
+    import io
+    out = []
+    for i, line in enumerate(io.open(path, encoding='utf-8'), 1):
+        s = line.strip()
+        if s.startswith(('from ', 'import ')) or ' import ' in s:
+            out.append((i, s))
+    return out
+
+
+def test_engines_never_import_constraints_scope_chain():
+    """gp/v53、mcts/v3 不得再 import `utils.ast.constraints`（范围链已迁 search/scope.py；
+    约束器族是维护版 gp/v52·v52b 专属）——防"直取旧家"回流。"""
+    import glob
+    bad = []
+    for pattern in (r'utils/gp/v53/*.py', r'utils/mcts/v3/*.py'):
+        for f in glob.glob(pattern):
+            for i, line in _import_lines(f):
+                if 'utils.ast.constraints' in line or 'utils/ast/constraints' in line:
+                    bad.append(f'{f}:{i} {line}')
+    assert not bad, '主力引擎直取 constraints（范围链旧家）:\n' + '\n'.join(bad)
+
+
+def test_search_adapter_no_engine_reverse_dependency():
+    """search 适配层（scope/sampling/keys/scope_adapter）不得 import 引擎
+    （gp/mcts/factor/signals）——分层方向只能 引擎 → 适配层 → ast。"""
+    import io
+    bad = []
+    for f in ('utils/search/scope.py', 'utils/search/scope_adapter.py',
+              'utils/search/sampling.py', 'utils/search/keys.py'):
+        for i, line in enumerate(io.open(f, encoding='utf-8'), 1):
+            s = line.strip()
+            if not (s.startswith(('from ', 'import '))):
+                continue
+            for eng in ('utils.gp', 'utils.mcts', 'factor.', 'signals.'):
+                if f'import {eng}' in s or f'from {eng}' in s:
+                    bad.append(f'{f}:{i} {s}')
+    assert not bad, 'search 适配层反向依赖引擎:\n' + '\n'.join(bad)
+
+
+def test_v4_kernel_no_search_dependency():
+    """v4 核不得 import utils.search（C4 零外依赖的 C 方案延伸）。"""
+    import glob
+    import io
+    bad = []
+    for f in glob.glob(r'utils/ast/v4/*.py'):
+        for i, line in enumerate(io.open(f, encoding='utf-8'), 1):
+            s = line.strip()
+            if s.startswith(('from ', 'import ')) and 'utils.search' in s:
+                bad.append(f'{f}:{i} {s}')
+    assert not bad, 'v4 核依赖 search 适配层（方向倒置）:\n' + '\n'.join(bad)
+
+
 if __name__ == '__main__':
     fails = 0
     for name, fn in sorted(globals().items()):

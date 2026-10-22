@@ -2,7 +2,22 @@
 
 > AI 助手自动加载。**根据任务领域，按需读取对应模块的 AI.md 以获取最新 API 速查、架构图和参数说明。**
 >
-> **版本：v11 | 更新日期：2026-10-21（factor v61 建成：AST v4 原生评估硬件层，配套 GP v53 / MCTS v3 主力栈；factor v6 转维护）**
+> **版本：v12 | 更新日期：2026-10-22（C 方案落地：AST v4 最小核 + utils/search 适配层——采样/键族/范围链下沉，契约面 42→41）**
+
+> **[C 方案 · 2026-10-22 用户拍板]** 历史债务模式"消费端缺什么 → v4 临时加出口"
+> （契约面 69→48→42 两度收窄史；且 gp/v53 经 constraints 缺省锚间接依赖 v3 registry）
+> 按方案 C 一步到位重构。**分层尺子 = 只装"与 IR 表示层同变化轴"的件**：
+> - **v4 核**：解析/投影（`parse_expression`/`expr_str`/`expand_macro`）、求值
+>   （`eval_panel`）、结构事实（`walk`/`depth`/`node_count`/`same`）、手术
+>   （`get`/`sites`/`param_sites`/`const_data_sites`/`replace`/`simplify`）、
+>   造树（`make_var`/`make_const`）、`ScopeFacts`/`Expression` + 声明面
+>   （IR 五型/算子词汇/`OPERATORS`/`py_scalar`/`Slot`/错误族）。
+> - **search 适配层**：`sampling.py`（`SampleSpace`——D7 再翻转）、`keys.py`
+>   （键族统一收拢）、`scope.py`（范围链，`RegistrySources` 注入式无锚）、
+>   `scope_adapter.py`（双生子合并 + `v4_sources`/`v3_sources` 版本锚工厂）。
+> - 顺带清偿：mcts 挂账①（diversity IR 化）②（orchestrator 私有名）、
+>   gp/v53 `_OP_ARITY` 双源与 `const_data_sites` 欠接线、v4 `FUNC_REGISTRY` 别名。
+> - 设计稿：`docs/plans/2026-10-22-ast-v4-kernel-search-adapter-design.md`。
 
 ## 按需读取规则
 
@@ -151,26 +166,43 @@ from utils.search import orchestrator  # relay() GP↔MCTS 互喂种子
 # ── DSL 基础设施（消费端一律经 utils.ast.v4 顶层 — 主力版本契约面） ──
 from utils.ast.v4 import (
     parse_expression, eval_panel, register_function, register_variable,
-    register_macro, Expression, SampleSpace, ScopeFacts,
+    register_macro, Expression, ScopeFacts, expr_str,
+    get, sites, param_sites, replace, simplify,   # 手术面（留核）
 )
 # 维护版（仅供既有 v3 消费端，新代码勿用）：
 # from utils.ast.v3 import parse_expression, eval_panel, AstExpression, SearchSpace
+
+# ── 搜索适配层（2026-10-22 C 方案：采样/键族/范围链迁 utils.search） ──
+from utils.search.sampling import SampleSpace, slot_const      # 采样（D7 再翻转）
+from utils.search.keys import (canonical_key, subtree_keys,     # 键族统一收拢
+                               structural_key, structural_subtree_keys)
+from utils.search.scope import (ScopeSpec, CategoryScope, PrimitiveScope,  # 范围链
+                                resolve_scope, weights_to_scope_spec,
+                                fields_to_scope_spec, narrow_by_variables,
+                                RegistrySources)
+from utils.search.scope_adapter import (v4_sources, v3_sources,           # 版本锚工厂
+                                        default_scope_spec, to_flat_pool)
 
 # ── Notebook 报告 ──
 from notebook import Notebook
 ```
 
-> **v3 → v4 契约面对照（v8 起 v4 为主力契约面）**：`utils/ast/v4` **不导出 `SearchSpace`**
-> —— 采样**未**按原 D7=① 逐出引擎，而是落 `v4/space.py` 的 **`SampleSpace`**（用户
-> 2026-10-08 拍板改写，偏离登记见 `utils/ast/v4/AI.md` §12）。故 v4 的写法是：
+> **v3 → v4 契约面对照（2026-10-22 C 方案后）**：`utils/ast/v4` **不导出 `SearchSpace`
+> 也不导出 `SampleSpace`** —— 采样层与键族已下沉 `utils/search`（`sampling.py` /
+> `keys.py`），范围链在 `search/scope.py`（`RegistrySources` 注入式、无缺省锚）。
+> 故 v4 的写法是：
 > ```python
-> from utils.ast.v4 import (SampleSpace, ScopeFacts, Expression, parse_expression,
->                           eval_panel, expr_str, sites, param_sites, get, replace, ...)
+> from utils.ast.v4 import (ScopeFacts, Expression, parse_expression,
+>                           eval_panel, expr_str, sites, param_sites, get,
+>                           replace, simplify, OPERATORS, py_scalar, Slot, ...)
 > ```
-> 事实面 = `ScopeFacts`（`arity` / `slots` / `data_args` / `siblings` / `check` / `check_call` / `violations`）
-> ＋ 采样面 `SampleSpace`。完整出口名单见 `utils/ast/v4/__init__.py` 的
-> `CONTRACT_CALLS` / `CONTRACT_DECLS`（守卫测试锁定，增删皆红），手册见 `utils/ast/v4/AI.md`。
-> 照旧例写 `from utils.ast.v4 import ... SearchSpace` 会 `ImportError`。
+> 核 = 解析/投影 + 求值 + 手术 + IR/声明事实（`ScopeFacts` / `OPERATORS` /
+> 算子词汇）；搜索系件走 `utils.search`。完整出口名单见 `utils/ast/v4/__init__.py`
+> 的 `CONTRACT_CALLS`(18) / `CONTRACT_EXTENSIONS`(6) / `CONTRACT_DECLS`(17)
+> （守卫测试锁定，增删皆红），手册见 `utils/ast/v4/AI.md`。
+> 照旧例写 `from utils.ast.v4 import ... SearchSpace / SampleSpace` 会 `ImportError`。
+> 分层守卫：`utils/search/regression_test.py`（引擎不直取 constraints /
+> 适配层不反依赖引擎 / v4 核不依赖 search，三条）。
 
 ## 数据约定
 
@@ -197,7 +229,7 @@ from notebook import Notebook
   - 原语声明改 `utils/ast/core/declarations.py`（版本中立），**不要**直接写进 v2 或 v3 的注册代码
   - **禁止**做运行时别名解析（保留任何后门都会让"减少调用面"落空）；**新增原语时禁止再注册旧名兼容别名**
 - **搜索范围：一份声明、两档表达、双道闸**（2026-09-14，契约7 见 `utils/search/规范架构.md` §8）
-  - 范围统一用 `ScopeSpec`（`utils/ast/constraints.py`，零引擎依赖）：**分类 → 细分原语** 两层；两种形态——分层式（`categories=`）与扁平式（原语列表，分类自动归属）；**权重可省略**（省略即集合档，供 MCTS 等非概率引擎消费）
+  - 范围统一用 `ScopeSpec`（`utils/search/scope.py`，零引擎依赖 · RegistrySources 注入式；2026-10-22 自 `utils/ast/constraints.py` 迁出）：**分类 → 细分原语** 两层；两种形态——分层式（`categories=`）与扁平式（原语列表，分类自动归属）；**权重可省略**（省略即集合档，供 MCTS 等非概率引擎消费）
   - **物理约束优先（原则 V）**：变量闭集声明（`var_allowlist`）⇒ 自动剔除变量需求越界的原语；被剔除项若属"用户显式聚焦"⇒ **报错**（冲突不静默）；剔除必须可见（`ResolvedScope.dropped`）
   - **双道闸**：同一范围同时喂生成侧（GP 两级按权重采样 / MCTS 展平集合）与验证侧（`SyntaxConstraint` 硬拒绝越界）；种子/motif **豁免但必须记录**
   - 搜索空间类参数必须有**安全默认**（裸配置即可运行且不含诊断类）；"必须显式"只留给无法给出合理默认的参数（如 `evaluator`/`fitness`）
@@ -297,7 +329,7 @@ from utils.gp.v53.engine import GPEngineV53
 from utils.ast.v4.parse import parse_expression
 ```
 
-**AST 版本边界（2026-10-08 v8 更新）**：AST 引擎消费端**一律经 `utils.ast.v4` 顶层**导入——`v4/__init__.py` 是**主力版本契约面**（`CONTRACT_CALLS`/`CONTRACT_DECLS` 共 47 名，守卫测试锁定，增删皆红），`v4/<子模块>`（ir / parse / printer / surgery / registry / signature / compile / expression / space）属内部实现，随版本变动。**v3 转入维护**：`v3/__init__.py` 作为**维护版契约面**仅供既有消费端继续使用（见上方「AST 引擎状态」）。
+**AST 版本边界（2026-10-22 C 方案更新）**：AST 引擎消费端**一律经 `utils.ast.v4` 顶层**导入——`v4/__init__.py` 是**主力版本契约面**（`CONTRACT_CALLS` 18 + `CONTRACT_EXTENSIONS` 6 + `CONTRACT_DECLS` 17 = 41 名，守卫测试锁定，增删皆红）；搜索系能力（采样/键族/范围链）经 `utils.search` 适配层。`v4/<子模块>`（ir / parse / printer / surgery / declarations / registry / facts / compile / expression / panel_vm）属内部实现，随版本变动。〔`signature.py` / `space.py` 已于 2026-10-22 删除——内容迁 `search/keys.py` / `search/sampling.py`〕**v3 转入维护**：`v3/__init__.py` 作为**维护版契约面**仅供既有消费端继续使用（见上方「AST 引擎状态」）。
 唯一例外：需触碰**私有件**的内部测试，可走子模块路径。
 〔2026-10-08 v8 用户拍板翻回"v4 主力 / v3 维护"——同日早些曾因 v4 零消费端翻转为 v3 主力；现前置（消费面 + 首个消费端 gp/v53）已全部就位。〕
 **新代码不得再 import v2**；`v2` 已冻结，其顶层路径仅供尚未迁移的旧消费端（`gp/v5`·`gp/v51`·`gp/v6`·`mcts/v1`·`mcts/v2`·`factor/v5`）继续使用。
@@ -305,14 +337,16 @@ from utils.ast.v4.parse import parse_expression
 
 ```python
 # 好 — 顶层版本契约面（切下一代只改此处一处）
-from utils.ast.v4 import parse_expression, eval_panel, SampleSpace
+from utils.ast.v4 import parse_expression, eval_panel, ScopeFacts
+# 好 — 搜索系能力走 search 适配层
+from utils.search.sampling import SampleSpace
+from utils.search.keys import canonical_key
 
 # 坏 — 子模块深路径（内部实现的物理布局）
 from utils.ast.v4.parse import parse_expression
 
-# 坏 — 新代码 import 维护版 v3 或冻结的 v2
+# 坏 — 新代码 import 维护版 v3（v2 已删除）
 from utils.ast.v3 import parse_expression
-from utils.ast.v2 import parse_expression
 ```
 
 ### 7. 声明解读权归引擎（2026-10-04 定；2026-10-08 v8 起 v4 为主力消费面，v3 对应面留作维护版参照）
@@ -330,10 +364,10 @@ from utils.ast.v2 import parse_expression
 
 手术面同理：改树用 `v3/node_ops`（`sites` / `param_sites` / `replace` / `simplify`），**不要** import `utils/ast/surgery.py` 的私有名（那是旧消费端过渡件，见 `utils/ast/AI.md`）。
 
-> **v4 对应面（2026-10-08 v8：v4 已为主力）**：采样面 = **`SampleSpace`**（`v4/space.py`，六出口同名：`build_call` / `sample_params` / `resample_slot` / `sample_function` / `siblings`，`check` / `violations` / `check_call` 委托 `ScopeFacts`；**用户拍板落 v4 内**，偏离原 D7=① 的登记见 `v4/AI.md` §12）；事实面 = `ScopeFacts`（无采样、无 rng）；手术面 = `v4/surgery.py`（`get` / `sites` / `param_sites` / `replace` / `swap` / `prune` / `mask` / `simplify`）——**纯函数 + 路径寻址，返回新树**（v3 是就地改、返回 bool）。
+> **v4 对应面（2026-10-22 C 方案）**：采样面 = **`SampleSpace`**（`utils/search/sampling.py`，六出口同名：`build_call` / `sample_params` / `resample_slot` / `sample_function` / `siblings`，`check` / `violations` / `check_call` 委托 `ScopeFacts`；**D7 再翻转**——原 2026-10-08 拍板落 v4 内，现已按"搜索语义归 search 层"归位，偏离登记见 `v4/AI.md` §12）；键族 = `utils/search/keys.py`；范围链 = `utils/search/scope.py` + `scope_adapter.py`；事实面 = `ScopeFacts`（无采样、无 rng）；手术面 = `v4/surgery.py`（`get` / `sites` / `param_sites` / `const_data_sites` / `replace` / `simplify`；`mask` 出契约面、函数留子模块）——**纯函数 + 路径寻址，返回新树**（v3 是就地改、返回 bool）。
 > 上表的 `SearchSpace` 六出口 + `v3/node_ops` 转为**维护版 v3 消费端的有效口径**；新代码一律按 v4 对应面写（迁移对照亦见 `v4/AI.md`）。
 
-**`sample_call` 的 rng 消耗顺序是 v3 维护版的兼容基线**（`data_vars`不耗rng → 数据子树 → 标量槽），与旧 `gp/v51/tree_gen.py:_build_call_args` 逐行一致 —— 维护期内改它等同破坏 v3 / `gp/v52b` 的同 seed 复现，属破坏性变更。**v4 `SampleSpace.sample_call` 已声明断代**（新基线固定于 `v4/space.py` 文件头与 `v4/AI.md` §13），两侧互不挂钩。
+**`sample_call` 的 rng 消耗顺序是 v3 维护版的兼容基线**（`data_vars`不耗rng → 数据子树 → 标量槽），与旧 `gp/v51/tree_gen.py:_build_call_args` 逐行一致 —— 维护期内改它等同破坏 v3 / `gp/v52b` 的同 seed 复现，属破坏性变更。**`SampleSpace.sample_call` 已声明断代**（新基线随迁固定于 `utils/search/sampling.py` 文件头与 `v4/AI.md` §13，**模块搬家未改逻辑**），两侧互不挂钩。
 
 ### 6. 调用链不超过 2 层
 

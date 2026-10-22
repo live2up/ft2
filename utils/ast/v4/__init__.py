@@ -33,6 +33,24 @@ utils/ast/v4 — 编译式 DSL 引擎（自有 IR · ast 退化为前端实现�
 v2 冻结不动；v3 停更转维护（消费端零迁移 ⇒ 无三轨外部负担）。
 
 ────────────────────────────────────────────────────────────────────────────
+[调整] 2026-10-22 C 方案（用户拍板，设计稿 docs/plans/2026-10-22-ast-v4-kernel-search-adapter-design.md）：
+
+  **v4 最小核 + search 适配层**。分层尺子：只装"与 IR 表示层同变化轴"的件
+  （IR 变了它必须跟着变的留核；只有搜索引擎消费、随搜索策略演进的下沉）。
+  背景：历史模式"消费端缺什么 → v4 临时加出口"使契约面被动膨胀
+  （69→48→42 两度收窄史），根因 = v4 唯一出口承受全部消费端演进压力。
+
+  · 迁出 `utils/search`：采样层（SampleSpace/slot_const，对 10-08 D7 改写的
+    **再翻转**）、签名键族（canonical_key/subtree_keys，与 mcts structural
+    族统一收拢）、范围链（ScopeSpec 族自 constraints.py，RegistrySources
+    注入化——消灭 gp/v53 经缺省锚依赖 v3 registry 的架构倒挂）。
+  · 上契约面：expand_macro（CALLS，宏语义唯一出口）+ OPERATORS / py_scalar /
+    Slot（DECLS，事实面）。
+  · 出契约面：mask（生产零消费，留 surgery 子模块）。
+  · 契约面 = CALLS 18 + EXTENSIONS 6 + DECLS 17 = 41 名（守卫测试锁定）。
+
+  下方 2026-10-08 波一记录保留作历史（其"采样落 v4 内"已被本次再翻转）。
+────────────────────────────────────────────────────────────────────────────
 [新增] 2026-10-08 gpv53 波一（用户拍板）三处改动，详见 `v4/AI.md`：
 
   1) **采样层落 v4 内**（`space.py` / `SampleSpace`）—— 改写原方案 **D7=①**

@@ -1,6 +1,11 @@
-# utils/ast/v4 — 消费手册（主线引擎 · frozen IR · 原生采样）
+# utils/ast/v4 — 消费手册（主线引擎 · frozen IR · v4 最小核）
 
-> **版本 v4 | 更新 2026-10-08（gpv53 波一）**
+> **版本 v4 | 更新 2026-10-22（C 方案：v4 最小核 + search 适配层）**
+> **[调整] 2026-10-22 C 方案**：采样层（`SampleSpace`）、签名键族
+> （`canonical_key` / `subtree_keys`）、范围链（`ScopeSpec` 族）已迁
+> `utils/search/`（`sampling.py` / `keys.py` / `scope.py` + `scope_adapter.py`）。
+> v4 只保留"与 IR 表示层同变化轴"的件：解析 / 投影 / 求值 / 手术 / IR 事实。
+> **本文中标 [迁出] 的段落保留作历史，实际入口以迁出后的新址为准。**
 > 本文是 **v4 的消费面手册**。目录级导航（三轨边界 / surgery.py 缺口 / 版本路由）见
 > `../AI.md`；v2 手册见 `../v2/AI.md`。
 > 行为一律以本目录当前代码为准；**本文不写死计数**（原语数 / 出口名数）——
@@ -16,15 +21,16 @@
 | 定位 | 冻结保留（parity 红线） | parity 锚（停更转维护） | **主线** |
 | 树类型 | `ast.Expression` | `ast.Expression` | **自有 frozen IR**（`Var/Const/Call/Hole`） |
 | 手术 | `surgery.py` 私有名 | `v3/node_ops.py`（就地改，返回 bool） | **`v4/surgery.py`**（纯函数 + 路径寻址，返回新树） |
-| 声明 | `FunctionSpec` 可变 | frozen dataclass + `SearchSpace` 六出口 | frozen dataclass + `ScopeFacts` + **`SampleSpace`** |
+| 声明 | `FunctionSpec` 可变 | frozen dataclass + `SearchSpace` 六出口 | frozen dataclass + **`ScopeFacts`**（采样已迁 search，见 §6） |
 
 - **新代码一律经顶层**：`from utils.ast.v4 import ...`（`v4/<子模块>` 属内部实现，随版本变动）。
 - **v2 不触碰**（含注释）；**v3 不动**（parity 锚）。
 - `core/`（`utils/ast/core`）是版本中立资产层（numba 内核 + 原语声明数据 + 宏数据）：
   **引擎可换代，原语不换代**。新增原语改 `core/declarations.py`，对 v3/v4 同时生效。
 - v4 硬边界 **C4 零外依赖**：v4 只 import `utils/ast/core` + 包内，**不 import**
-  `utils/ast/constraints.py` / `signature.py` / `surgery.py`（同级顶层件），
-  也不 import gp/mcts/factor/signals/search。
+  同级顶层件（`constraints.py` 等），也不 import gp/mcts/factor/signals/search
+  （分层守卫 `utils/search/regression_test.py::test_v4_kernel_no_search_dependency`
+  锁定反方向）。〔2026-10-22：`signature.py` / `space.py` 已删除——内容迁 search〕
 
 ---
 
@@ -35,9 +41,19 @@
 
 | 表 | 语义 | 带宽约束 |
 |---|---|---|
-| `CONTRACT_CALLS` | **引擎消费面**：gp/v53 / mcts/v3 / factor/v61 / utils/search 直接调用 | 22（守卫带宽 26±4） |
+| `CONTRACT_CALLS` | **引擎消费面**：gp/v53 / mcts/v3 / factor/v61 / utils/search 直接调用 | **18（C 方案核，守卫带宽 14~22）** |
 | `CONTRACT_EXTENSIONS` | **公共扩展面**：`register_*` / `unregister_*`（外部注册，非引擎依赖） | 6（固定） |
-| `CONTRACT_DECLS` | **声明面**：IR 数据类型 + **算子名词汇** + 错误基类 | 随声明/算子词汇演进，不入带宽统计 |
+| `CONTRACT_DECLS` | **声明面**：IR 数据类型 + **算子词汇/元数据**（`OPERATORS`）+ 值域事实（`py_scalar`）+ 槽类型（`Slot`）+ 错误基类 | 随声明/算子词汇演进，不入带宽统计 |
+
+> **[调整] 2026-10-22 C 方案（契约面 42 → 41）**：
+> · 出：`canonical_key` / `subtree_keys`（→ `search/keys.py`）、
+>   `SampleSpace` / `slot_const`（→ `search/sampling.py`）、`mask`
+>   （生产零消费，函数留 `surgery` 子模块）。
+> · 入：`expand_macro`（CALLS——宏语义唯一出口，键族跨包消费）、
+>   `OPERATORS` / `py_scalar` / `Slot`（DECLS——事实面：算子元数 /
+>   IR 值域归一 / 槽声明类型，灭 `gp/v53/ops._OP_ARITY` 硬编码双源）。
+> · 分层尺子：**只装"与 IR 表示层同变化轴"的件**——IR 变了必须跟着变的留核；
+>   只有搜索引擎消费、随搜索策略演进的下沉 `utils/search`。
 
 > **两处"首个真实消费端"补入**（2026-10-08，gp/v53 波二 —— 判据 = 方案 §7 R-d
 > "每个能力绑定一个真实消费方才启用"）：
@@ -83,7 +99,9 @@ from utils.ast.v4.compile import cross_sectional_rank, compile_expr   # 编译�
 
 ```python
 import sys; sys.path.insert(0, r'd:\01-Doc\Quant\ft2')
-from utils.ast.v4 import Expression, eval_panel, SampleSpace, make_var
+from utils.ast.v4 import Expression, eval_panel, make_var
+from utils.search.sampling import SampleSpace      # [迁出] 采样在 search 适配层
+from utils.search.keys import canonical_key        # [迁出] 键族同址
 import random
 
 data = {'CLOSE': ..., 'VOLUME': ...}          # {变量: ndarray}，2D=(T,N) 面板
@@ -93,11 +111,12 @@ f = Expression('cs_rank(ts_roc(CLOSE, 20))')
 panel = f.evaluate_panel(data, ranked=True)    # 2D 面板（cs_* 需 2D）
 series = Expression('ts_mean(CLOSE, 20)').evaluate(data)   # 1D 单品种
 
-# ── 造树 / 采样（GP v53 / MCTS v3 共用）──
+# ── 造树 / 采样（GP v53 / MCTS v3 共用；2026-10-22 起 import 自 search）──
 sp = SampleSpace({'ts_rank': 3.0, 'ts_mean': 1.0}, variables={'CLOSE', 'VOLUME'})
 rng = random.Random(42)
 call = sp.build_call('ts_rank', rng, subtree=lambda: make_var('VOLUME'))
 print(call)                                    # Call(name='ts_rank', args=(...))
+print(canonical_key(call))                     # 精确签名键（v4 键形）
 ```
 
 ---
@@ -229,7 +248,9 @@ frozen 子树共享只发生在**对象层面** ⇒ 内存可 DAG、**值层面�
 
 ---
 
-## 6. 采样层 `SampleSpace`（v4 内新增，GP v53 / MCTS v3 共用）
+## 6. 采样层 `SampleSpace`〔[迁出] 2026-10-22 → `utils/search/sampling.py`〕
+
+> **[迁出] 2026-10-22 C 方案**：本节描述的 v4 `space.py` 已删除，`SampleSpace` / `slot_const` 现位于 `utils/search/sampling.py`（实现原样、rng 消耗顺序基线不变——模块搬家不改逻辑；gp/v53 回归 46 项锁定同 seed 复现）。这是对 2026-10-08 D7 改写的**再翻转**；下文保留作历史。
 
 ```python
 SampleSpace(functions, *, variables=None, facts=None, allow_diagnostics=False)
@@ -306,7 +327,7 @@ SampleSpace(functions, *, variables=None, facts=None, allow_diagnostics=False)
 
 ---
 
-## 8. 签名
+## 8. 签名〔[迁出] 2026-10-22 → `utils/search/keys.py`（canonical_key / subtree_keys + mcts structural 族统一收拢）〕
 
 - `canonical_key(node) -> str`：宏先展开、`Var` 大写、`Const` 按 float、
   `Call` 为 `name(k1,k2)`，`COMMUTATIVE_OPS`（add/mul/eq/ne/and/or）先排序。
@@ -385,7 +406,7 @@ ScopeFacts(functions=None, variables=None, allow_diagnostics=False)
 
 ---
 
-## 11. 范围解析不在 v4
+## 11. 范围解析不在 v4〔2026-10-22：范围链 → `utils/search/scope.py`（RegistrySources 注入式，无锚）+ `scope_adapter.py`（v4_sources 工厂）〕
 
 `ScopeSpec` / `resolve_scope` / `weights_to_scope_spec` / `ConstraintManager`
 在 `utils/ast/constraints.py`（**跨版本共用件，默认锚仍是 v2 事实源**）。
@@ -407,7 +428,7 @@ resolved = resolve_scope(spec, func_registry=CALLABLES,
 
 ---
 
-## 12. 决策偏离登记（原方案 D7=① 被改写）
+## 12. 决策偏离登记（原方案 D7=① 被改写）〔2026-10-22 再翻转：采样已回迁 `utils/search/sampling.py`，本节保留作历史〕
 
 - **原方案**：D7=① —— 事实留引擎（`ScopeFacts`）、**采样策略逐出引擎**落
   `utils/search`（配套 Y2：采样器直读 `core` 声明）。

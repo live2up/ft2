@@ -146,15 +146,20 @@ def _run_engine(engine_spec: EngineSpec, evaluator, fitness,
 
 
 def _expr_to_sig(expr: str) -> str:
-    """表达式 → 结构签名（与 GP/MCTS 注册时所用的 canonicalize key 对齐）。
+    """表达式 → 结构签名（v4 canonical_key，与主力引擎注册键同源）。
 
-    [新增] 2026-08-25 P0-C: 用 ast.parse + surgery._canonicalize_key（纯 stdlib，
-    不依赖 utils.ast.v2/numba），保证 orchestrator 保持纯格式层。
+    [调整] 2026-10-22 C 方案（P2-20 同族缺口清偿）：原取
+    `utils.ast.surgery._canonicalize_key`（顶层 surgery **私有名**，v2 谱系
+    键形 `(Add:k1|k2)`）——跨包直取私有名 + 与主力引擎（gp/v53、mcts/v3
+    的 v4 canonical_key）键形不互通。现改 v4 parse + 同包 keys.canonical_key
+    （函数内延迟 import 不变，包纪律不受影响）。
+    断代声明：relay 种子签名键形切换（v2 谱系 → v4），与历史 archive 记录
+    不互通（进程内运行，无落盘迁移成本）。
     """
-    import ast as _ast
-    from utils.ast.surgery import _canonicalize_key
     try:
-        return _canonicalize_key(_ast.parse(expr, mode='eval'))
+        from utils.ast.v4 import parse_expression
+        from .keys import canonical_key
+        return canonical_key(parse_expression(expr))
     except Exception:
         return expr  # 非法表达式兜底：用字符串本身
 

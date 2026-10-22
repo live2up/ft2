@@ -13,9 +13,22 @@ utils/search/ — 规范架构的公共契约实现（契约1-6）
   report.py         契约2: SearchReport 统一输出
   evaluator.py      契约3: 评估管道协议（tree → 面板 → 分数）
   llm_interface.py  契约4: LLMProvider 协议 + LLM 输出解析 + FeedbackSpec
-  diversity.py      契约5: 多样性度量（Structural/Value/TreeEdit）
+  diversity.py      契约5: 多样性度量（Structural/Value/TreeEdit；2026-10-22 IR 化）
   archive.py        契约6: ExpressionRecord 表达式记录 + ExpressionArchive 归档协议
   orchestrator.py   编排层（非契约）: relay() 实现 GP↔MCTS 互喂种子，延迟 import 引擎
+
+**ast 适配层**（2026-10-22 C 方案，v4 最小核的下沉件；不在本文件顶层 import）:
+  scope.py          范围链（契约7 ScopeSpec 族）自 utils/ast/constraints.py 迁入，
+                    **RegistrySources 注入式（无缺省锚）**——零 ast / 零引擎依赖
+  scope_adapter.py  双生子合并（gp/v53 + mcts/v3 的 default_scope_spec / to_flat_pool）
+                    + 版本锚工厂 v4_sources() / v3_sources()
+  sampling.py       SampleSpace / slot_const 自 utils/ast/v4/space.py 迁入（D7 再翻转）
+  keys.py           键族统一收拢：canonical_key / subtree_keys（自 v4/signature.py）
+                    + structural_key / structural_subtree_keys（自 mcts/v3/ops.py）
+
+  〔为什么不上本文件 `__all__`〕sampling / keys 顶层 import utils.ast.v4——
+  上了会破坏"import utils.search 不触发引擎"的包纪律；消费端直取子模块
+  （`from utils.search.sampling import SampleSpace`）。
 
 接入约定:
   各内核（GP/MCTS/LLM/空间工程师）通过本包消费种子、产出报告、复用评估

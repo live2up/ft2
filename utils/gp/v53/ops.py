@@ -24,7 +24,7 @@ from typing import Callable, List, Optional, Tuple
 
 from utils.ast.v4 import (
     Node, Var, Const, Call,
-    BINOP_NAMES, UNARY_NAMES, CMP_NAMES, BOOL_NAMES, IF_NAME,
+    BINOP_NAMES, UNARY_NAMES, CMP_NAMES, BOOL_NAMES, IF_NAME, OPERATORS,
     # [调整] 2026-10-08 去 v3 参照前缀：v4 侧导入名直取原名
     get, sites, make_const, make_var,
 )
@@ -46,16 +46,13 @@ _PREDICATE_OPS = frozenset(BOOL_NAMES) | frozenset(CMP_NAMES)
 #:   `values` 列表一一对应：`a and b and c` → `__op_and(a, b, c)`，见
 #:   `parse._lower` 与 `compile._build` 的 minimum/maximum 归约）——
 #:   首版误记为"二元嵌套"，会拒绝合法的三元以上布尔调用。
-_OP_ARITY = {}
-for _n in BINOP_NAMES:
-    _OP_ARITY[_n] = (2, 2)
-for _n in UNARY_NAMES:
-    _OP_ARITY[_n] = (1, 1)
-for _n in CMP_NAMES:
-    _OP_ARITY[_n] = (2, 2)
-for _n in BOOL_NAMES:
-    _OP_ARITY[_n] = (2, None)          # 变长（≥2）
-_OP_ARITY[IF_NAME] = (3, 3)
+#: [调整] 2026-10-22 C 方案：改读 v4 契约面 `OPERATORS`（OpSpec.arity）——
+#:   原硬编码循环是双源点（v4 新增算子/改元数时本表需人肉同步，静默失配）。
+#:   口径映射：`arity == -1`（n 元布尔）→ 变长 `(2, None)`。
+_OP_ARITY = {
+    name: ((2, None) if spec.arity == -1 else (spec.arity, spec.arity))
+    for name, spec in OPERATORS.items()
+}
 
 
 # ── 常用算子的**具名引用**（一律指向 v4 契约面发布的元组，不写字面量副本）──

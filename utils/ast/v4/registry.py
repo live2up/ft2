@@ -53,7 +53,7 @@ from utils.ast.core import (
 
 __all__ = [
     'Slot', 'FuncSpec', 'VarSpec',
-    'CALLABLES', 'FUNC_REGISTRY', 'FUNC_CATEGORIES', 'MACROS',
+    'CALLABLES', 'FUNC_CATEGORIES', 'MACROS',
     'by_category', 'list_macros', 'is_cross_sectional',
     'VALID_FUNC_CATEGORIES', 'SAFE_CONSTANTS', 'valid_var_prefixes',
     'is_valid_variable', 'get_var_category',
@@ -143,8 +143,8 @@ class FuncSpec:
 CALLABLES: Dict[str, FuncSpec] = {}
 _VAR_REGISTRY: Dict[str, VarSpec] = {}
 
-# 兼容别名（阶段 3 消费端迁移后硬删除，同 v3 TODO）
-FUNC_REGISTRY = CALLABLES
+# [删除] 2026-10-22 C 方案：`FUNC_REGISTRY = CALLABLES` 兼容别名硬删除——
+#   全库零消费方（grep 实测；v3 侧同名别名属维护版、不在本文件范围）。
 
 
 class _DerivedNameMap(Mapping):

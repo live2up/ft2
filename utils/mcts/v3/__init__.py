@@ -37,31 +37,38 @@ utils/mcts/v3/ — MCTS 搜索引擎 v3（**ast v4 原生**；MCTS 主力）
     · expr_str = 展示 / 日志 / 落盘，**不作任何去重键**。
 
 ── 依赖纪律 ──────────────────────────────────────────────────────────
-  · 一律经 `utils.ast.v4` 顶层契约面取名（parse_expression / sites /
-    get / replace / simplify / canonical_key / expr_str / SampleSpace /
-    ScopeFacts / slot_const / make_var / walk / depth / node_count…）；
-    范围解析经 `utils.ast.constraints`（零 ast 依赖链）+ `utils.ast.core`。
-  · 唯一例外：`Hole` / `COMMUTATIVE_OPS` 自 `utils.ast.v4.ir` 子模块直取
-    ——两者不在 CONTRACT_CALLS/CONTRACT_DECLS 名单，而 v4 顶层 docstring
-    明示该路径 sanctioned（"被移出 __all__ 的名字仍在子模块可直接
-    import（如 from utils.ast.v4.ir import Hole）"）。
+  · 表示层能力一律经 `utils.ast.v4` 顶层契约面取名（parse_expression /
+    sites / get / replace / simplify / expr_str / ScopeFacts / make_var /
+    walk / depth / node_count / const_data_sites…）；
+  · 搜索系能力经 `utils.search` 适配层（2026-10-22 C 方案）：
+    采样 = `search/sampling.SampleSpace`；键族 = `search/keys.py`
+    （canonical_key 精确键 + structural 族结构键，统一收拢点）；
+    范围链 = `search/scope.py`（RegistrySources 注入式，无锚）+
+    `search/scope_adapter.py`（v4_sources 工厂 + default_scope_spec /
+    to_flat_pool 装配辅助，本包 scope_adapter.py 已删——双生子合并）。
   · **不依赖**：v2 引擎、`utils/ast/surgery.py` 私有名（P2-20 在 v3 侧
     结构性消失——全部走 v4 公共手术面）、`utils/ast/signature.py`（绑
-    Python ast 的 SubtreeHasher 族，v3 内 IR 重建）。
+    Python ast 的 SubtreeHasher 族，已由 search/keys.py 的 IR 版取代）、
+    `utils/ast/constraints.py`（范围链已迁 search/scope.py；约束器族是
+    维护版专属，分层守卫锁定）。
 
 ── 模块分工 ──────────────────────────────────────────────────────────
-  config        EngineConfig / ActionConfig（契约7 范围链 + facts/space 装配缝）
-  scope_adapter default_scope_spec / to_flat_pool（范围声明 → 平铺池）
-  ops           IR 位点辅助（只做构造/位点筛选，不含策略）+ 结构同构键
+  config        EngineConfig / ActionConfig（范围链经 search/scope.py +
+                facts/space 装配缝；2026-10-22 起范围链直取 search 适配层）
+  ops           IR 位点辅助（只做构造/位点筛选，不含策略）
+                〔2026-10-22：结构同构键已迁 search/keys.py 统一收拢〕
   node          MCTSNode（tree = v4 IR Node；is_partial 含洞标记）
   selection     UCB 族（自 v2 原样搬）+ prior_fn 先验挂点
   actions       Action/ActionSpace 协议 + ActionContext + 7 动作组件 + 注册表
   tree          MCTSTree（select/expand/backprop；expand 查重/闸/回避）
   cache         FitnessCache 协议 + SimpleFitnessCache
-  tracking      BestTracker + 结构签名组件（structural_key / IR 多样性）
+  tracking      BestTracker + 结构签名组件（structural_signature /
+                IRStructuralDiversity；键函数自 search/keys 取）
   monitor       SubtreeMonitor 协议 + IR 版频繁子树监控（AlphaJungle 回避）
   evaluator     EvaluationPipeline（两段式 + 缓存 + 折扣 + 含洞树分派）
   engine        MCTSEngineV3 薄编排器（SearchEngine 协议）
+  〔2026-10-22 删除〕scope_adapter.py —— 双生子合并进 search/scope_adapter.py
+  （本包 __init__ 自该处 re-export default_scope_spec / to_flat_pool）。
 
 ── 槽位 vs 参数（防未来把策略焊死回引擎；方案 §五.9）────────────────
   · `prior_fn`        = **选择策略构造参数**（PUCT/BayesianUCB 消费；
@@ -109,15 +116,19 @@ utils/mcts/v3/ — MCTS 搜索引擎 v3（**ast v4 原生**；MCTS 主力）
      掐死搜索"不可见。
   回归 42 → 44 项（新增 g04 深度闸 / g05 类型闸）；类型闸与范围闸
   独立（scope_facts=False 不关闭类型闸）。GP v53 侧同族欠债
-  （`reg_predict(0.0, CLOSE, 60)` 类）可复用同一谓词清偿，未接线（另案）。
+  〔2026-10-22 已清偿〕：复用同一谓词，接线于 gp/v53
+  `PopulationManager._constraint_check`（统一验证点，渠道无关）。
 
 ── 挂账清单（不阻塞 v3；search/llm 层议题，须单独讨论）──────────────
-  ① `utils/search/diversity.py` StructuralDiversity / TreeEditDiversity
-    绑 Python ast——v3 引擎内已用 IRStructuralDiversity 替代，但契约5
-    层的 IR 适配（含 GP 侧）未做；
-  ② `utils/search/orchestrator.py` 的 `_dedup_top` 按 expression 串去重、
-    `_canonicalize_key` 直取 surgery 私有名（P2-20 同族缺口，:155）——
-    涉及 GP v51/v52b 键形，动它须先过兼容性闸门；
+  ① ~~`utils/search/diversity.py` StructuralDiversity / TreeEditDiversity
+    绑 Python ast~~ ✅ **2026-10-22 C 方案已清偿**：两件 IR 化（输入改 v4
+    IR Node，StructuralDiversity 子树键改用 search/keys.structural_subtree_keys
+    ——与引擎内 IRStructuralDiversity 同源同口径；键形断代，进程内无迁移成本）。
+  ② ~~`utils/search/orchestrator.py` 的 `_canonicalize_key` 直取 surgery
+    私有名~~ ✅ **2026-10-22 C 方案已清偿**：`_expr_to_sig` 改 v4 parse +
+    `search/keys.canonical_key`（与主力引擎同源键）；relay 种子签名键形
+    切换（v2 谱系 → v4），与历史 archive 记录不互通（进程内，无落盘成本）。
+    `_dedup_top` 仍按 expression 串去重（正确语义：字符串去重与键形无关）。
   ③ `utils/llm` 的 IR 适配（GP 侧同样未适配）——〔2026-10-21〕llm 已**暂停开发**
     （无实际对接方），本项暂缓，不随主力栈换代推进。
   relay 混跑口径：v3 与 gp/v53 同为 v4 键形可互喂；与 v52b/v51（v3 键形）
