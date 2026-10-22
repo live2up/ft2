@@ -179,25 +179,35 @@ class ActionConfig:
                 "category_weights / func_weights）——两套显式声明冲突，请二选一"
                 "（声明式写法会自动展平为集合）")
         if has_decl:
-            # [调整] 2026-10-22 C 方案：范围链迁 search/scope.py（RegistrySources
-            #   注入式，无锚）；此前走 constraints 缺省锚 v3，属架构倒挂。
-            from utils.search.scope import (fields_to_scope_spec, resolve_scope,
-                                            weights_to_scope_spec)
+            # [调整] 2026-10-22 v3.5：范围解析 + 采样空间收敛到
+            #   `SampleSpace.from_scope` 单入口；variables 必须在 resolve 前
+            #   进入 ScopeSpec（否则只约束 facts、不裁函数池）。
+            from utils.search.sampling import SampleSpace
+            from utils.search.scope import fields_to_scope_spec
             from utils.search.scope_adapter import v4_sources
             sources = v4_sources()
-            resolved = resolve_scope(
-                weights_to_scope_spec(self.weights, variables=self.var_allowlist,
-                                      sources=sources)
-                if has_weights else
-                fields_to_scope_spec(category_weights=self.category_weights,
-                                     func_weights=self.func_weights,
-                                     variables=self.var_allowlist,
-                                     sources=sources),
-                sources=sources)
-            self.allowed_functions = set(resolved.flatten_functions())
-            if resolved.variables:
-                self.allowed_variables = sorted(resolved.variables)
-            self._resolved = resolved          # 供报告/一致性核对（只读产物）
+            eff_vars = self.var_allowlist or set(self.allowed_variables)
+            if not eff_vars:
+                raise ValueError(
+                    "allowed_variables 不能为空（请显式指定，或用范围声明/"
+                    "var_allowlist）")
+            if has_weights:
+                self._space = SampleSpace.from_scope(
+                    weights=self.weights, variables=eff_vars, sources=sources)
+            else:
+                spec = fields_to_scope_spec(
+                    category_weights=self.category_weights,
+                    func_weights=self.func_weights,
+                    variables=eff_vars, sources=sources)
+                self._space = SampleSpace.from_scope(
+                    scope=spec, variables=eff_vars, sources=sources)
+            self._facts = self._space.facts
+            self._resolved = self._space.resolved   # 供报告/一致性核对（只读产物）
+            self.allowed_functions = list(self._space.function_names)
+            eff = self._facts.variables
+            self.allowed_variables = (
+                sorted({str(v).upper() for v in eff}) if eff is not None
+                else sorted({str(v).upper() for v in eff_vars}))
         elif self.var_allowlist:
             # 变量闭集自动收窄（与 GP 同一实现：公共层 narrow_by_variables）
             from utils.search.scope import narrow_by_variables
@@ -222,18 +232,21 @@ class ActionConfig:
         # ── [新增] 2026-10-08 v3：v4 注册表闸 + 事实面/采样空间装配 ──
         #   生成侧（动作采样）与验证侧（violations）共用同一份事实；
         #   未注册名字构造期报错（明确，不静默）。
-        from utils.ast.v4 import ScopeFacts
-        from utils.search.sampling import SampleSpace
-        universe = ScopeFacts(allow_diagnostics=True)
-        bad = sorted(set(self.allowed_functions) - set(universe.functions))
-        if bad:
-            raise ValueError(
-                f"allowed_functions 含 v4 注册表未收录的函数: {bad}"
-                "（请核对 utils/ast/core/declarations.py 的声明）")
-        self._facts = ScopeFacts(functions=set(self.allowed_functions),
-                                 variables=set(self.allowed_variables))
-        self._space = SampleSpace(set(self.allowed_functions),
-                                  facts=self._facts)
+        #   [调整] 2026-10-22 v3.5：声明路径已由 `from_scope` 建好 space/facts，
+        #   此处只服务"显式 allowed_functions / 仅 var_allowlist"两条路径。
+        if getattr(self, '_space', None) is None:
+            from utils.ast.v4 import ScopeFacts
+            from utils.search.sampling import SampleSpace
+            universe = ScopeFacts(allow_diagnostics=True)
+            bad = sorted(set(self.allowed_functions) - set(universe.functions))
+            if bad:
+                raise ValueError(
+                    f"allowed_functions 含 v4 注册表未收录的函数: {bad}"
+                    "（请核对 utils/ast/core/declarations.py 的声明）")
+            self._facts = ScopeFacts(functions=set(self.allowed_functions),
+                                     variables=set(self.allowed_variables))
+            self._space = SampleSpace(set(self.allowed_functions),
+                                      facts=self._facts)
 
     # ── v3 出口：事实面（只读）+ 采样空间（可换）──
 

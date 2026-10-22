@@ -1,11 +1,11 @@
 # astv4 修正评估（外部 AI 审核 + 值域收口 + 版本独立）
 
-> **审核日期**：2026-10-22 ｜ **修订**：v3.3（同日，补全 §8.4/§8.5 实施细节）
+> **审核日期**：2026-10-22 ｜ **修订**：v3.6（同日，§8 方案已实施）
 > **审核基线**：提交 `8c94357`（文档口径统一）→ 后续 4 次修复提交（`c61173c` / `bdeefd5` / `f1f120b` / `ccb1afd`）
 > **审核方式**：逐行读 diff + 逐条实跑复现 + 全量回归实测（非纸面判断）
 > **一句话结论**：外部 AI 报的 P1 是真缺陷，但初版评估是**症状级**；根因是「Const 值域 4 类、6 个消费点各写一套」。
-> 经一期（4 点）+ 二期（2 点）+ 版本独立守卫，**C1–C6 / D1–D3 全部闭环**，全量 **245 passed**；
-> 剩余两条非缺陷项：**v3 的退出路径**（5 个维护消费组）与**消费接口 `SampleSpace.from_scope`**（§8，方案已定待实施）。
+> 经一期（4 点）+ 二期（2 点）+ 版本独立守卫，**C1–C6 / D1–D3 全部闭环**，全量 **255 passed**；
+> 剩余一条非缺陷项：**v3 的退出路径**（5 个维护消费组）；**消费接口 `SampleSpace.from_scope` 已实施**（§8，255 passed）。
 
 ---
 
@@ -15,10 +15,14 @@
 |---|---|
 | v1 | 初版：审核外部 AI 的 11 文件改动，列 C1–C5 / D1–D3 并给处置建议 |
 | v2 | 回写最终处置状态；更正本文自身过时数字（3,502 → 3,612 等）；补根因与一期方案；C3 由"不建议做"升级为"不能做"；修正 C5 推荐方案 |
-| v3 | ① 补**二期**（`structural_key` / `diversity`）与 `-0.0` 复核结果；② 补**版本独立**章节（v3↔v4 关系 + 3 条守卫）；③ D1/D3 标记完成；④ 待办收敛为「v3 退出路径」；⑤ 基线更新为 **245 passed** |
+| v3 | ① 补**二期**（`structural_key` / `diversity`）与 `-0.0` 复核结果；② 补**版本独立**章节（v3↔v4 关系 + 3 条守卫）；③ D1/D3 标记完成；④ 待办收敛为「v3 退出路径」；⑤ 基线更新为 **255 passed** |
 | v3.1 | 补 §8「为什么还不算化繁为简」：区分 **v4 核内简化** 与 **消费端装配成本**，给出可选 `make_sample_space` facade 方案；明确这是接口层缺口，不是 P0/P1 缺陷 |
 | v3.2 | 重写 §8：把"化繁为简"缺口定位为 **`SampleSpace` 输入类型**（只吃 flat_pool、不吃声明），给出 `SampleSpace.from_scope()` 方案；评审并否决 `make_sample_space` + `SampleSpaceBundle` facade 方案 |
-| **v3.3（本文）** | 按评审意见补全 §8.4/§8.5：**GP `var_weights` 闭集规则**、`function_weights` 命名（不用 `functions`）、`resolved`/`category_weights` 缺省 `None`、**MCTS 四路径**（from_scope 只覆盖两条）、**默认范围 variables 注入规则** |
+| v3.3 | 按评审意见补全 §8.4/§8.5：**GP `var_weights` 闭集规则**、`function_weights` 命名（不用 `functions`）、`resolved`/`category_weights` 缺省 `None`、**MCTS 四路径**（from_scope 只覆盖两条）、**默认范围 variables 注入规则** |
+| v3.4 | 补三个实施级缺口：① `variables` 必须在 `resolve_scope` **前**注入 `ScopeSpec`（否则只约束 facts、不裁函数池）；② `effective_var` 空集合归一为 `None`；③ MCTS `fields_to_scope_spec` 也要拿 `effective_vars`；并补 `scope` + `blacklist` 合并/冲突规则 |
+| v3.5 | 复核修正 v3.4 伪代码三处坑：① `sources` 必须先默认再取 `is_valid_var`（否则 `sources=None` 时 AttributeError）；② **`variables=set()` 显式 `ValueError`**（不静默放宽为全部）；③ GP 回读 `facts.variables is None` 时必须回退 `var_weights`（`or ()` 会得空集）；另修 `scope.variables` 冲突判定用 `names()` |
+| **v3.6（本文）** | **§8 方案已实施**：`sampling.py` 新增 `from_scope` + `resolved/category_weights/function_weights`；GP `TreeGenConfig` / MCTS `ActionConfig` 装配段收编；新增 10 条测试（keys 9 + GP 1）；全量 **255 passed** |
+| **v3.5（本文）** | 复核修正 v3.4 伪代码三处坑：① `sources` 必须先默认再取 `is_valid_var`；② **`variables=set()` 显式拒绝**（不静默放宽为全部）；③ GP 回读 `facts.variables is None` 时必须回退 `var_weights`（`or ()` 会得到空集）；另修 `scope.variables` 冲突判定用 `names()` |
 
 ---
 
@@ -100,7 +104,7 @@ canonical_key(parse_expression("cs_quantile(CLOSE, 0.5, 'linear')"))
 ### 4.2 方案（已全部落地）
 
 ```python
-# utils/ast/v4/values.py（101 行，只依赖 errors）
+# utils/ast/v4/values.py（当前 113 行，只依赖 errors）
 const_kind(v)            -> 'bool'|'int'|'float'|'str'   # 唯一判别（bool 先于 int）
 const_text(v)            -> 'True' | '1' | '1.0' | "'linear'"   # printer 唯一出口
 const_semantic_token(v)  -> bool/int/float → repr(float(v))（-0.0 归一）；str → repr(v)  # 键族/多样性
@@ -155,7 +159,7 @@ const_numeric(v)         -> bool→1.0/0.0；int/float→float；str→DSLParamE
 
 | 项 | v1 评估时 | 现值 |
 |---|---:|---:|
-| v4 非测试行数 / 模块数 | 3,502 / 12 | **3,612 / 13**（+`values.py`） |
+| v4 非测试行数 / 模块数 | 3,502 / 12 | **3,626 / 13**（+`values.py`，2026-10-22 v3.4 实测） |
 | 契约面 | 41（CALLS 18 + EXT 6 + DECLS 17） | **42**（DECLS 18，+`const_semantic_token`） |
 | `constraints.py` | 556 | 556 |
 | `utils/ast/signature.py` | 244 | 244 |
@@ -188,13 +192,13 @@ CRLF 文件（如 `ir.py`）两者一致，所以当轮没露馅。
 |---|---|
 | `utils/ast/v4` | **34/34** |
 | `utils/ast/v3` | **52/52** |
-| `utils/gp/v53` | **46/46** |
+| `utils/gp/v53` | **47/47** |
 | `utils/mcts/v3` | **44/44** |
 | `factor/v61` | **18/18** |
 | `utils/search`（架构守卫） | **14/14** |
-| `utils/search/test_sampling_keys` | **12/12** |
+| `utils/search/test_sampling_keys` | **21/21** |
 | `utils/gp/v52b` | **25/25** |
-| **合计** | **245 passed**；lints 0 |
+| **合计** | **255 passed**；lints 0 |
 
 **键形零变化对拍**（一期核心承诺）：928 条语料（gt191 / wq101 / alpha158 / basic）
 → 477 条可解析 → 476 条走旧路径 → **476/476 键逐位相同、0 条不同**；
@@ -285,59 +289,114 @@ def from_scope(
     weights=None,                 # 组语法声明；与 scope 二选一
     scope=None,                   # 显式 ScopeSpec（fields_to_scope_spec 路径用）
     variables=None,               # 候选变量闭集（注入规则见 8.4.2）
-    blacklist=(),                 # 原语黑名单（仅 weights 路径）
-    auto_narrow=False,            # 变量闭集自动收窄（仅 scope 解析）
-    sources=None,                 # 默认 v4_sources()；维护版可传 v3_sources()
+    blacklist=(),                 # 原语黑名单（weights/默认路径直接生效；scope 路径合并）
+    auto_narrow=False,            # 变量闭集自动收窄（传给 resolve_scope）
+    sources=None,                 # 默认 v4_sources()；v3_sources() 仅作测试/特殊入口
     allow_diagnostics=False,
 ) -> 'SampleSpace': ...
 ```
 
-#### 8.4.1 构造规则（唯一实现）
+#### 8.4.1 构造规则（唯一实现，v3.5 复核修正）
 
-```
-spec = scope                                    if scope  is not None
-     = weights_to_scope_spec(weights, variables=variables,
-                             blacklist=blacklist, sources=sources)
-                                                if weights is not None
-     = default_scope_spec(allow_diagnostics=allow_diagnostics)
-                                                # 两者皆空 = 默认范围（87 原语 / 8 分类）
+```python
+# 0) sources 先归一（v3.5：v3.4 在默认前用了 sources.is_valid_var，sources=None 会 AttributeError）
+sources = sources or v4_sources()
 
-resolved      = resolve_scope(spec, sources=sources, auto_narrow=auto_narrow)
+if weights is not None and scope is not None:
+    raise ValueError('weights 与 scope 只能二选一')
+# v3.5：空集合显式拒绝，不静默放宽为“全部”
+if variables is not None and not variables:
+    raise ValueError('variables 不能为空集；不限制请传 None')
+
+# 变量归一（set/list/dict/PrimitiveScope → 闭集 PrimitiveScope；空集已在上一步拒绝）
+var_scope = (variables_scope(variables, is_valid_var=sources.is_valid_var)
+             if variables is not None else None)
+
+# 1) 声明 → ScopeSpec（variables 必须进入 spec，不能只进 ScopeFacts）
+if weights is not None:
+    spec = weights_to_scope_spec(weights, variables=var_scope,
+                                 blacklist=blacklist, sources=sources)
+elif scope is not None:
+    spec = scope
+    if var_scope is not None:
+        cur = spec.variables
+        if cur is None or cur.is_empty:
+            spec = replace(spec, variables=var_scope)
+        elif set(cur.names()) != set(var_scope.names()):
+            raise ValueError('scope.variables 与 variables 冲突，请只声明一处')
+        # names 相同 = 同一闭集；变量权重不参与冲突判定
+    if blacklist:
+        spec = replace(spec, blacklist=frozenset(set(spec.blacklist) | set(blacklist)))
+else:
+    spec = default_scope_spec(allow_diagnostics=allow_diagnostics)
+    if var_scope is not None:
+        spec = replace(spec, variables=var_scope)
+    if blacklist:
+        spec = replace(spec, blacklist=frozenset(blacklist))
+
+# 2) 解析；变量已进 spec，resolve_scope 才会按 data_vars 裁函数池
+resolved = resolve_scope(spec, sources=sources, auto_narrow=auto_narrow)
 flat_pool, cw = to_flat_pool(resolved)
-effective_var = resolved.variables or variables  # tuple 为空即回落；None = 全部
-facts         = ScopeFacts(functions=set(flat_pool), variables=effective_var,
-                           allow_diagnostics=allow_diagnostics)
-space         = cls(flat_pool, facts=facts)
+
+# 3) facts 变量闭集：resolved 优先，空则回落 var_scope，最后 None=全部
+effective_var = (tuple(resolved.variables)
+                 or (tuple(var_scope.names()) if var_scope is not None else ())
+                 or None)
+facts = ScopeFacts(functions=set(flat_pool), variables=effective_var,
+                   allow_diagnostics=allow_diagnostics)
+
+space = cls(flat_pool, facts=facts)
 space.resolved = resolved
 space.category_weights = cw
 ```
 
 - `weights` 与 `scope` **同时给 → `ValueError`**（与 `TreeGenConfig` 的互斥口径一致）
 - 两者皆空 → `default_scope_spec()`（实测 87 原语 / 8 分类）
+- `scope` + `blacklist`：**合并**到 `scope.blacklist`，不静默丢弃
+- `scope.variables` 与 `variables` 同时给且**名字集不同**：**报错**（权重差异不参与判定）
+- `variables=None` → 不限制（全部注册变量）；**`variables=set()` → `ValueError`**（v3.5 修正 v3.4 的"静默归一为 None"）
 
 #### 8.4.2 `variables` 注入规则（**GP `var_weights` 在此**）
 
 | 情形 | 生效闭集 | 说明 |
 |---|---|---|
-| `resolved.variables` 非空（scope/weights 声明了变量） | `resolved.variables` | 声明优先，与 GP 现状一致 |
-| `resolved.variables` 为空 + `variables` 传入 | 传入的 `variables` | GP 用 `var_weights` 的**键**、MCTS 用 `var_allowlist` |
-| 两者都为空 | `None` = 全部注册变量 | 与 `SampleSpace()` 现状一致（默认范围无变量收窄） |
+| `weights` 路径 | `weights_to_scope_spec(..., variables=var_scope)` → `resolved.variables` | 变量在解析前进入 `ScopeSpec` |
+| `scope` 路径，`scope.variables` 已有 | `scope.variables` | 与 `variables` 名字集不同则 **ValueError**，不静默裁决 |
+| `scope`/默认路径，`scope.variables` 为空且传入 `variables` | 注入后的 `ScopeSpec.variables` → `resolved.variables` | **先注入再 `resolve_scope`，不能只进 `ScopeFacts`**（实测：default 87 → CLOSE 80、CLOSE+HIGH+LOW 85） |
+| 都没有变量声明 | `None` = 全部注册变量 | 与 `SampleSpace()` 现状一致（默认范围无变量收窄） |
 
 **GP `var_weights` 的处理（最容易漏的一点）**：
-- `var_weights` 是**变量权重**（默认 `{v: 1.0 for v in GP_VARIABLES}`），消费方是 `tree_gen`（候选 = `var_weights` 键 ∩ 生效变量集），**不是 `SampleSpace` 的职责**。
-- 因此 `from_scope` 只接收**闭集**，GP 传：
+- `var_weights` 是**变量权重**（默认 `{v: 1.0 for v in GP_VARIABLES}`，实测 6 个变量），
+  消费方是 `tree_gen`（候选 = `var_weights` 键 ∩ 生效变量集），**不是 `SampleSpace` 的职责**。
+- 因此 `from_scope` 只接收**闭集**；GP 的传参规则（v3.5 明确）：
+
   ```python
-  variables = set(self.var_allowlist) if self.var_allowlist else set(self.var_weights)
+  if self.var_allowlist:
+      variables = set(self.var_allowlist)          # 显式闭集优先
+  elif self.scope is not None and getattr(self.scope, 'variables', None):
+      variables = None                             # scope 已声明；var_allowlist 若同时给，config 记 warning
+  else:
+      variables = set(self.var_weights)            # 键作闭集；权重仍归 tree_gen
   ```
+
 - 变量**权重**仍留在 `TreeGenConfig`（`tree_gen` 读），不迁入 `SampleSpace`；
   `space.facts.variables` 只保证"可抽样变量不越界"，不表达权重。
-- 生效变量集回读：`self._allowed_variables = {str(v).upper() for v in space.facts.variables}`；
-  这样 GP 原有的"闭集优先、`var_weights` 兜底"语义不变（`config.py:176-180`）。
+- 生效变量集回读（**v3.5 修正**：`None` = 全部，不能写成 `or ()`）：
+
+  ```python
+  eff = space.facts.variables                      # Optional[frozenset]
+  self._allowed_variables = ({str(v).upper() for v in eff} if eff is not None
+                             else {str(v).upper() for v in self.var_weights})
+  ```
+
+- 变量集回读语义与 GP 现状一致：显式闭集优先；否则 `var_weights` 兜底（`config.py:176-180`）。
 
 **MCTS `ActionConfig`**：生效变量集是 `allowed_variables`（**必填非空**，`config.py:212-217` 校验）；
 `var_allowlist` 是**可选**的收窄器（只在声明路径上裁函数集）。因此 `from_scope` 的 `variables` 传
-`self.var_allowlist or set(self.allowed_variables)`；`resolved.variables` 非空时优先
-（与 `ActionConfig.from_scope` 的现有口径一致）。
+`self.var_allowlist or set(self.allowed_variables)`；**同时必须把同一个 `effective_vars` 传进
+`fields_to_scope_spec(... variables=effective_vars)`**，否则 `resolve_scope` 看不到变量闭集，
+只会在 `ScopeFacts` 里兜底 —— 这是 v3.4 修掉的第二个缺口。
+`resolved.variables` 非空时优先（与 `ActionConfig.from_scope` 的现有口径一致）。
 附：`ActionConfig.from_scope(resolved, variables=...)` **已存在**（`config.py:128-164`，集合档），
 `SampleSpace.from_scope` 与其同名同风格 —— 命名有先例，不是新造词。
 
@@ -362,28 +421,39 @@ space.category_weights = cw
 space = SampleSpace.from_scope(
     weights=self.weights, scope=self.scope,
     variables=(set(self.var_allowlist) if self.var_allowlist
-               else set(self.var_weights)),      # var_weights 只取键
+               else (set(self.var_weights)
+                     if self.scope is None
+                     or not getattr(self.scope, 'variables', None)
+                     else None)),          # scope.variables 已声明时不传 var_weights
     sources=_registry_sources())
 self._resolved = space.resolved
 self._flat_pool = dict(space.function_weights)   # Mapping[str, float]
 self._category_weights = dict(space.category_weights or {})
 self._facts = space.facts
-self._allowed_variables = {str(v).upper() for v in space.facts.variables}
+self._allowed_variables = {
+    str(v).upper() for v in (space.facts.variables or ())
+}
 ```
 
 行为不变要点：
 - 声明优先级 `weights > scope > 默认` 由 `from_scope` 承接（GP 不再自己 if/elif）
 - `var_weights` 的**权重**仍由 `tree_gen` 消费（未迁入 space），只有键作为闭集
 - `var_allowlist` 的 `is_valid_variable` 校验仍在 config（`config.py:154-160`）
+- **GP 传的 `variables` 同时进入 `weights_to_scope_spec` / `ScopeSpec`（v3.4）**，不是只进 `ScopeFacts`
+- **`scope` 已声明 `variables` 时不要传 `var_weights`**：`scope.variables` 优先，避免与
+  `from_scope` 的冲突规则打架（这是 GP 收编最容易漏的分支）
 
 **MCTS `ActionConfig`（四路径，from_scope 只覆盖前两条）**
 
 | 输入 | 路径 |
 |---|---|
-| `weights` | `SampleSpace.from_scope(weights=..., variables=self.var_allowlist or set(self.allowed_variables), sources=v4_sources())` |
-| `category_weights` / `func_weights` | `SampleSpace.from_scope(scope=fields_to_scope_spec(...), variables=同上, sources=...)` |
+| `weights` | `SampleSpace.from_scope(weights=..., variables=effective_vars, sources=v4_sources())` |
+| `category_weights` / `func_weights` | `spec = fields_to_scope_spec(..., variables=effective_vars, sources=...)`，再 `SampleSpace.from_scope(scope=spec, variables=effective_vars, ...)` |
 | `allowed_functions` 显式集合（无声明） | 保持 `SampleSpace(set(self.allowed_functions), variables=...)`（不经过 from_scope） |
 | 仅 `var_allowlist`、无范围声明 | `narrow_by_variables(...)` → `SampleSpace(set(kept), variables=...)`（不经过 from_scope） |
+
+其中 `effective_vars = self.var_allowlist or set(self.allowed_variables)`；fields 路径必须在
+`fields_to_scope_spec` 和 `from_scope` 两处使用同一个值，确保解析期与事实期同源。
 
 行为不变要点：
 - `allowed_functions` 与声明**互斥**（`config.py:176-180` 已有校验），from_scope 只处理声明路径
@@ -399,6 +469,10 @@ self._allowed_variables = {str(v).upper() for v in space.facts.variables}
 | `facts` 给出时，`variables` / `allow_diagnostics` 被**静默忽略** | 仅 docstring 约定 | 显式 `ValueError`（冲突声明不允许静默降级） |
 | `functions` 的 Mapping 值隐式当"权重" | `SampleSpace({'ts_rank': 3.0})` 里 `3.0` 是权重，语义藏在类型里 | 保留兼容，但 `weights=` 升为一等参数并在签名/文档写明 |
 | 直接构造时 `resolved` / `category_weights` 缺省 | 无该属性 | 一律 `None`（不造空 `ResolvedScope`），`from_scope` 才赋值 |
+| `scope` + `blacklist` | 旧草案只对 weights 生效，scope 路径会静默忽略 | **合并**进 `scope.blacklist`；若不支持则 `ValueError` |
+| `sources=v3_sources()` | 旧草案写成维护版通用入口 | **不作为正式入口**；v52b 继续用 `v3.SearchSpace`，若保留只作测试（实测技术上可跑，但违反版本独立） |
+| `sources=None` 时 `sources.is_valid_var` | v3.4 在默认前使用 → AttributeError | 首行 `sources = sources or v4_sources()` |
+| `variables=set()` | v3.4 归一为 None（静默放宽为全部） | **显式 `ValueError`**；`None` 才表示不限制 |
 
 ### 8.7 判定与代价
 
@@ -406,14 +480,17 @@ self._allowed_variables = {str(v).upper() for v in space.facts.variables}
 |---|---|
 | v4 核内部件少、边界清晰 | ✅ 已实现 |
 | GP/MCTS 默认路径简单 | ✅ 已实现 |
-| 直接构造 `SampleSpace` 一步完成 | ❌ 当前需 6 步 → **本方案解决** |
+| 直接构造 `SampleSpace` 一步完成 | ✅ **已实现（`from_scope`）** |
 | 调用方需知道的概念数 | **6 → 1**（`SampleSpace`），`weights/scope/variables` 只是参数 |
 | GP `var_weights` 语义 | ✅ 闭集进 space、权重留 tree_gen（§8.4.2） |
+| `variables` 在解析前生效 | ✅ v3.5：`resolve_scope` 前注入 `ScopeSpec`；空集显式拒绝 |
 
-实施代价：`sampling.py` +~80 行（`from_scope` + `resolved/category_weights` 属性）；
-GP/MCTS config 各删 ~20 行装配；测试 6 条（weights / scope / 默认 / 二选一冲突 / 诊断可见 /
-`var_weights` 闭集）+ v53 46 / mcts 44 回归确认行为不变。
-现有 `SampleSpace(flat_pool)` 构造**完全不动**（向后兼容，`resolved` 为 `None`）。
+**实施结果（2026-10-22 已落地）**：
+- `utils/search/sampling.py`：新增 `from_scope()` + `resolved` / `category_weights` / `function_weights` 三属性（+~75 行）；构造入口增加 facts/variables 冲突显式拒绝
+- `utils/gp/v53/config.py`：装配段 24 行 → 1 次 `from_scope` 调用；`var_weights` 只取键、回读 `facts.variables is None` 时回退
+- `utils/mcts/v3/config.py`：声明路径（weights / fields）走 `from_scope`；显式集合与 var_allowlist 路径保持原构造
+- 测试 **10 条**（keys 9 + GP 1）：weights / scope / 默认 / 二选一冲突 / 诊断可见 / `var_weights` 闭集 / `variables` 注入裁函数 / `scope.variables` 冲突 / `sources=None` 默认 / GP `facts.variables=None` 回读
+- 回归：v53 **47/47** · keys **21/21** · 全量 **255 passed**；`SampleSpace(flat_pool)` 构造完全不动（向后兼容）
 
 ---
 
@@ -422,7 +499,7 @@ GP/MCTS config 各删 ~20 行装配；测试 6 条（weights / scope / 默认 / 
 | 项 | 说明 | 建议 |
 |---|---|---|
 | **v3 退出路径** | v3 仍服务 5 个消费组：`factor/v6`（4 文件）、`signals/v5`（4）、`utils/llm`（3）、`gp/v52`（9）、`gp/v52b` | 先定"谁最后迁"：signals/v5 → factor/v6 → gp/v52/v52b → 删 v3；否则"两套契约"的维护面会一直存在 |
-| **消费接口 `SampleSpace.from_scope`** | 方案见 §8.4：`SampleSpace` 直接吃 `weights/scope/variables`；GP 1 次调用（var_weights 只取键），MCTS 四路径中两条走 from_scope；当前未实施 | 先落 `from_scope` + 两 config 收编，再谈外部使用；现有 `SampleSpace(flat_pool)` 不动 |
+| ~~消费接口 `SampleSpace.from_scope`~~ | ✅ **已实现（2026-10-22）**：`from_scope` 吃 `weights/scope/variables`；GP 1 次调用、MCTS 声明路径 2 条；keys 21 / GP 47，全量 255 passed | 后续可评估外部直用（当前无第二个外部消费者） |
 | **`Const` 构造期校验（可选）** | `Const(None)` 能构造，直到投影期才报错 | 若要"边界即契约"，在 `__post_init__` 拒绝非 4 类值（会引入 TypeError，需拍板） |
 | ~~三个顶层共享件处置~~ | ✅ **已拍板**：保留，但 v4 不得依赖（3 条守卫锁定） | — |
 
@@ -434,5 +511,5 @@ GP/MCTS config 各删 ~20 行装配；测试 6 条（weights / scope / 默认 / 
 - **初版评估是症状级**：C1–C5 逐条打补丁，掩盖了"值域投影无单一出口"的结构问题；v2/v3 已改为根因方案。
 - **值域线已闭合**：6 个消费点全部收口到 `values.py`，`True/1/1.0`、`-0.0/0.0`、`'1'/1` 三类判等/碰撞均有测试锁死。
 - **版本线已闭合**：v4 ↔ v3 双向零 import、v4 ↛ 三个顶层件、core 版本中立——从"事实"变成"红线"。
-- **消费接口线尚未闭合，但根因已定位**：不是缺 facade，是 `SampleSpace` 只接受已解析的 flat_pool；方案 = `SampleSpace.from_scope()`（§8.4），调用方概念 6 → 1，GP/MCTS 两份装配副本随之消失。待实施。
+- **消费接口线已闭合**：`SampleSpace.from_scope()` 已落地（§8.4），`SampleSpace` 直接吃 `weights/scope/variables`；GP/MCTS 两份装配副本消失，调用方概念 6 → 1。
 - **剩余结构性事项**：v3 的退出路径（5 个维护消费组），以及可选的 `Const` 构造期校验。

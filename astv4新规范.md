@@ -401,12 +401,12 @@ panel_vm._OP_BIN/_OP_UNARY + _VM_UNSUPPORTED
 | 套件 | 结果 |
 |---|---|
 | `utils/ast/v4` | **34/34**（C 方案把 E 组签名 6 + H 组采样 6 随迁；+2 常量值域用例） |
-| `utils/gp/v53` | 46/46 |
+| `utils/gp/v53` | 47/47 |
 | `utils/mcts/v3` | 44/44 |
 | `factor/v61` | 18/18 |
 | `utils/ast/v3` | 52/52 |
 | `utils/gp/v52b` | 25/25 |
-| `utils/search` | **14/14**（11 条原守卫 + 3 条版本独立守卫；+ `test_sampling_keys.py` 12/12） |
+| `utils/search` | **14/14**（11 条原守卫 + 3 条版本独立守卫；+ `test_sampling_keys.py` 21/21） |
 
 ### 9.3 开放决策（待拍）
 

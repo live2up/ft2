@@ -4,7 +4,7 @@ utils/search/test_sampling_keys.py — 采样层 + 键族回归（自 v4 回归�
 =============================================================================
 [迁移] 2026-10-22 C 方案：SampleSpace/slot_const 迁 `search/sampling.py`、
   canonical_key/subtree_keys 迁 `search/keys.py` 后，原 v4 regression_test 的
-  E 组（签名）与 H 组（采样）用例随迁本文件（合并为 12 个测试函数），判据原样。
+  E 组（签名）与 H 组（采样）用例随迁本文件（合并为 21 个测试函数），判据原样。
 
 [修正] 2026-10-22：原 `test_const_normalizes_numpy_scalars` 尾部
   `sp.resample_slot('ts_rank', 9, ...)` 引用**未定义**的 `sp`/`random`
@@ -16,6 +16,7 @@ from __future__ import annotations
 import random
 
 import numpy as np
+import pytest
 
 from utils.ast import v4
 from utils.search.sampling import SampleSpace
@@ -224,3 +225,102 @@ def test_const_normalizes_numpy_scalars():
         c = v4.Const(value=raw)
         assert type(c.value) is want_type, (raw, type(c.value))
         assert v4.expr_str(c) == want_text, (raw, v4.expr_str(c))
+
+
+# ============================================================
+# 声明入口 SampleSpace.from_scope（2026-10-22 v3.5）
+# ============================================================
+
+def test_from_scope_default():
+    """零参数 = 默认范围（87 原语 / 8 分类 / 变量不限制）。"""
+    from utils.search.sampling import SampleSpace
+    sp = SampleSpace.from_scope()
+    assert len(sp) == 87, len(sp)
+    assert sp.resolved is not None
+    assert len(sp.category_weights) == 8
+    assert sp.facts.variables is None
+
+
+def test_from_scope_weights_and_variables():
+    """weights 声明 + 变量闭集：变量进 facts、权重池保真、诊断可见。"""
+    from utils.search.sampling import SampleSpace
+    sp = SampleSpace.from_scope(
+        weights={'trend': 30, 'volatility': ({'natr': 3, 'atr': 1}, 20)},
+        variables={'CLOSE', 'HIGH', 'LOW', 'AMOUNT'})
+    assert sp.facts.variables == frozenset(
+        {'CLOSE', 'HIGH', 'LOW', 'AMOUNT'}), sp.facts.variables
+    assert len(sp.function_weights) == len(sp)
+    assert len(sp.resolved.dropped) == 0
+
+
+def test_from_scope_scope_path():
+    """显式 ScopeSpec 入口；variables 在 resolve 前注入。"""
+    from utils.search.sampling import SampleSpace
+    from utils.search.scope import weights_to_scope_spec
+    from utils.search.scope_adapter import v4_sources
+    s = v4_sources()
+    sp = SampleSpace.from_scope(
+        scope=weights_to_scope_spec({'trend': 30}, sources=s),
+        variables={'CLOSE'}, sources=s)
+    assert sp.facts.variables == frozenset({'CLOSE'})
+    assert sp.resolved is not None
+
+
+def test_from_scope_conflicts_raise():
+    """weights/scope 二选一；variables 空集显式拒绝（不静默放宽为全部）。"""
+    from utils.search.sampling import SampleSpace
+    from utils.search.scope import weights_to_scope_spec
+    from utils.search.scope_adapter import v4_sources
+    sp_spec = weights_to_scope_spec({'trend': 30}, sources=v4_sources())
+    with pytest.raises(ValueError):
+        SampleSpace.from_scope(weights={'trend': 30}, scope=sp_spec)
+    with pytest.raises(ValueError):
+        SampleSpace.from_scope(variables=set())
+
+
+def test_from_scope_variables_narrow_functions():
+    """variables 必须参与 resolve：default 87 → CLOSE 80（掉 9 个）。"""
+    from utils.search.sampling import SampleSpace
+    full = SampleSpace.from_scope()
+    narrow = SampleSpace.from_scope(variables={'CLOSE'})
+    assert len(narrow) == 80, len(narrow)
+    assert len(narrow) < len(full)
+
+
+def test_from_scope_scope_variables_conflict():
+    """scope.variables 与 variables 名字集不同 → ValueError。"""
+    from utils.search.sampling import SampleSpace
+    from utils.search.scope import weights_to_scope_spec
+    from utils.search.scope_adapter import v4_sources
+    s = v4_sources()
+    spec = weights_to_scope_spec({'trend': 30}, variables={'CLOSE'}, sources=s)
+    with pytest.raises(ValueError):
+        SampleSpace.from_scope(scope=spec, variables={'AMOUNT'}, sources=s)
+
+
+def test_from_scope_diagnostics_visible():
+    """剔除/告警必须通过 resolved 可见。"""
+    from utils.search.sampling import SampleSpace
+    sp = SampleSpace.from_scope(
+        weights={'trend': 30, 'volatility': 20}, variables={'CLOSE'})
+    assert len(sp.resolved.dropped) >= 1, sp.resolved.dropped
+    assert sp.resolved.warnings is not None
+
+
+def test_from_scope_sources_default():
+    """sources 不传 = v4_sources()（v3.5：先默认再取 is_valid_var）。"""
+    from utils.search.sampling import SampleSpace
+    sp = SampleSpace.from_scope(weights={'trend': 30})
+    assert len(sp) == 13, len(sp)
+    assert sp.resolved is not None
+
+
+def test_legacy_constructor_unchanged():
+    """直接构造（已解析 flat_pool）语义不变：resolved/category_weights 为 None。"""
+    from utils.search.sampling import SampleSpace
+    sp = SampleSpace({'ts_mean': 1.0})
+    assert sp.resolved is None
+    assert sp.category_weights is None
+    assert sp.function_weights == {'ts_mean': 1.0}
+    with pytest.raises(ValueError):
+        SampleSpace({'ts_mean': 1.0}, variables={'CLOSE'}, facts=sp.facts)

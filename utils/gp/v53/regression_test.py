@@ -1012,6 +1012,28 @@ def test_aurora_last_gen_resets_on_refill():
     assert pm.evaluation_count > n_eval, '重填充后 gen=0 不得被幂等守卫误跳'
 
 
+def test_tree_config_var_weights_closure():
+    """GP 变量闭集：var_weights 只取键、权重留 tree_gen；variables 参与解析裁剪。
+
+    [新增] 2026-10-22 v3.5：TreeGenConfig 收编 `SampleSpace.from_scope` 后，
+    生效变量集仍须满足「var_allowlist 优先 → scope.variables → var_weights 键」；
+    且变量闭集必须在 resolve 前进入 ScopeSpec（default 87 → CLOSE 80）。
+    """
+    from utils.gp.v53.config import GP_VARIABLES, TreeGenConfig
+    cfg = TreeGenConfig()
+    assert cfg.allowed_variables == set(GP_VARIABLES)
+    assert len(cfg.flat_pool) == 87, len(cfg.flat_pool)
+
+    cfg2 = TreeGenConfig(var_weights={'CLOSE': 1.0})
+    assert cfg2.allowed_variables == {'CLOSE'}
+    assert len(cfg2.flat_pool) == 80, len(cfg2.flat_pool)
+
+    cfg3 = TreeGenConfig(weights={'trend': 30},
+                         var_allowlist={'CLOSE', 'HIGH', 'LOW'})
+    assert cfg3.allowed_variables == {'CLOSE', 'HIGH', 'LOW'}
+    assert len(cfg3.flat_pool) == 13, len(cfg3.flat_pool)
+
+
 # ============================================================
 # main 入口（与 pytest 双兼容）
 # ============================================================

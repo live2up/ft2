@@ -39,8 +39,6 @@ from utils.ast.v4 import (
 from utils.search.sampling import SampleSpace
 from utils.search.keys import canonical_key
 
-from utils.search.scope_adapter import default_scope_spec, to_flat_pool
-
 logger = logging.getLogger(__name__)
 
 __all__ = ['EvolutionConfig', 'Individual', 'TreeGenConfig']
@@ -159,30 +157,32 @@ class TreeGenConfig:
             if bad:
                 raise ValueError(f"var_allowlist 含未注册变量: {bad}")
 
-        # ⑤ 范围解析（事实源 = search 适配层 v4_sources()，RegistrySources 注入）
-        from utils.search.scope import resolve_scope, weights_to_scope_spec
-        sources = _registry_sources()
-        if self.weights is not None:
-            spec = weights_to_scope_spec(self.weights,
-                                         variables=self.var_allowlist,
-                                         sources=sources)
-        elif self.scope is not None:
-            spec = self.scope
+        # ⑤ 范围解析 + 采样空间（2026-10-22 v3.5：`SampleSpace.from_scope` 单入口）
+        #    · variables 必须在 resolve **前**进入 ScopeSpec，否则只约束 facts、
+        #      不裁函数池（实测 default 87 → CLOSE 80）；
+        #    · var_weights 只取**键**作闭集，变量权重仍归 tree_gen（§⑥）。
+        scope_vars = (getattr(self.scope, 'variables', None)
+                      if self.scope is not None else None)
+        if scope_vars:
+            variables = None       # scope 已声明；var_allowlist 保持旧行为（忽略）
+        elif self.var_allowlist:
+            variables = set(self.var_allowlist)
         else:
-            spec = default_scope_spec()
-        self._resolved = resolve_scope(spec, sources=sources)
-        self._flat_pool, self._category_weights = to_flat_pool(self._resolved)
+            variables = set(self.var_weights)
 
-        # ⑥ 生效变量集：闭集声明 → 解析产物；否则 var_weights 的键
+        self._space = SampleSpace.from_scope(
+            weights=self.weights, scope=self.scope, variables=variables,
+            sources=_registry_sources())
+        self._resolved = self._space.resolved
+        self._flat_pool = dict(self._space.function_weights or {})
+        self._category_weights = dict(self._space.category_weights or {})
+        self._facts = self._space.facts
+
+        # ⑥ 生效变量集：facts 闭集优先；None（= 全部）时回落 var_weights 键
+        eff = self._facts.variables
         self._allowed_variables = (
-            {str(v).upper() for v in self._resolved.variables}
-            if self._resolved.variables
+            {str(v).upper() for v in eff} if eff is not None
             else {str(v).upper() for v in self.var_weights})
-
-        # ⑦ 事实面 + 采样空间（生成侧与验证侧共用同一份事实，构建一次后缓存）
-        self._facts = ScopeFacts(functions=set(self._flat_pool),
-                                 variables=self._allowed_variables or None)
-        self._space = SampleSpace(self._flat_pool, facts=self._facts)
 
     # ── 范围消费出口 ──
 

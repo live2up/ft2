@@ -24,13 +24,16 @@ utils/search/sampling.py — 通用采样层 SampleSpace（v4 事实 + rng → I
     只消耗该槽的一次（其他槽不动、不耗 rng）。
 
 ── 边界 ─────────────────────────────────────────────────────────────────
-  本层**不做范围解析**（`ScopeSpec → 函数名+权重` 是 `search/scope.py`）、
+  本层**默认不做范围解析**（`ScopeSpec → 函数名+权重` 是 `search/scope.py`）、
   不做形状层权重、不做深度预算；只按"调用方给定的函数名集合（+可选权重）
   + 可选变量闭集"产出 IR。
+  [新增] 2026-10-22 v3.5：`SampleSpace.from_scope()` 是**声明入口** ——
+  吃 `weights/scope/variables`，内部委托 `search/scope` 完成解析；
+  现有 `SampleSpace(flat_pool)` 构造保持"已解析产物"语义不变。
 """
 from __future__ import annotations
 
-from typing import List, Mapping, Optional, Tuple, Union
+from typing import Any, List, Mapping, Optional, Tuple, Union
 
 from utils.ast.v4 import (Call, Const, Node, ScopeError, ScopeFacts, Slot,
                           make_const, make_var, py_scalar)
@@ -91,6 +94,14 @@ class SampleSpace:
                  variables: Optional[set] = None,
                  facts: Optional[ScopeFacts] = None,
                  allow_diagnostics: bool = False):
+        # [接口规范] 2026-10-22 v3.5：facts 已给时 variables/allow_diagnostics
+        #   一律显式拒绝，不再"docstring 约定、代码静默忽略"。
+        if facts is not None and variables is not None:
+            raise ValueError(
+                "SampleSpace: facts 与 variables 不能同时给（facts 已含变量闭集）")
+        if facts is not None and allow_diagnostics:
+            raise ValueError(
+                "SampleSpace: facts 与 allow_diagnostics 不能同时给（事实面已定型）")
         # ── 权重来源：Mapping 形态时提取为默认权重（Iterable/None 则等权）──
         weights: Optional[dict] = None
         if isinstance(functions, Mapping):
@@ -114,6 +125,10 @@ class SampleSpace:
                         f"SampleSpace 函数集越出给定事实面 ScopeFacts: "
                         f"{sorted(extra)}（事实面与函数集必须同源）")
         self._weights = weights
+        # [新增] 2026-10-22 v3.5：解析产物 —— 只有 from_scope() 会赋值；
+        #   直接构造（已解析 flat_pool）时保持 None，不造空 ResolvedScope。
+        self.resolved: Optional[Any] = None
+        self.category_weights: Optional[dict] = None
 
     # ════════════════════════════════════════════════════════════════════════
     # 事实查询（委托 ScopeFacts —— 事实半边不重复实现）
@@ -123,6 +138,90 @@ class SampleSpace:
     def function_names(self) -> Tuple[str, ...]:
         """范围内函数名（排序快照；不写死数量）。"""
         return tuple(sorted(self.facts.functions))
+
+    @property
+    def function_weights(self) -> Optional[Mapping[str, float]]:
+        """带权重的函数池（等价 GP 的 `_flat_pool`）；等权/直接传集合时为 None。
+
+        命名说明：不用 `functions` —— 该词在 v4 已被 `ScopeFacts.functions`
+        （name → FuncSpec 声明对象表）占用，避免语义冲突。
+        """
+        return dict(self._weights) if self._weights is not None else None
+
+    @classmethod
+    def from_scope(cls, *, weights=None, scope=None, variables=None,
+                   blacklist=(), auto_narrow: bool = False,
+                   sources=None, allow_diagnostics: bool = False) -> 'SampleSpace':
+        """从**声明**构造采样空间（唯一装配入口，2026-10-22 v3.5）。
+
+        Args:
+            weights: 组语法声明（`weights_to_scope_spec` 的语法）；与 scope 二选一。
+            scope: 显式 `ScopeSpec`；与 weights 二选一。两者皆空 = 默认范围。
+            variables: 候选变量闭集（set/list/dict/PrimitiveScope）。
+                **必须在 resolve 前进入 ScopeSpec** —— 否则只约束 facts、
+                不裁函数池（实测 default 87→CLOSE 80）。None = 不限制；
+                空集 → ValueError（不静默放宽为全部）。
+            blacklist: 原语黑名单；scope 路径合并进 `scope.blacklist`。
+            auto_narrow: 传给 `resolve_scope` 的变量闭集自动收窄。
+            sources: 默认 `v4_sources()`；`v3_sources()` 仅测试用（版本独立）。
+            allow_diagnostics: 默认范围/事实面是否纳入 diagnostic 类。
+
+        Returns:
+            SampleSpace：另带 `.resolved`（ResolvedScope）与 `.category_weights`。
+        """
+        from dataclasses import replace
+
+        from .scope import (resolve_scope, variables_scope,
+                            weights_to_scope_spec)
+        from .scope_adapter import default_scope_spec, to_flat_pool, v4_sources
+
+        sources = sources or v4_sources()
+
+        if weights is not None and scope is not None:
+            raise ValueError('SampleSpace.from_scope: weights 与 scope 只能二选一')
+        if variables is not None and not variables:
+            raise ValueError(
+                'SampleSpace.from_scope: variables 不能为空集；不限制请传 None')
+
+        var_scope = (variables_scope(variables, is_valid_var=sources.is_valid_var)
+                     if variables is not None else None)
+
+        if weights is not None:
+            spec = weights_to_scope_spec(weights, variables=var_scope,
+                                         blacklist=blacklist, sources=sources)
+        elif scope is not None:
+            spec = scope
+            if var_scope is not None:
+                cur = spec.variables
+                if cur is None or cur.is_empty:
+                    spec = replace(spec, variables=var_scope)
+                elif set(cur.names()) != set(var_scope.names()):
+                    raise ValueError(
+                        'SampleSpace.from_scope: scope.variables 与 variables '
+                        '冲突，请只声明一处')
+            if blacklist:
+                spec = replace(spec, blacklist=frozenset(
+                    set(spec.blacklist or ()) | set(blacklist)))
+        else:
+            spec = default_scope_spec(allow_diagnostics=allow_diagnostics)
+            if var_scope is not None:
+                spec = replace(spec, variables=var_scope)
+            if blacklist:
+                spec = replace(spec, blacklist=frozenset(blacklist))
+
+        resolved = resolve_scope(spec, sources=sources, auto_narrow=auto_narrow)
+        flat_pool, cw = to_flat_pool(resolved)
+
+        effective_var = (tuple(resolved.variables)
+                         or (tuple(var_scope.names()) if var_scope is not None else ())
+                         or None)
+        facts = ScopeFacts(functions=set(flat_pool), variables=effective_var,
+                           allow_diagnostics=allow_diagnostics)
+
+        space = cls(flat_pool, facts=facts)
+        space.resolved = resolved
+        space.category_weights = dict(cw)
+        return space
 
     def __contains__(self, name: str) -> bool:
         return name in self.facts.functions
