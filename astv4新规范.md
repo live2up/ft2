@@ -406,7 +406,7 @@ panel_vm._OP_BIN/_OP_UNARY + _VM_UNSUPPORTED
 | `factor/v61` | 18/18 |
 | `utils/ast/v3` | 52/52 |
 | `utils/gp/v52b` | 25/25 |
-| `utils/search` | **11/11**（+ `test_sampling_keys.py` 12/12） |
+| `utils/search` | **14/14**（11 条原守卫 + 3 条版本独立守卫；+ `test_sampling_keys.py` 12/12） |
 
 ### 9.3 开放决策（待拍）
 

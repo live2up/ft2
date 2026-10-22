@@ -266,6 +266,26 @@ def _import_lines(path):
     return out
 
 
+def _imported_modules(path):
+    """真实 import 语句的 (行号, 完整模块名) —— AST 口径，不误伤注释/文档串。
+
+    [新增] 2026-10-22：`_import_lines` 是文本口径，会把"**不 import x**"这类
+    注释/文档串算成依赖（首版守卫即被 `__init__.py:62` 的历史注记误报）。
+    """
+    import ast
+    import io
+    tree = ast.parse(io.open(path, encoding='utf-8').read(), filename=path)
+    out = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                out.append((node.lineno, alias.name))
+        elif isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                out.append((node.lineno, f'{node.module or ""}.{alias.name}'.lstrip('.')))
+    return out
+
+
 def test_engines_never_import_constraints_scope_chain():
     """gp/v53、mcts/v3 不得再 import `utils.ast.constraints`（范围链已迁 search/scope.py；
     约束器族是维护版 gp/v52·v52b 专属）——防"直取旧家"回流。"""
@@ -307,6 +327,54 @@ def test_v4_kernel_no_search_dependency():
             if s.startswith(('from ', 'import ')) and 'utils.search' in s:
                 bad.append(f'{f}:{i} {s}')
     assert not bad, 'v4 核依赖 search 适配层（方向倒置）:\n' + '\n'.join(bad)
+
+
+def test_v4_kernel_no_legacy_shared_dependency():
+    """ast v4 不得 import ast 顶层三个共享件（surgery / signature / constraints）。
+
+    [新增] 2026-10-22 用户口径：三个顶层件**保留**（维护版/历史资产，只服务
+    v3·v52b·llm），但 v4 必须自成一体 —— 它们不属 v4 表示层，防"顺手复用旧件"回流。
+    """
+    import glob
+    tokens = ('utils.ast.surgery', 'utils.ast.signature', 'utils.ast.constraints')
+    bad = []
+    for f in glob.glob(r'utils/ast/v4/*.py'):
+        for lineno, mod in _imported_modules(f):
+            if mod.startswith(tokens):
+                bad.append(f'{f}:{lineno} import {mod}')
+    assert not bad, 'v4 核直取 ast 顶层共享件:\n' + '\n'.join(bad)
+
+
+def test_v4_v3_mutually_independent():
+    """v4 与 v3 双向零 import（每版独立；v3 是平行维护版，不是依赖）。
+
+    [新增] 2026-10-22：v3 是 v4 的前身，但两者必须独立 —— v4 不借 v3 的求值/
+    键族/手术，v3 不借 v4 新件；唯一允许的共享是 `utils/ast/core`（原语层）。
+    """
+    import glob
+    bad = []
+    for pat, forbidden in ((r'utils/ast/v4/*.py', 'utils.ast.v3'),
+                           (r'utils/ast/v3/*.py', 'utils.ast.v4')):
+        for f in glob.glob(pat):
+            for lineno, mod in _imported_modules(f):
+                if mod.startswith(forbidden):
+                    bad.append(f'{f}:{lineno} import {mod}')
+    assert not bad, 'v3/v4 出现跨版本依赖:\n' + '\n'.join(bad)
+
+
+def test_core_layer_version_neutral():
+    """`utils/ast/core`（原语声明 + numba 内核）不得 import 任何版本包。
+
+    [新增] 2026-10-22：core 是 v3/v4 唯一的共享层，定位为「原语层、非版本」——
+    它若反向依赖 v3/v4，"版本独立"与"原语不换代"两个前提会同时破产。
+    """
+    import glob
+    bad = []
+    for f in glob.glob(r'utils/ast/core/*.py'):
+        for lineno, mod in _imported_modules(f):
+            if mod.startswith(('utils.ast.v3', 'utils.ast.v4')):
+                bad.append(f'{f}:{lineno} import {mod}')
+    assert not bad, 'core 反向依赖版本包:\n' + '\n'.join(bad)
 
 
 if __name__ == '__main__':
