@@ -1,9 +1,9 @@
-# astv4 新规范（v4 1.1）
+# astv4 新规范（v4 1.2）
 
 > **文档性质**：`astv4方案.md` 是 2026-10-06 的历史提案（决策依据）；本文是
 > v4 独立后的**架构与契约规范**（实施口径）。两者冲突时以本文 + 代码为准。
 >
-> **版本**：4.1-draft ｜ **日期**：2026-10-22
+> **版本**：4.2-draft ｜ **日期**：2026-10-22
 > **适用范围**：`utils/ast/v4/` 及其全部消费端（gp/v53、mcts/v3、factor/v61、
 > signals v6 规划中）。
 >
@@ -18,8 +18,11 @@
 >
 > **[4.2 · 2026-10-22 常量值域收口]** 新增 `values.py`（`const_kind` / `const_text` /
 > `const_semantic_token` / `const_numeric`），把「Const 值域 4 类 × 6 个消费点各写一套」
-> 收成唯一出口；`const_semantic_token` 上声明面。随之：
-> 契约面 **41 → 42**（`CONTRACT_DECLS` 17 → 18）、模块 **12 → 13**、非测试 **3,502 → 3,612** 行。
+> 收成单一出口；`const_semantic_token` 上声明面。
+> **一期已接入 4 个消费点**（printer / canonical_key / compile / panel_vm），
+> `structural_key` 与 `diversity._label` 属二期（尚未接入，不得表述为已收口）。
+> 随之：契约面 **41 → 42**（`CONTRACT_DECLS` 17 → 18）、模块 **12 → 13**、
+> 非测试 **3,502 → 3,612** 行。
 
 ---
 
@@ -402,7 +405,7 @@ panel_vm._OP_BIN/_OP_UNARY + _VM_UNSUPPORTED
 | `factor/v61` | 18/18 |
 | `utils/ast/v3` | 52/52 |
 | `utils/gp/v52b` | 25/25 |
-| `utils/search` | **11/11**（+ `test_sampling_keys.py` 9/9） |
+| `utils/search` | **11/11**（+ `test_sampling_keys.py` 10/10） |
 
 ### 9.3 开放决策（待拍）
 

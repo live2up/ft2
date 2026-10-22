@@ -106,7 +106,7 @@ canonical_key(parse_expression("cs_quantile(CLOSE, 0.5, 'linear')"))
 # utils/ast/v4/values.py（101 行，只依赖 errors）
 const_kind(v)            -> 'bool'|'int'|'float'|'str'   # 唯一判别（bool 先于 int）
 const_text(v)            -> 'True' | '1' | '1.0' | "'linear'"   # printer 唯一出口
-const_semantic_token(v)  -> bool/int/float → repr(float(v))；str → repr(v)  # 键/多样性
+const_semantic_token(v)  -> bool/int/float → repr(float(v))（-0.0 归一）；str → repr(v)  # 键族
 const_numeric(v)         -> bool→1.0/0.0；int/float→float；str→DSLParamError
 ```
 
@@ -128,7 +128,7 @@ const_numeric(v)         -> bool→1.0/0.0；int/float→float；str→DSLParamE
 | `utils/ast/surgery.py` | 421 | 421 |
 | v4 回归 | 32 | **34** |
 | v3 回归 | 51 | **52** |
-| `test_sampling_keys.py` | 8 | **9**（+键形快照） |
+| `test_sampling_keys.py` | 8 | **10**（+键形快照、-0.0 同键） |
 
 ### 5.2 方法论事故记档（v1 已记，保留）
 
@@ -157,17 +157,22 @@ CRLF 文件（如 `ir.py`）两者一致，所以当轮没露馅。
 | `utils/mcts/v3` | **44/44** |
 | `factor/v61` | **18/18** |
 | `utils/search`（架构守卫） | **11/11** |
-| `utils/search/test_sampling_keys` | **9/9** |
+| `utils/search/test_sampling_keys` | **10/10** |
 | `utils/gp/v52b` | **25/25** |
-| **合计** | **239 passed**；lints 0 |
+| **合计** | **240 passed**；lints 0 |
 
 **键形零变化对拍**（一期核心承诺）：928 条语料（gt191 / wq101 / alpha158 / basic）
 → 477 条可解析 → 476 条走旧路径 → **476/476 键逐位相同、0 条不同**；
 唯一旧实现崩点 `cs_quantile(..., 'linear')` 现可用。
 
+**复核补丁（2026-10-22，外部评估指出）**：`-0.0` 与 `0.0` 在 IR 判等（`==`/hash 均相同）
+但 `repr(-0.0)='-0.0'` ⇒ `CLOSE * -0.0` 与 `CLOSE * 0.0` 键分叉，违反硬不变式。
+已在 `const_semantic_token` 归一（`-0.0 → 0.0`）并补两条断言（v4 不变式 + keys 同键），
+**keys 9 → 10、全量 239 → 240**。
+
 **行为差异清单（仅两项，均符合预期）**：
 1. 1D 求值遇字符串常量：`ValueError: could not convert string to float` → `DSLParamError: …仅用于 2D 面板语义`
-2. 新增 `values.py` 与 4 条用例（v4 K 组 2 + v3 1 + keys 键形快照 1）；数值/面板/VM 全路径无变化（golden + VM parity 全绿）
+2. 新增 `values.py` 与 5 条用例（v4 K 组 2 + v3 1 + keys 键形快照 1 + keys -0.0 同键 1）；数值/面板/VM 全路径无变化（golden + VM parity 全绿）
 
 ---
 
@@ -186,6 +191,6 @@ CRLF 文件（如 `ir.py`）两者一致，所以当轮没露馅。
 
 - **外部 AI 的 P1 修复成立**：缺陷真实、可达、实现正确；其"只修一个点"的局限由一期补齐。
 - **初版评估是症状级**：C1–C5 逐条打补丁，掩盖了"值域投影无单一出口"的结构问题；v2 已改为根因方案。
-- **一期已落地**：6 个消费点收口到 `values.py`，键形逐位不变，239 项回归全绿。
+- **一期已落地**：4 个消费点收口到 `values.py`（`structural_key` / `diversity` 二期），键形逐位不变，240 项回归全绿。
 - **C3 必须维持现状**（`#1.0` 合并 True/1/1.0）——这是 IR 判等的直接推论，不是风格选择。
 - **剩余风险集中在 D1/D3 的文档尾巴与二期两个口径统一**。

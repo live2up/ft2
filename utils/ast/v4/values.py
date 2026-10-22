@@ -7,12 +7,17 @@ utils/ast/v4/values.py — Const 值域契约与投影（唯一出口）
   printer / canonical_key / structural_key / diversity / compile / panel_vm
   六个消费点各自解释，长出 4 套口径、2 处必崩（枚举槽 `Const('linear')`）。
 
-本模块把「值域判别」与「三个 projection」集中到一处，消费点只许调这里：
+本模块把「值域判别」与「三个 projection」集中到一处，**规则上**消费点只许调这里：
 
   · `const_kind`            —— 唯一判别（bool 先于 int：bool 是 int 子类）
   · `const_text`            —— DSL 文本（printer 唯一出口；可被 parse 回收）
-  · `const_semantic_token`  —— 语义 token（键 / 多样性唯一出口；**EQ⟹同 token**）
+  · `const_semantic_token`  —— 语义 token（**canonical_key 已接入**；`structural_key` /
+                               `diversity._label` 属二期，尚未接入）
   · `const_numeric`         —— 编译期数值（1D 闭包 + 面板 VM 共用；str 明确报错）
+
+**当前接入进度（一期，2026-10-22）**：printer / canonical_key / compile / panel_vm
+四个消费点已收口；`structural_key` 与 `diversity._label` 仍是自有口径，二期处理。
+〔表述纪律：不要写成"6 个消费点已唯一出口"——那是二期目标，不是现状。〕
 
 设计约束（勿破）:
   · 本模块只依赖 `errors`（不 import ir —— 值域投影是对**值**的函数，不需要节点；
@@ -70,17 +75,25 @@ def const_text(value) -> str:
 
 
 def const_semantic_token(value) -> str:
-    """常量 → 语义 token（键族 / 多样性度量的唯一出口）。
+    """常量 → 语义 token（`canonical_key` 已接入；多样性度量二期接入）。
 
     不变式：**`Const(a) == Const(b)` ⟹ `token(a) == token(b)`**
     （`ir.Const` 的 `__eq__`/`__hash__` 是 Python 口径：`True == 1 == 1.0`）。
     故 bool / int / float 一律走 `repr(float(v))`；str 保留 `repr`（带引号，
     与数值 token 构造上不相交）。
+
+    ⚠️ **-0.0 必须归一到 0.0**：Python 里 `-0.0 == 0.0` 为 True、hash 亦相同
+    ⇒ IR 判等为同一节点，但 `repr(-0.0)` 是 `'-0.0'` —— 不归一会让两个相等的树
+    得到 `#-0.0` / `#0.0` 两个键（2026-10-22 复核发现，已由
+    `test_const_token_respects_ir_equality` 的 `(-0.0, 0.0)` 用例锁死）。
     """
     kind = const_kind(value)
     if kind == 'str':
         return repr(value)
-    return repr(float(value))
+    num = float(value)
+    if num == 0.0:
+        num = 0.0                     # -0.0 → 0.0（与 IR 判等口径一致）
+    return repr(num)
 
 
 def const_numeric(value) -> float:

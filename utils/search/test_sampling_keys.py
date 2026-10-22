@@ -4,7 +4,7 @@ utils/search/test_sampling_keys.py — 采样层 + 键族回归（自 v4 回归�
 =============================================================================
 [迁移] 2026-10-22 C 方案：SampleSpace/slot_const 迁 `search/sampling.py`、
   canonical_key/subtree_keys 迁 `search/keys.py` 后，原 v4 regression_test 的
-  E 组（签名）与 H 组（采样）用例随迁本文件（合并为 9 个测试函数），判据原样。
+  E 组（签名）与 H 组（采样）用例随迁本文件（合并为 10 个测试函数），判据原样。
 
 [修正] 2026-10-22：原 `test_const_normalizes_numpy_scalars` 尾部
   `sp.resample_slot('ts_rank', 9, ...)` 引用**未定义**的 `sp`/`random`
@@ -84,6 +84,19 @@ def test_canonical_key_shape_frozen():
     for expr, expected in cases:
         got = canonical_key(v4.parse_expression(expr))
         assert got == expected, f'键形漂移: {expr} → {got!r}（期望 {expected!r}）'
+
+
+def test_canonical_key_negative_zero_same_key():
+    """`-0.0` 与 `0.0` 必须同键（IR 判等为同一节点）。
+
+    [修复] 2026-10-22 复核发现：`Const(-0.0) == Const(0.0)` 且 hash 相等，
+    但 `repr(-0.0) == '-0.0'` —— 未归一前 `CLOSE * -0.0` 与 `CLOSE * 0.0`
+    会得到 `#-0.0` / `#0.0` 两个键，违反「IR 判等 ⟹ 同 token」。
+    现由 `values.const_semantic_token` 统一归一，本用例钉在键族出口。
+    """
+    k_neg = canonical_key(v4.parse_expression('CLOSE * -0.0'))
+    k_pos = canonical_key(v4.parse_expression('CLOSE * 0.0'))
+    assert k_neg == k_pos, f'-0.0 与 0.0 键分叉: {k_neg!r} vs {k_pos!r}'
 
 
 # ============================================================

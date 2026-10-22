@@ -1049,7 +1049,10 @@ def test_const_token_respects_ir_equality():
     """
     from utils.ast.v4.values import const_semantic_token
 
-    for a, b in ((True, 1), (1, 1.0), (False, 0), (0, 0.0)):
+    for a, b in ((True, 1), (1, 1.0), (False, 0), (0, 0.0),
+                 # [新增] 2026-10-22 复核：-0.0 == 0.0 且 hash 相同 ⇒ 同一节点。
+                 #   repr(-0.0) 是 '-0.0'，不归一会让相等的树得到两个键。
+                 (-0.0, 0.0)):
         ca, cb = v4.Const(a), v4.Const(b)
         assert ca == cb and hash(ca) == hash(cb), \
             f'IR 判等前提变了: {a!r} vs {b!r}'
