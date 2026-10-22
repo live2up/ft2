@@ -23,7 +23,7 @@
 > **6 个消费点已全部接入**（printer / canonical_key / structural_key / diversity /
 > compile / panel_vm）——一期 4 个 + 二期 `structural_key` / `diversity._label`（同日完成）。
 > 随之：契约面 **41 → 42**（`CONTRACT_DECLS` 17 → 18）、模块 **12 → 13**、
-> 非测试 **3,502 → 3,612** 行。
+> 非测试 **3,502 → 3,626** 行。
 
 ---
 
@@ -98,7 +98,7 @@
 |---|---|---|
 | `errors.py` | 错误族（DSLError + 4 子类） | 44 |
 | `ir.py` | IR 节点 + `OpSpec` / `OPERATORS` + 遍历/深度/节点数 | 265 |
-| `values.py` | **Const 值域契约与投影**（kind/text/semantic_token/numeric 唯一出口） | 101 |
+| `values.py` | **Const 值域契约与投影**（kind/text/semantic_token/numeric 唯一出口） | 113 |
 | `declarations.py` | `Slot` / `VarSpec` / `slots_from_declaration` / `validate_slot` | 209 |
 | `registry.py` | `CALLABLES` 状态 + core 装载 + `register_*` + `make_*` | 526 |
 | `facts.py` | `ScopeFacts` 只读事实 | 131 |
@@ -110,7 +110,7 @@
 | `expression.py` | `Expression` 门面（求值 + 自省） | 86 |
 | `__init__.py` | 契约面装配（三表 + `__all__`） | 229 |
 
-**非测试合计 3,612 行 / 13 模块**（2026-10-22 常量值域收口后实测，按总行数计）。
+**非测试合计 3,626 行 / 13 模块**（2026-10-22 常量值域收口后实测，按总行数计）。
 
 > **[迁出·2026-10-22]** 原 `signature.py`（70 行）与 `space.py`（280 行）已删除，内容分别迁
 > `utils/search/keys.py`（`canonical_key` / `subtree_keys` + mcts structural 族）与
@@ -374,7 +374,7 @@ panel_vm._OP_BIN/_OP_UNARY + _VM_UNSUPPORTED
 | 手术 | `node_ops` | **`surgery` 路径寻址纯函数** |
 | 错误 | 散落 | **`DSLError` 单一基类 + 4 子类** |
 | 对外名字 | 57 | **42**（CALLS 18 / EXT 6 / DECLS 18，2026-10-22 常量值域收口后） |
-| 代码行（非测试） | 4,467 | **3,612**（13 模块） |
+| 代码行（非测试） | 4,467 | **3,626**（13 模块） |
 | 与 v2 关系 | 曾以 v2 为 parity 锚 | **零依赖**（v2 已删除） |
 
 ---
@@ -401,12 +401,12 @@ panel_vm._OP_BIN/_OP_UNARY + _VM_UNSUPPORTED
 | 套件 | 结果 |
 |---|---|
 | `utils/ast/v4` | **34/34**（C 方案把 E 组签名 6 + H 组采样 6 随迁；+2 常量值域用例） |
-| `utils/gp/v53` | 47/47 |
+| `utils/gp/v53` | 48/48 |
 | `utils/mcts/v3` | 44/44 |
 | `factor/v61` | 18/18 |
 | `utils/ast/v3` | 52/52 |
 | `utils/gp/v52b` | 25/25 |
-| `utils/search` | **14/14**（11 条原守卫 + 3 条版本独立守卫；+ `test_sampling_keys.py` 21/21） |
+| `utils/search` | **14/14**（11 条原守卫 + 3 条版本独立守卫；+ `test_sampling_keys.py` 23/23） |
 
 ### 9.3 开放决策（待拍）
 

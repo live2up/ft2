@@ -285,7 +285,7 @@ frozen 子树共享只发生在**对象层面** ⇒ 内存可 DAG、**值层面�
 
 ## 6. 采样层 `SampleSpace`〔[迁出] 2026-10-22 → `utils/search/sampling.py`〕
 
-> **[迁出] 2026-10-22 C 方案**：本节描述的 v4 `space.py` 已删除，`SampleSpace` / `slot_const` 现位于 `utils/search/sampling.py`（实现原样、rng 消耗顺序基线不变——模块搬家不改逻辑；gp/v53 回归 47 项锁定同 seed 复现）。这是对 2026-10-08 D7 改写的**再翻转**；下文保留作历史。
+> **[迁出] 2026-10-22 C 方案**：本节描述的 v4 `space.py` 已删除，`SampleSpace` / `slot_const` 现位于 `utils/search/sampling.py`（实现原样、rng 消耗顺序基线不变——模块搬家不改逻辑；gp/v53 回归 48 项锁定同 seed 复现）。这是对 2026-10-08 D7 改写的**再翻转**；下文保留作历史。
 
 ```python
 SampleSpace(functions, *, variables=None, facts=None, allow_diagnostics=False)
@@ -506,7 +506,7 @@ OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 python utils/ast/v4/regression_test.py
 
 用例组（2026-10-22 常量值域收口后 **34 项**）：A 求值 golden 指纹（v4 自基准）· B round-trip（v4 自身结构等价）· B2 严格参数/枚举槽 ·
 C 契约闸 · D 事实面 · F 手术冒烟 · **G 投影（printer）** ·
-**I 契约面冻结** ·〔E 签名 + H 采样 原 12 项已于 C 方案随迁 `utils/search/test_sampling_keys.py`（现 21 个测试函数）〕·
+**I 契约面冻结** ·〔E 签名 + H 采样 原 12 项已于 C 方案随迁 `utils/search/test_sampling_keys.py`（现 23 个测试函数）〕·
 **J 面板 VM**（2026-10-10 阶段 2：E0/E1 全原语 bit 对拍矩阵 + 组合/回落 +
 pow 特化位级用例 + `VM_MIN_N=8` 阈值与小面板安全）。
 

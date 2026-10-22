@@ -4,7 +4,7 @@ utils/search/test_sampling_keys.py — 采样层 + 键族回归（自 v4 回归�
 =============================================================================
 [迁移] 2026-10-22 C 方案：SampleSpace/slot_const 迁 `search/sampling.py`、
   canonical_key/subtree_keys 迁 `search/keys.py` 后，原 v4 regression_test 的
-  E 组（签名）与 H 组（采样）用例随迁本文件（合并为 21 个测试函数），判据原样。
+  E 组（签名）与 H 组（采样）用例随迁本文件（合并为 23 个测试函数），判据原样。
 
 [修正] 2026-10-22：原 `test_const_normalizes_numpy_scalars` 尾部
   `sp.resample_slot('ts_rank', 9, ...)` 引用**未定义**的 `sp`/`random`
@@ -276,6 +276,28 @@ def test_from_scope_conflicts_raise():
         SampleSpace.from_scope(weights={'trend': 30}, scope=sp_spec)
     with pytest.raises(ValueError):
         SampleSpace.from_scope(variables=set())
+
+
+def test_from_scope_default_blacklist_merges():
+    """默认路径 blacklist 必须与 SYNONYM_PAIRS 合并（v3.7）。
+
+    默认池的 `linearreg` / `wma` 是同义去重项（与 ts_predict / ts_decay_linear
+    数值等价）。用户 blacklist 只能追加，不能覆盖掉这两个。
+    """
+    from utils.search.sampling import SampleSpace
+    sp = SampleSpace.from_scope(blacklist={'ts_rank'})
+    assert 'ts_rank' not in sp
+    assert 'linearreg' not in sp, '默认同义去重被用户 blacklist 覆盖'
+    assert 'wma' not in sp
+    assert len(sp) == 86, len(sp)
+
+
+def test_from_scope_empty_primitive_scope_rejected():
+    """空 PrimitiveScope 与空 set 同罪：显式拒绝，不静默视为“不限制”（v3.7）。"""
+    from utils.search.sampling import SampleSpace
+    from utils.search.scope import PrimitiveScope
+    with pytest.raises(ValueError):
+        SampleSpace.from_scope(variables=PrimitiveScope())
 
 
 def test_from_scope_variables_narrow_functions():

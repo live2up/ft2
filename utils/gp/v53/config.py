@@ -163,7 +163,9 @@ class TreeGenConfig:
         #    · var_weights 只取**键**作闭集，变量权重仍归 tree_gen（§⑥）。
         scope_vars = (getattr(self.scope, 'variables', None)
                       if self.scope is not None else None)
-        if scope_vars:
+        # v3.7：PrimitiveScope 是普通 dataclass，空对象也 truthy —— 必须用
+        #   is_empty 判定，否则空 variables 会被误当"已声明"，var_weights 闭集失效。
+        if scope_vars is not None and not scope_vars.is_empty:
             variables = None       # scope 已声明；var_allowlist 保持旧行为（忽略）
         elif self.var_allowlist:
             variables = set(self.var_allowlist)

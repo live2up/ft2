@@ -1034,6 +1034,26 @@ def test_tree_config_var_weights_closure():
     assert len(cfg3.flat_pool) == 13, len(cfg3.flat_pool)
 
 
+def test_tree_config_empty_scope_variables_falls_back():
+    """ScopeSpec.variables 为空 PrimitiveScope 时，var_weights 闭集必须生效。
+
+    [修复] 2026-10-22 v3.7：PrimitiveScope 是普通 dataclass，空对象也 truthy；
+    原 `if scope_vars:` 会把它误判为"scope 已声明变量"，导致 facts.variables
+    变成 None（验证闸放宽）、函数池保留需要 HIGH/LOW 的函数。
+    """
+    import dataclasses
+    from utils.search.scope import PrimitiveScope, weights_to_scope_spec
+    from utils.search.scope_adapter import v4_sources
+    from utils.gp.v53.config import TreeGenConfig
+
+    spec = dataclasses.replace(
+        weights_to_scope_spec({'trend': 30}, sources=v4_sources()),
+        variables=PrimitiveScope())
+    cfg = TreeGenConfig(scope=spec, var_weights={'CLOSE': 1.0})
+    assert cfg.facts.variables == frozenset({'CLOSE'}), cfg.facts.variables
+    assert len(cfg.flat_pool) == 12, len(cfg.flat_pool)
+
+
 # ============================================================
 # main 入口（与 pytest 双兼容）
 # ============================================================

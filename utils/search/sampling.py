@@ -179,9 +179,13 @@ class SampleSpace:
 
         if weights is not None and scope is not None:
             raise ValueError('SampleSpace.from_scope: weights 与 scope 只能二选一')
-        if variables is not None and not variables:
-            raise ValueError(
-                'SampleSpace.from_scope: variables 不能为空集；不限制请传 None')
+        if variables is not None:
+            # v3.7：空闭集一律显式拒绝（set() 与空 PrimitiveScope 同罪，
+            #   否则会被静默当成"不限制"，把变量边界放宽为全部）。
+            if getattr(variables, 'is_empty', False) or not variables:
+                raise ValueError(
+                    'SampleSpace.from_scope: variables 不能为空闭集；'
+                    '不限制请传 None')
 
         var_scope = (variables_scope(variables, is_valid_var=sources.is_valid_var)
                      if variables is not None else None)
@@ -207,7 +211,10 @@ class SampleSpace:
             if var_scope is not None:
                 spec = replace(spec, variables=var_scope)
             if blacklist:
-                spec = replace(spec, blacklist=frozenset(blacklist))
+                # v3.7：默认池的 blacklist 是 SYNONYM_PAIRS（linearreg/wma 的
+                #   同义去重），用户 blacklist 必须**并集**而不是覆盖。
+                spec = replace(spec, blacklist=frozenset(
+                    set(spec.blacklist or ()) | set(blacklist)))
 
         resolved = resolve_scope(spec, sources=sources, auto_narrow=auto_narrow)
         flat_pool, cw = to_flat_pool(resolved)
