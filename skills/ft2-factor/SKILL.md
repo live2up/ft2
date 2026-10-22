@@ -44,8 +44,8 @@ gp = GPEngineV53(evaluator=evaluator, fitness=fitness, ...)
 
 > ⚠️ **`evaluator(tree)` 是唯一正确签名**，data 由调用方闭包（两代皆然）。
 > **但"tree"的类型随引擎换代**：v53 / mcts v3 收 **v4 IR `Node`**（配 `factor.v61` 的
-> `make_evaluator`），v52b / mcts v2 收 **v3 `ast.Expression`**（配 `factor.v6` 的
-> `make_evaluator`，该层已转维护）—— 两者**不可互换**：
+> `make_evaluator`），v52b 收 **v3 `ast.Expression`**（配 `factor.v6` 的
+> `make_evaluator`，该层已转维护；mcts v2 已删除）—— 两者**不可互换**：
 > 拿 v3 evaluator 喂 v53（或反之）会在求值期直接报错。**以源码为准。**
 
 ---
@@ -63,8 +63,8 @@ from factor.v61 import make_evaluator, IndustryFitness, FacEngine, FactorExpress
 | `IndustryFitness(...)` | 行业轮动适应度 | `fitness.compute(面板) → float` |
 | `FacEngine` | 因子轮动回测（fast / full / vector 三模式） | `FacEngine.backtest(panel, assets, mode='fast', top_n=3)` |
 
-> **维护版对照**：`factor.v6`（转维护）= `make_evaluator` 收 **v3 `ast.Expression`**（配 gp v52b /
-> mcts v2），另有 `make_evaluator_ir`（v4 IR）—— 后者已转正为 v61 的 `make_evaluator`。
+> **维护版对照**：`factor.v6`（转维护）= `make_evaluator` 收 **v3 `ast.Expression`**（配 gp v52b；
+> mcts v2 已删除），另有 `make_evaluator_ir`（v4 IR）—— 后者已转正为 v61 的 `make_evaluator`。
 > 新代码一律用 v61。
 | `FacEngine.backtest(...)` | 因子轮动回测 | 返回 `AccountAnalyzer`，详见 ft2-backtest |
 
@@ -181,7 +181,7 @@ TreeGenConfig(
 | 字段 | 说明 |
 |---|---|
 | `weights` ★ | **首推入口**：预置组（8 场景分类）/ 自定义组 / 单函数份额；dict = 概率档，set/list = 集合档（与 MCTS 同源，见 §四） |
-| `scope` | `ScopeSpec`（`utils.ast.constraints`，程序化构造）；与 `weights` **互斥**（同时给 → ValueError） |
+| `scope` | `ScopeSpec`（`utils.search.scope`，程序化构造）；与 `weights` **互斥**（同时给 → ValueError） |
 | `var_weights` | 变量偏置：**黑名单式**，未列即禁（生效变量集 = 本 dict 的键）。想"偏置不禁"必须把 6 个变量全写上 |
 | `var_allowlist` | 变量闭集（契约7 原则 V）：自动剔除变量需求越界的原语；与显式聚焦冲突 → **启动期报错** |
 | `group_weights` | 形状层占比（func/comparison/logic/binary_op/unary_op/ternary），一般不改；**类间比例由 `weights` 决定** |
@@ -194,7 +194,7 @@ TreeGenConfig(
 > —— 方向闭环的现代替代见 §3.2 的 **`weight_provider`**。
 
 > **默认范围**：`weights` 与 `scope` 皆不传 ⇒ 全部可搜索分类、**每函数等权**
-> （口径与 v52b 的"按分类规模加权"不同，登记在 `v53/scope_adapter.py`）。
+> （口径与 v52b 的"按分类规模加权"不同，登记在 `utils.search.scope_adapter.default_scope_spec()`）。
 > **已不是"静默忽略"**：权重池含未注册函数名、`group_weights` 含未知形状组 ⇒ **启动期 ValueError**（契约7：冲突不静默）。
 > 出口：`tree_config.flat_pool`（一级采样池）/ `resolved_scope`（剔除原因）/ `allowed_variables`（生效变量集）/ `facts`（`ScopeFacts` 事实面）/ `space`（`SampleSpace` 采样面）/ `describe()`（一行摘要，进实验日志）。
 
@@ -278,7 +278,7 @@ from utils.search import SeedSpec, SearchReport, EvaluatorSpec, FitnessSpec, \
 | 契约4 LLM 接口 | 引擎不感知，接力在编排层 |
 | 契约5 `DiversitySpec` | 多样性折扣 |
 | 契约6 `ExpressionArchive` | 表达式归档（`ExpressionRecord` + `InMemoryArchive`，DAG 谱系） |
-| 契约7 搜索空间 | **一份声明、两档表达、双道闸**：`weights`（首推）/ `scope=ScopeSpec`；GP 取概率档、MCTS 取集合档（同源合法集）；原则 V（变量闭集自动剔原语）；验证侧：**v53 与 mcts v3 走 v4 `ScopeFacts.violations`**（IR 原生），v52b / mcts v2 走 `to_syntax_constraint()`。详见 `utils/search/规范架构.md` §8 |
+| 契约7 搜索空间 | **一份声明、两档表达、双道闸**：`weights`（首推）/ `scope=ScopeSpec`；GP 取概率档、MCTS 取集合档（同源合法集）；原则 V（变量闭集自动剔原语）；验证侧：**v53 与 mcts v3 走 v4 `ScopeFacts.violations`**（IR 原生），v52b 走 `to_syntax_constraint()`（mcts v2 已删除）。详见 `utils/search/规范架构.md` §8 |
 
 > 契约7 出口：`tree_config.flat_pool`（一级平铺采样池）/ `resolved_scope`（剔除原因 + 警告）/ **`allowed_variables`（生效变量集）/ `facts`（`ScopeFacts` 事实面）/ `space`（`SampleSpace` 采样面，v53 独有）** / `describe()`（一行摘要）。
 > 种子与 motif **豁免验证侧闸门但记录**。新增范围/聚焦能力前先读契约7，别另造字段。

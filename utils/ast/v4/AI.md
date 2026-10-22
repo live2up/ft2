@@ -18,7 +18,7 @@
 
 | | `utils/ast/v2`（**已删除 2026-10-21**） | `utils/ast/v3` | `utils/ast/v4` |
 |---|---|---|---|
-| 定位 | ~~冻结保留（parity 红线）~~ 已删除 | 维护（既有消费端，48 项回归） | **主线** |
+| 定位 | ~~冻结保留（parity 红线）~~ 已删除 | 维护（既有消费端，52 项回归） | **主线** |
 | 树类型 | `ast.Expression` | `ast.Expression` | **自有 frozen IR**（`Var/Const/Call/Hole`） |
 | 手术 | `surgery.py` 私有名 | `v3/node_ops.py`（就地改，返回 bool） | **`v4/surgery.py`**（纯函数 + 路径寻址，返回新树） |
 | 声明 | `FunctionSpec` 可变 | frozen dataclass + `SearchSpace` 六出口 | frozen dataclass + **`ScopeFacts`**（采样已迁 search，见 §6） |
@@ -43,7 +43,13 @@
 |---|---|---|
 | `CONTRACT_CALLS` | **引擎消费面**：gp/v53 / mcts/v3 / factor/v61 / utils/search 直接调用 | **18（C 方案核，守卫带宽 14~22）** |
 | `CONTRACT_EXTENSIONS` | **公共扩展面**：`register_*` / `unregister_*`（外部注册，非引擎依赖） | 6（固定） |
-| `CONTRACT_DECLS` | **声明面**：IR 数据类型 + **算子词汇/元数据**（`OPERATORS`）+ 值域事实（`py_scalar`）+ 槽类型（`Slot`）+ 错误基类 | 随声明/算子词汇演进，不入带宽统计 |
+| `CONTRACT_DECLS` | **声明面**：IR 数据类型 + **算子词汇/元数据**（`OPERATORS`）+ 值域事实（`py_scalar` / `const_semantic_token`）+ 槽类型（`Slot`）+ 错误基类 | 随声明/算子词汇演进，不入带宽统计 |
+
+> **[调整] 2026-10-22 常量值域收口（契约面 41 → 42）**：
+> · 入 `const_semantic_token`（DECLS）—— 值域投影里**唯一跨包消费**的名字
+>   （`search/keys.py` 算键）；与 `py_scalar` 同属"IR 值域事实"，故随声明面发布。
+>   其余三个投影（`const_kind` / `const_text` / `const_numeric`）只有 v4 包内消费，
+>   留 `values` 子模块不进契约面。
 
 > **[调整] 2026-10-22 C 方案（契约面 42 → 41）**：
 > · 出：`canonical_key` / `subtree_keys`（→ `search/keys.py`）、
@@ -73,7 +79,8 @@
 > `grammar_spec_compact` → `compact_grammar`（**已于 2026-10-21 S1 删除**，
 > 零生产消费）。`AstExpression` → `Expression` 保留。两个旧名在 v4 侧
 > **零外部消费端** ⇒ 独立化成本 = 0。**契约面计数不变**，
-> 守卫断言按新名同步。caveat：v3 仍是**数值/行为语义** parity 锚（§14），
+> 守卫断言按新名同步。caveat：v3 是既有消费端的维护版基线；**v4 自身已于
+> 2026-10-21 把 §14 重定性为 golden 自基准，不再以 v3 作 parity 锚**。
 > 本次独立的是**命名**，不是求值语义。
 
 > **[新增] 2026-10-10 `const_data_sites`（调用面 26→27，带宽内）**：类型层
@@ -130,11 +137,34 @@ Call(name: str, args: Tuple[Node, ...])
 Hole(hint: str = '')               # D4=① 一期仅预留：parse 不产生、求值遇之即拒
 ```
 
+### 4.1 常量值域契约与投影（2026-10-22 收口）
+
+`Const` 值域 = **bool / int / float / str**（构造期 `py_scalar` 归一；`bool` 必须先于 `int` 判别）。
+值域投影**只允许**走 `v4/values.py`，禁止消费点自行 `float(...)` / `str(...)`：
+
+| 投影 | 规则 | 消费点 |
+|---|---|---|
+| `const_kind(v)` | 唯一判别：`'bool'` / `'int'` / `'float'` / `'str'`；非法值 → `DSLParamError` | values 内部 / 需分流的消费点 |
+| `const_text(v)` | DSL 文本：`True` / `1` / `1.0` / `'linear'`（可被 parse 回收） | `printer.expr_str` |
+| `const_semantic_token(v)` | 语义 token：bool/int/float → `repr(float(v))`；str → `repr(v)` | `search/keys` 键族（**契约面 DECLS**） |
+| `const_numeric(v)` | 编译期数值：bool→1.0/0.0；int/float→float；**str→`DSLParamError`** | `compile._build` / `panel_vm` |
+
+**硬不变式**：`Const(a) == Const(b)` ⟹ `token(a) == token(b)`。
+`Const.__eq__`/`__hash__` 是 Python 口径（`True == 1 == 1.0`），所以三者**必须同 token（`'1.0'`）**；
+给 bool 单独键形（如 `#True`）会制造"相等的树得到不同键"，破坏去重/缓存 ——
+由 `regression_test.py::test_const_token_respects_ir_equality` 拦住。
+
+**为什么不是每处各判一次**：收口前 6 个消费点（printer / canonical_key /
+structural_key / diversity / compile / panel_vm）有 4 套口径，枚举 str 常量在
+键层与编译层各崩一次；printer 早在 10-21
+修过同一类问题 —— "同一知识多份副本"才是这批缺陷的共同根因。
+**新增消费 `Const` 的代码必须先在 `values.py` 选投影、并补 K 组矩阵用例。**
+
 **参数命名规范（2026-10-08 定，跨模块/跨引擎一致，读一侧可迁移到另一侧）**：
 
 > **适用范围（用户划界）**：本表**只约束 ast v4 及其消费端（gp/v53）**——
 > 命名以 v4 的 IR 体系自身为准，**v3 不是参照系、不是兼容对象、更不在统一范围**。
-> v3/v2 是维护/冻结版（各有 8 个消费端与 rng 兼容基线），其命名一律不动；
+> v3 是维护版（既有消费端与 rng 兼容基线），其命名一律不动；v2 已删除（2026-10-21）；
 > v4 代码中保留的"与 v3 同/异"字样仅为历史出处标注，不构成命名义务。
 
 | 语义 | 规范名 | 说明 |
@@ -408,23 +438,23 @@ ScopeFacts(functions=None, variables=None, allow_diagnostics=False)
 
 ## 11. 范围解析不在 v4〔2026-10-22：范围链 → `utils/search/scope.py`（RegistrySources 注入式，无锚）+ `scope_adapter.py`（v4_sources 工厂）〕
 
-`ScopeSpec` / `resolve_scope` / `weights_to_scope_spec` / `ConstraintManager`
-在 `utils/ast/constraints.py`（**跨版本共用件，默认锚仍是 v2 事实源**）。
-新一代引擎按注入缝解析：
+`ScopeSpec` / `resolve_scope` / `weights_to_scope_spec` 已迁 **`utils/search/scope.py`**
+（零 ast 依赖，事实源由 `RegistrySources` 显式注入，**无缺省锚**）；`utils/ast/constraints.py`
+只剩约束器族（`ConstraintManager` 等，绑 Python `ast`，服务维护版 gp/v52·v52b）。
+新一代引擎按注入式解析：
 
 ```python
-from utils.ast.constraints import resolve_scope, weights_to_scope_spec
-from utils.ast.v4.registry import CALLABLES, FUNC_CATEGORIES
-from utils.ast.core import VALID_FUNC_CATEGORIES
+from utils.search.scope import resolve_scope, weights_to_scope_spec
+from utils.search.scope_adapter import v4_sources
 
-spec = weights_to_scope_spec(weights, variables=var_allowlist)
-resolved = resolve_scope(spec, func_registry=CALLABLES,
-                         func_categories=FUNC_CATEGORIES,
-                         valid_categories=VALID_FUNC_CATEGORIES)
+sources = v4_sources()
+spec = weights_to_scope_spec(weights, variables=var_allowlist, sources=sources)
+resolved = resolve_scope(spec, sources=sources)
 # → 展平为 {函数名: 权重} 后喂 SampleSpace
 ```
 
-> 这样 v4 保持 C4 零外依赖（不 import constraints），而范围语义仍只有一处实现。
+> v4 仍保持 C4 零外依赖（不 import `utils.search` 的搜索实现）；范围语义单点在
+> `utils/search/scope.py`，消费侧经 `search/scope_adapter.py` 注入事实源。
 
 ---
 
@@ -469,9 +499,9 @@ OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 python -m pytest utils/ast/v4/regressio
 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 python utils/ast/v4/regression_test.py
 ```
 
-用例组（2026-10-22 后 **32 项**）：A 求值 parity（v3↔v4）· B round-trip + 跨引擎字符串 parity · B2 严格参数/枚举槽 ·
+用例组（2026-10-22 常量值域收口后 **34 项**）：A 求值 golden 指纹（v4 自基准）· B round-trip（v4 自身结构等价）· B2 严格参数/枚举槽 ·
 C 契约闸 · D 事实面 · F 手术冒烟 · **G 投影（printer）** ·
-**I 契约面冻结** ·〔E 签名 + H 采样 共 12 项已于 C 方案随迁 `utils/search/test_sampling_keys.py`〕·
+**I 契约面冻结** ·〔E 签名 + H 采样 原 12 项已于 C 方案随迁 `utils/search/test_sampling_keys.py`（现 9 个测试函数）〕·
 **J 面板 VM**（2026-10-10 阶段 2：E0/E1 全原语 bit 对拍矩阵 + 组合/回落 +
 pow 特化位级用例 + `VM_MIN_N=8` 阈值与小面板安全）。
 

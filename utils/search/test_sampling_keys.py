@@ -4,7 +4,7 @@ utils/search/test_sampling_keys.py — 采样层 + 键族回归（自 v4 回归�
 =============================================================================
 [迁移] 2026-10-22 C 方案：SampleSpace/slot_const 迁 `search/sampling.py`、
   canonical_key/subtree_keys 迁 `search/keys.py` 后，原 v4 regression_test 的
-  E 组（签名）与 H 组（采样）5 条用例随迁本文件，判据原样。
+  E 组（签名）与 H 组（采样）用例随迁本文件（合并为 9 个测试函数），判据原样。
 
 [修正] 2026-10-22：原 `test_const_normalizes_numpy_scalars` 尾部
   `sp.resample_slot('ts_rank', 9, ...)` 引用**未定义**的 `sp`/`random`
@@ -41,6 +41,49 @@ def test_signature_commutative_and_macro_equivalence():
     kx = canonical_key(v4.parse_expression(
         'ts_cov(CLOSE, VOLUME, 60) / (ts_std(VOLUME, 60) ** 2)'))
     assert kb == kx, '宏 ≡ 手写展开式 键等价（去重语境天然算同一表达式）'
+
+
+def test_signature_enum_string_constants():
+    """枚举 str 槽（cs_quantile.interpolation）必须可入键，且不同枚举值不同键。
+
+    [修复] 2026-10-22：原 canonical_key 对 Const 一律 float(value)，遇到
+    `Const('linear')` 抛 ValueError；GP archive / MCTS 根节点构造会中断，
+    Individual 侧则被 try/except 吞成空签名。
+    """
+    k_linear = canonical_key(v4.parse_expression(
+        "cs_quantile(CLOSE, 0.5, 'linear')"))
+    k_nearest = canonical_key(v4.parse_expression(
+        "cs_quantile(CLOSE, 0.5, 'nearest')"))
+    assert k_linear == "cs_quantile(CLOSE,#0.5,#'linear')"
+    assert k_nearest == "cs_quantile(CLOSE,#0.5,#'nearest')"
+    assert k_linear != k_nearest, '不同枚举值不得同键'
+    # expr_str → parse 回环必须同键（打印/回收不改变去重身份）
+    assert canonical_key(v4.parse_expression(v4.expr_str(
+        v4.parse_expression("cs_quantile(CLOSE, 0.5, 'linear')")))) == k_linear
+
+
+def test_canonical_key_shape_frozen():
+    """键形快照（收口前后必须逐位相同；任何格式漂移即红）。
+
+    [新增] 2026-10-22 常量值域收口：把 `canonical_key` 从「各处自行 `float(v)`」
+    改为「`values.const_semantic_token` 单点投影」时，**键形承诺零变化**——
+    本用例把这一承诺钉成字面量。改动键形 = 去重/缓存口径断代，必须先改这里
+    并在提交信息里登记断代原因。
+    """
+    cases = [
+        ('ts_mean(CLOSE, 20)', 'ts_mean(CLOSE,#20.0)'),
+        ('cs_rank(ts_roc(CLOSE, 10))', 'cs_rank(ts_roc(CLOSE,#10.0))'),
+        ('CLOSE + HIGH', '__op_add(CLOSE,HIGH)'),
+        ('beta(CLOSE, VOLUME, 60)',
+         '__op_div(ts_cov(CLOSE,VOLUME,#60.0),__op_pow(ts_std(VOLUME,#60.0),#2.0))'),
+        ("cs_quantile(CLOSE, 0.5, 'linear')", "cs_quantile(CLOSE,#0.5,#'linear')"),
+        ('cs_normalize(CLOSE, True)', 'cs_normalize(CLOSE,#1.0)'),
+        ('CLOSE ** 2', '__op_pow(CLOSE,#2.0)'),
+        ('ts_delta(CLOSE, 1)', 'ts_delta(CLOSE,#1.0)'),
+    ]
+    for expr, expected in cases:
+        got = canonical_key(v4.parse_expression(expr))
+        assert got == expected, f'键形漂移: {expr} → {got!r}（期望 {expected!r}）'
 
 
 # ============================================================

@@ -10,7 +10,8 @@ utils/ast/v4/compile.py — 编译管线后段（IR 闭包编译 + cs 提升 + �
 ft2/面板原生求值方案.md；逐位一致由回归 J 组锁定）。
 
 逐位一致契约（与 v3 compiler 头注释逐条对齐，勿改数值）:
-  · 常量 → np.array([float(v)])（size-1 数组；bool → 1.0/0.0）
+  · 常量 → np.array([const_numeric(v)])（size-1 数组；bool → 1.0/0.0；
+    str → DSLParamError，见 `values.py` 值域契约）
   · div/floordiv → |b|<=1e-10 或 NaN 分母 → NaN（P1-N2 语义）
   · mod → errstate 抑制 + 同上；pow → clip(a,±1e6) ** clip(b,±10)
   · 比较 → 1e-10 容差形式；and → 逐值 minimum（NaN 传播）；or → maximum
@@ -33,6 +34,7 @@ import numpy as np
 from .errors import DSLError, DSLSecurityError
 from .ir import (Node, Var, Const, Call, Hole, IF_NAME, BOOL_NAMES,
                  OPERATORS, static_numeric)
+from .values import const_numeric
 from .parse import get_variables
 from .registry import CALLABLES, SAFE_CONSTANTS, validate_slot
 
@@ -132,9 +134,12 @@ def _name_lookup(name: str, data: Dict[str, Array]) -> Array:
 
 def _build(node: Node) -> Closure:
     # 常量 → size-1 数组（v3 同形态，保证逐位一致）
+    # [重构] 2026-10-22 常量值域收口：数值投影统一走 `values.const_numeric`
+    #   （bool→1/0、int/float→float、str→DSLParamError）。原实现自行判断
+    #   bool 后 `float(v)`，遇枚举槽字符串常量抛裸 ValueError，且与面板 VM
+    #   的同段逻辑是两份副本。
     if isinstance(node, Const):
-        v = node.value
-        val = (1.0 if v else 0.0) if isinstance(v, bool) else float(v)
+        val = const_numeric(node.value)
         return lambda data: np.array([val])
 
     if isinstance(node, Var):

@@ -137,6 +137,11 @@ from .registry import (
 # [删除] 2026-10-21 S1：`compact_grammar`（原 grammar_spec_compact，LLM 语法
 #   出口）零生产消费，随 S1 删除；语法说明由文档承担。
 from .expression import Expression
+# [新增] 2026-10-22 常量值域收口：`const_semantic_token` 是**值域投影**里唯一
+#   跨包消费的名字（search/keys.py 算键），按 py_scalar 先例上声明面；
+#   其余三个投影（const_kind / const_text / const_numeric）只有 v4 包内
+#   消费（printer / compile / panel_vm），留 values 子模块。
+from .values import const_semantic_token
 # [迁出] 2026-10-22 C 方案：采样层（SampleSpace/slot_const）迁
 #   `utils/search/sampling.py` —— 对 2026-10-08 D7 改写的**再翻转**
 #   （当时拍板采样落 v4 内；C 方案按"搜索语义归 search 层"归位）。
@@ -152,7 +157,7 @@ from .expression import Expression
 #     子模块）；prune / swap / compact_grammar 已直接删除（S1 概念精简）。
 #   · CONTRACT_EXTENSIONS = **公共扩展面**（register_* / unregister_*）：
 #     给外部用户注册自定义原语/宏/变量，不是引擎依赖，故单列、不占调用带宽。
-#   · CONTRACT_DECLS = **声明面**（IR 数据类型 + 算子名词汇 + 错误基类），
+#   · CONTRACT_DECLS = **声明面**（IR 数据类型 + 算子名词汇 + 值域投影 + 错误基类），
 #     条目随声明/算子词汇演进，**不参与 26±4 的带宽统计**（不可压缩：
 #     消费者要做 isinstance / 构造 `__op_*` / except，缺一即无法消费）。
 #     算子名词汇（`BINOP_NAMES` 等）**必须随表示层一起发布** —— 否则造树侧
@@ -214,6 +219,9 @@ CONTRACT_DECLS = (
     #   search/sampling.py 跨包消费）。
     'BINOP_NAMES', 'UNARY_NAMES', 'CMP_NAMES', 'BOOL_NAMES', 'IF_NAME',
     'COMMUTATIVE_OPS', 'OPERATORS', 'py_scalar',
+    #   [新增] 2026-10-22 常量值域收口：语义 token 投影（键族/多样性跨包消费；
+    #   与 py_scalar 同属"IR 值域事实"，故随声明面发布而非进调用面）
+    'const_semantic_token',
     # ── 错误族（单一基类 + 范围错误；三个子类降级为 errors 子模块）──
     'DSLError', 'ScopeError',
 )

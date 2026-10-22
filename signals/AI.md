@@ -1,6 +1,6 @@
 # signals 模块 AI 助手指南
 
-> **版本：v5 | 更新日期：2026-09-21**
+> **版本：v5 | 更新日期：2026-10-22（文档校正：AST 后端 v2 → v3；v2 已删除）**
 
 ## 项目定位
 
@@ -10,21 +10,25 @@
 
 | 版本 | 状态 | 说明 |
 |------|------|------|
-| **v5** | **主力** | 直连 `utils.ast.v2`，无兼容壳，88 原语 + 1 宏, SigEngine |
+| **v5** | **主力** | 直连 `utils.ast.v3`（2026-10-07 波一切换；v2 已于 2026-10-21 删除），`SigEngine` |
 | v4 | **🔒 冻结** | 兼容重导出壳 `utils.ast`（v1→v2 桥接），仅供历史检验 |
 | v3 | 已删除 | 2026-09-10 移除，自研体系被 v5 完全替代 |
+
+> **AST 版本边界**：`signals/v5` 的 AST 依赖是 **`utils.ast.v3`（维护版）**，不是 v4。
+> 本文中“v2”仅出现在沿革对照；实际导入一律 `from utils.ast.v3 import ...`。
 
 ## v5 核心架构
 
 ```
-v5:  Python ast.parse() → utils.ast.v2 88 原语实时计算 → 连续/0/1信号 → SigEngine
+v5:  Python ast.parse() → utils.ast.v3 原语实时计算 → 连续/0/1信号 → SigEngine
                             │
-                    utils/ast/v2 (权威基础设施)
+                    utils/ast/v3 (维护版基础设施，signals/v5 直连)
+                     ├── registry.py   (原语 + 宏 + 变量)
+                     ├── parse.py      (AST 解析/安全校验)
+                     ├── compiler.py   (编译式求值)
                      ├── spec.py       (AstExpression 基类 + 构建器/GLM规格)
-                     ├── dsl.py        (AST解析/求值/安全校验)
-                     ├── registry.py   (88 原语 + beta宏 + 变量)
-                     ├── resolver.py   (CsResolver 截面函数解算)
-                     └── functions.py  (原语实现 + 变量 + 宏)
+                     ├── node_ops.py   (手术面)
+                     └── signature.py  (签名键)
 ```
 
 ## 依赖关系
@@ -34,7 +38,7 @@ v5:  Python ast.parse() → utils.ast.v2 88 原语实时计算 → 连续/0/1信
                   Expression
                        │
                        ▼
-              utils/ast/v2
+              utils/ast/v3
             (权威 DSL: 解析/求值/安全/截面)
                        │
                        ▼
@@ -42,57 +46,49 @@ v5:  Python ast.parse() → utils.ast.v2 88 原语实时计算 → 连续/0/1信
              (Engine/Account/Analyzer)
 ```
 
-重要：**v5 直连 `utils.ast.v2`，无中间兼容层**。`signals/v4/`（v4→v2 桥接壳）已于 **2026-09-29 归档删除**（import 断链于 2026-07-16，全库零活跃调用方；git 历史可追溯）。
+重要：**v5 直连 `utils.ast.v3`，无中间兼容层**。`signals/v4/`（v4→v2 桥接壳）已于 **2026-09-29 归档删除**（import 断链于 2026-07-16，全库零活跃调用方；git 历史可追溯）。
 
-新代码推荐：`from utils.ast.v2 import register_function, register_variable`
+新代码推荐：`from utils.ast.v3 import register_function, register_variable`
 或 `from signals.v5 import Expression, SigEngine`（一站式）
 
-## utils/ast 版本说明
+## utils/ast 版本说明（signals/v5 视角）
 
-`signals/v5` 依赖的 `utils/ast` 有两个版本：
+`signals/v5` 的 AST 依赖是 **`utils/ast/v3`**（维护版，2026-10-07 起）：
 
 | 目录 | 状态 | 说明 |
 |------|------|------|
-| **`v2/`** | **✅ 唯一权威** | 88 原语 + beta 宏，所有消费方统一 import |
-| `v1/` | **🔒 冻结** | 仅供历史检验，80 原语，无引用方，仅留档 |
+| **`v3/`** | **✅ 现行依赖** | 原语/宏/求值/手术/签名；`signals/v5` 直连 |
+| `v4/` | 主力（其他消费端） | 自有 frozen IR；`signals/v5` 尚未迁移 |
+| `v2/` | **已删除**（2026-10-21） | 旧版基础设施，`import` 即 `ModuleNotFoundError` |
 
-### v1 → v2 关键变化
-
-| 维度 | v1 (冻结) | v2 (权威) |
-|------|-----------|-----------|
-| 原语数 | 80 | **88** (+ beta 宏) |
-| 架构文件 | `expr_base.py` + `variables.py` | `spec.py` (合并) + `functions.py` (合并 variables) |
-| 注册入口 | 分散 + `registry.py` 重导出 | `registry.py` 统一入口 (`register()` 一站式) |
-| 回归函数 | `ts_regression(y,x,d,rettype)` | `reg_slope/intercept/resid/predict/rsq` + `ts_slope/intercept/resid/predict/rsq` |
-| 截面 | `cs_rank/zscore/scale/winsorize/quantile` | + `cs_normalize` |
-| 新增原语 | — | `ts_autocorr/ts_step/ts_hump/ts_scale/ts_quantile/ts_ar_resid/neg/sin/cos/gauss/p4/softsign/square_sigmoid/max/min` |
-| 宏系统 | 无 | beta 宏 (`ts_cov(x,y,d)/(ts_std(y,d)**2)`) |
-
-**v2 架构细节**（AI 只需读 `registry.py` + `dsl.py` + `spec.py`）：
+**v3 架构细节**（AI 只需读 `registry.py` + `parse.py` + `spec.py`）：
 
 ```
-utils/ast/v2/
+utils/ast/v3/
 ├── registry.py   ★ 核心 — 函数表/变量表/宏表 + register() 热注册
-├── dsl.py        ★ 常用 — parse/evaluate/validate/安全校验/截面排名
-├── spec.py       ★ 常用 — AstExpression 基类 + 构建器/LLM规格
-├── resolver.py   按需   — CsResolver 截面嵌套解算
-└── functions.py  实现 — 纯 numba 计算细节（不需读）
+├── parse.py      ★ 常用 — parse / 安全校验 / 宏展开
+├── compiler.py   ★ 常用 — 编译式求值（闭包链 / 面板调度）
+├── spec.py       ★ 常用 — AstExpression 基类 + SearchSpace 六出口
+├── node_ops.py   按需   — 手术面（sites / param_sites / replace / simplify）
+└── signature.py  按需   — canonical_key / subtree_keys
 ```
 
-权威原语清单：`from utils.ast.v2 import FUNC_REGISTRY`（消费端一律经顶层版本契约面）
+权威原语清单：`from utils.ast.v3 import FUNC_REGISTRY`（消费端一律经顶层版本契约面）
+
+> **沿革**：v1 → v2 的 80→88 原语与 beta 宏变化见 `docs/archive/`；`utils/ast/v2` 已于
+> 2026-10-21 删除。本文不再维护 v2 的 `dsl.py` / `resolver.py` / `functions.py` 路线。
 
 ## 目录结构
 
 ```
 signals/
-├── v5/                     # 主力 ← 直连 utils.ast.v2
-│   ├── expression.py       # Expression (继承 utils.ast.v2.AstExpression)
+├── v5/                     # 主力 ← 直连 utils.ast.v3
+│   ├── expression.py       # Expression (继承 utils.ast.v3.AstExpression)
 │   ├── engine.py           # SigEngine (从 v4 原样迁移)
-│   ├── registry.py         # 便捷重导出 → utils.ast.v2
+│   ├── registry.py         # 便捷重导出 → utils.ast.v3
 │   ├── market_breadth.py   # 市场宽度特征
 │   ├── wf_result.py        # WalkForwardResult
-│   ├── search/             # GP遗传 + 网格搜索 (基于 utils.gp.v5)
-│   │   ├── gp.py           # SigGPEngine (utils.gp.v5 核心)
+│   ├── search/             # 参数网格搜索（SigGPEngine 已于 2026-10-21 随 ast v2 删除）
 │   │   └── grid.py         # GridSearch
 │   ├── validate/           # 信号验证 (从 v4 升级)
 │   │   ├── single.py       # validate_single
@@ -365,7 +361,7 @@ unregister_variable('MY_VAR')
 ```
 
 > **注意**: 注册是进程级全局操作，重复注册会覆盖并警告。推荐脚本顶部注册、末尾注销。
-> 新代码推荐直接 `from utils.ast.v2 import register_function, register_variable`。
+> 新代码推荐直接 `from utils.ast.v3 import register_function, register_variable`。
 
 ### 6. V5 原语覆盖 (vs 竞品)
 
@@ -379,17 +375,17 @@ unregister_variable('MY_VAR')
 | 回归 | — | — | — | **11** |
 | **总计** | **56** | **10** | **21** | **93** |
 
-> **注意**: 部分函数跨类别（如 `persist` 既是信号也属时序），总计 **88 个唯一函数**。
-> 权威原语定义在 `utils/ast/v2/registry.py` (FUNC_REGISTRY)。
+> **注意**: 部分函数跨类别（如 `persist` 既是信号也属时序），总计 **93 条声明**；唯一函数/宏口径以 `utils/ast/core/declarations.py` 为准。
+> 权威原语定义在 `utils/ast/v3/registry.py` (FUNC_REGISTRY)。
 > `signals/v4/` 桥接壳已于 2026-09-29 归档删除。新增原语请用 `register_function()` 注册到
-> `utils/ast.v2`。
+> `utils/ast/v3`。
 
 ---
 
 ## 安全模型
 
 ```
-ast.parse(expr) → 三层白名单校验 (实现在 utils/ast/v2/dsl.py):
+ast.parse(expr) → 三层白名单校验 (实现在 utils/ast/v3/parse.py):
   1. 节点类型白名单 (Import/Attribute/Lambda 等35种禁止)
   2. 函数名白名单 (88个注册原语 + beta宏 + 临时注册)
   3. 变量名白名单 (70+合法变量前缀)
@@ -405,10 +401,10 @@ v5 从 v4 原样迁移，核心变化仅为 AST 源路径：
 
 | 维度 | v4 (已删除) | v5 (主力) |
 |------|-----------|-----------|
-| AST 源 | `utils.ast` (v1→v2 桥接) | `utils.ast.v2` (直连) |
-| 表达式基类 | `utils.ast.AstExpression` | `utils.ast.v2.AstExpression`（顶层）|
-| 评估函数 | `utils.ast.dsl.evaluate` | `utils.ast.v2.evaluate`（顶层）|
-| 注册表 | `utils.ast` | `utils.ast.v2` |
+| AST 源 | `utils.ast` (v1→v2 桥接) | `utils.ast.v3` (直连) |
+| 表达式基类 | `utils.ast.AstExpression` | `utils.ast.v3.AstExpression`（顶层）|
+| 评估函数 | `utils.ast.dsl.evaluate` | `utils.ast.v3.evaluate`（顶层）|
+| 注册表 | `utils.ast` | `utils.ast.v3` |
 | 搜索核心 | `utils.gp.v4` | `utils.gp.v5` |
 | 导入方式 | `from signals.v4 import ...` | `from signals.v5 import ...` |
 
@@ -418,17 +414,17 @@ v5 从 v4 原样迁移，核心变化仅为 AST 源路径：
 
 ## 注意事项
 
-- **v5 主力**：`from signals.v5 import Expression, SigEngine`，直连 utils.ast.v2
-- utils/ast/v1 已删除（2026-09-25，全库零依赖后移除），新代码一律 `utils.ast.v2`
+- **v5 主力**：`from signals.v5 import Expression, SigEngine`，直连 utils.ast.v3
+- utils/ast/v1 已删除（2026-09-25，全库零依赖后移除），新代码一律 `utils.ast.v3`
 - v4 **🔒 冻结**，仅含兼容重导出壳，仅供历史检验
 - v3 已删除（2026-09-10），自研 Parser/FeatureSpace/Pipeline/Scoring/Monitor 均被 v5 替代
 - `generate()` 确保索引对齐到 data 尾部；`evaluate_panel()` 取**资产公共日期**为 index（[合并] 2026-09-30 取消逐列 dropna 交集裁剪，冷启动行保留 NaN）
 - fast 模式内部走 `core.Engine.run_fast()` + `FastAccount`，不生成快照/交易记录；Sharpe 与 full 一致
 - **滚动窗口预热**: `ts_zscore(60)` 等滚动函数要求满窗口才输出有效值（前59天为 NaN→0）
 - **自定义注册**: `register_function()` / `register_variable()` 进程级全局，推荐脚本顶部注册、末尾注销。
-  新代码推荐直接使用 `from utils.ast.v2 import register_function, register_variable`
-- **88 原语覆盖 WorldQuant 时序算子的 96%+**，截面 100%。权威清单在 `utils/ast/v2/registry.py` (FUNC_REGISTRY)
-- 扩展新原语：写函数 → `register_function()` 注册 → LLM 即用（无需改 utils/ast/v2/functions.py）
+  新代码推荐直接使用 `from utils.ast.v3 import register_function, register_variable`
+- **原语覆盖 WorldQuant 时序算子的 96%+**，截面 100%。权威清单见 `utils/ast/core/declarations.py`（`DECLARATIONS`）与 `utils/ast/v3/registry.py` (`FUNC_REGISTRY`)
+- 扩展新原语：写函数 → `register_function()` 注册 → LLM 即用（无需改 `utils/ast/core/functions.py`）
 
 ### 变量命名规范（对齐 ft2 外部调用准则）
 

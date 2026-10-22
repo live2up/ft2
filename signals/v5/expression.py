@@ -1,10 +1,10 @@
 """
 signals/v5/expression.py — 择时信号表达式 (直连 utils.ast.v3)
 
-[v5] 2026-07-10 从 v4 迁移，移除兼容重导出，直接导入 ast.v2。
-[调整] 2026-10-06 波一迁移：求值引擎由 utils.ast.v2 切到 v3
+[v5] 2026-07-10 从 v4 迁移，移除兼容重导出。
+[调整] 2026-10-07 波一迁移：求值引擎由 utils.ast.v2 切到 v3
   （用户拍板「分两步真替代」，v3 主线化）。同名直迁，零行为变化 ——
-  parity 由 utils/ast/v3/regression_test.py（v2↔v3 逐位比对）锁定。
+  parity 由 utils/ast/v3/regression_test.py（51 项）锁定。
 """
 import ast
 import pandas as pd

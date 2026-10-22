@@ -31,6 +31,7 @@ from utils.ast.core.panel_kernels import EXEC_CLASS, E1_FN, _run_e1_block
 from .errors import DSLError
 from .ir import (Node, Var, Const, Call, Hole,
                  BINOP_NAMES, UNARY_NAMES, CMP_NAMES, BOOL_NAMES, IF_NAME)
+from .values import const_numeric
 from .registry import CALLABLES, SAFE_CONSTANTS
 
 __all__ = ['try_eval_vm', 'build_program', 'VM_MIN_N']
@@ -181,10 +182,9 @@ def build_program(tree: Node) -> Optional[Program]:
                 steps.append(('var', slot, node.name))
             return slot
         if isinstance(node, Const):
-            v = node.value
-            steps.append(('const', slot,
-                          (1.0 if v else 0.0) if isinstance(v, bool)
-                          else float(v)))
+            # [重构] 2026-10-22 常量值域收口：与 compile._build 共用
+            #   `values.const_numeric`（原为两份逐字重复的 bool/float 判断）。
+            steps.append(('const', slot, const_numeric(node.value)))
             return slot
         name = node.name
         # [修复] 2026-10-10 pow 特化：指数为数值 Const 时走 'pow_const' 标量路径。

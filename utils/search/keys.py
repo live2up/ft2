@@ -23,7 +23,7 @@ from __future__ import annotations
 from typing import Dict, List, Optional
 
 from utils.ast.v4 import (COMMUTATIVE_OPS, Call, Const, Hole, Node, Var,
-                          depth, expand_macro)
+                          const_semantic_token, depth, expand_macro)
 
 __all__ = ['canonical_key', 'subtree_keys',
            'structural_key', 'structural_subtree_keys']
@@ -35,7 +35,10 @@ def canonical_key(node: Node) -> str:
     键形（v4 键空间，与 v3 canonical_key 的继承关系记录在案）：
       · 宏按**展开式**算键（expand_macro，三层同源）——保住
         `beta(...)` ≡ 其手写展开式的去重等价
-      · Const 按 float 值入键（1 与 1.0 同键）；Var 大写；Call 名字 + 子键
+      · Const 走 **`values.const_semantic_token`**（唯一规则）：bool/int/float
+        同 token（`1.0`，与 IR `__eq__` 的 `True == 1 == 1.0` 同口径）、
+        str 走 `repr`（`#'linear'`，与数值 token 构造上不相撞）；
+        Var 大写；Call 名字 + 子键
       · 交换律算子（COMMUTATIVE_OPS = add/mul/eq/ne/and/or）先递归取
         子键再排序（A+B ≡ B+A）
     算子在 v4 是 Call('__op_add',…)，键为 `__op_add(k1,k2)`（v3 为 `(Add:k1|k2)`）。
@@ -45,7 +48,12 @@ def canonical_key(node: Node) -> str:
     if isinstance(node, Var):
         return node.name.upper()
     if isinstance(node, Const):
-        return f'#{float(node.value)!r}'
+        # [重构] 2026-10-22 常量值域收口：token 一律由
+        #   `values.const_semantic_token` 决定 —— 规则只有一处，本模块不再
+        #   自行判断常量类型（此前 `float(value)` 遇枚举槽字符串必崩，正是
+        #   "六个消费点各写一套值域假设"的一个症状）。
+        #   不变式：Const(a) == Const(b) ⟹ token 相同（True/1/1.0 同 token）。
+        return f'#{const_semantic_token(node.value)}'
     if isinstance(node, Call):
         ks = [canonical_key(a) for a in node.args]
         if node.name in COMMUTATIVE_OPS:

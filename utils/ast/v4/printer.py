@@ -25,6 +25,7 @@ utils/ast/v4/printer.py — IR 的多视图投影（D2-b=① 中缀还原 + R7 �
 from __future__ import annotations
 
 from .ir import Node, Var, Const, Call, Hole, OPERATORS
+from .values import const_text
 
 __all__ = ['expr_str']
 
@@ -35,20 +36,15 @@ __all__ = ['expr_str']
 _NOT_NAME = '__op_not'
 
 def _const_str(v) -> str:
-    """常量 → DSL 文本。
+    """常量 → DSL 文本（**唯一实现已迁 `values.const_text`**）。
 
-    [变更] 2026-10-07（与 v3 `ast.unparse` 口径对齐）：enum 槽的字面量
-    （bool / str）必须**原样**打印 —— 旧实现无条件 `repr(float(v))`，
-    遇 `'linear'` 抛 ValueError ⇒ `expr_str` 静默退化为 `'<invalid>'`
-    （roundtrip 直接崩）。bool 必须先于 int 判断（`bool` 是 `int` 子类）。
+    [重构] 2026-10-22 常量值域收口：本函数原来自己实现「bool 先于 int /
+    str 原样 / int 保形态 / float 走 repr」四条规则，与 canonical_key、
+    structural_key、compile、panel_vm 各自的规则构成 4 套口径 —— 这是
+    `Const('linear')` 在键层崩溃的结构性根因。现降级为薄转发，规则只在
+    `values.const_text` 一处维护（本文件不再判断常量类型）。
     """
-    if isinstance(v, bool):
-        return repr(v)               # True / False
-    if isinstance(v, str):
-        return repr(v)               # 'linear'（带引号，可被 parse 回收）
-    if isinstance(v, int):
-        return str(v)
-    return repr(float(v))
+    return const_text(v)
 
 
 def expr_str(node: Node, min_prec: int = -1) -> str:

@@ -25,7 +25,9 @@ v2 在案病灶在本实现中结构性消除:
 
 规则:
   Name        → 大写名
-  Constant    → 数值字面量（1 与 1.0 同键）
+  Constant    → 语义 token（bool/int/float 同 token：1 与 1.0、True 同键；
+                str 走 repr `#'linear'`）—— 与 v4 `values.const_semantic_token`
+                同规则，维护版按"不跨版本 import"纪律保留本副本
   Call        → name(子键…;k=v…)，kwargs 按名排序
   BinOp       → 交换律算子：sort(左键,右键)；否则 (op,左,右) 有序
   Compare/BoolOp/UnaryOp/IfExp → 结构化前缀 + 子键
@@ -82,6 +84,14 @@ def canonical_key(node: ast.AST) -> str:
     if isinstance(node, ast.Name):
         return node.id.upper()
     if isinstance(node, ast.Constant):
+        # [修复] 2026-10-22 常量值域收口：enum 槽会产 `Constant('linear')`
+        #   （cs_quantile.interpolation），原 `float(value)` 直接 ValueError。
+        #   规则与 v4 `values.const_semantic_token` 逐条对齐：
+        #   bool/int/float → repr(float(v))（True == 1 == 1.0 同 token）；
+        #   str → repr(v)（带引号，与数值 token 构造上不相撞）。
+        #   维护版不 import v4（跨版本依赖红线），故此处保留等价副本。
+        if isinstance(node.value, str):
+            return f'#{node.value!r}'
         return f'#{float(node.value)!r}'
     if isinstance(node, ast.Call):
         args = ','.join(canonical_key(a) for a in node.args)

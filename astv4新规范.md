@@ -12,9 +12,14 @@
 > 已迁出 v4 核 → `utils/search/{sampling,keys,scope,scope_adapter}.py`**；
 > 核内保留解析/投影/求值/结构事实/手术/造树 + 声明面。随之：
 > 契约面 **42 名 → 41 名**（改为 `CONTRACT_CALLS` 18 + `CONTRACT_EXTENSIONS` 6 + `CONTRACT_DECLS` 17 三表），
-> 模块 **13 → 12**（删 `signature.py` / `space.py`），非测试行数 **3,816 → 3,465**。
+> 模块 **13 → 12**（删 `signature.py` / `space.py`），非测试行数 **3,816 → 3,502**。
 > 设计稿：`docs/plans/2026-10-22-ast-v4-kernel-search-adapter-design.md`。
 > **本篇 §4 的四层冻结（T1~T4）是 C 方案前的模型，现已被三表模型取代**——见 §4.1 的新旧对照。
+>
+> **[4.2 · 2026-10-22 常量值域收口]** 新增 `values.py`（`const_kind` / `const_text` /
+> `const_semantic_token` / `const_numeric`），把「Const 值域 4 类 × 6 个消费点各写一套」
+> 收成唯一出口；`const_semantic_token` 上声明面。随之：
+> 契约面 **41 → 42**（`CONTRACT_DECLS` 17 → 18）、模块 **12 → 13**、非测试 **3,502 → 3,612** 行。
 
 ---
 
@@ -89,18 +94,19 @@
 |---|---|---|
 | `errors.py` | 错误族（DSLError + 4 子类） | 44 |
 | `ir.py` | IR 节点 + `OpSpec` / `OPERATORS` + 遍历/深度/节点数 | 265 |
+| `values.py` | **Const 值域契约与投影**（kind/text/semantic_token/numeric 唯一出口） | 101 |
 | `declarations.py` | `Slot` / `VarSpec` / `slots_from_declaration` / `validate_slot` | 209 |
-| `registry.py` | `CALLABLES` 状态 + core 装载 + `register_*` + `make_*` | 489 |
+| `registry.py` | `CALLABLES` 状态 + core 装载 + `register_*` + `make_*` | 526 |
 | `facts.py` | `ScopeFacts` 只读事实 | 131 |
 | `parse.py` | 安全闸 + lowering + 静态字面量 + 宏注册/展开 + 自省 | 549 |
-| `printer.py` | `expr_str`（唯一文本投影） | 125 |
-| `compile.py` | 闭包编译 + 面板调度 + cs 提升 + `_OP_EVAL` | 407 |
-| `panel_vm.py` | 面板 VM（第二求值器） | 559 |
+| `printer.py` | `expr_str`（唯一文本投影；常量文本走 `values.const_text`） | 121 |
+| `compile.py` | 闭包编译 + 面板调度 + cs 提升 + `_OP_EVAL`（常量走 `const_numeric`） | 412 |
+| `panel_vm.py` | 面板 VM（第二求值器；常量走 `const_numeric`） | 559 |
 | `surgery.py` | 路径寻址手术（get/sites/param_sites/const_data_sites/replace/simplify） | 380 |
 | `expression.py` | `Expression` 门面（求值 + 自省） | 86 |
-| `__init__.py` | 契约面装配（三表 + `__all__`） | 221 |
+| `__init__.py` | 契约面装配（三表 + `__all__`） | 229 |
 
-**非测试合计 3,465 行 / 12 模块**（2026-10-22 C 方案后实测）。
+**非测试合计 3,612 行 / 13 模块**（2026-10-22 常量值域收口后实测，按总行数计）。
 
 > **[迁出·2026-10-22]** 原 `signature.py`（70 行）与 `space.py`（280 行）已删除，内容分别迁
 > `utils/search/keys.py`（`canonical_key` / `subtree_keys` + mcts structural 族）与
@@ -151,7 +157,7 @@ ir ─────┴──▶ declarations ──▶ registry ──▶ facts
 ### 4.1 总量（2026-10-22 实测：**三表模型**）
 
 ```
-41 名 = CONTRACT_CALLS 18 + CONTRACT_EXTENSIONS 6 + CONTRACT_DECLS 17
+42 名 = CONTRACT_CALLS 18 + CONTRACT_EXTENSIONS 6 + CONTRACT_DECLS 18
 ```
 
 > **[4.1 · C 方案变更]** 原「四层冻结 42 名」是 2026-10-21 模型。落地改为**按消费端分三表**
@@ -363,8 +369,8 @@ panel_vm._OP_BIN/_OP_UNARY + _VM_UNSUPPORTED
 | 声明 | 可变 `FunctionSpec` | **frozen `FuncSpec` + `Slot` + `ScopeFacts`** |
 | 手术 | `node_ops` | **`surgery` 路径寻址纯函数** |
 | 错误 | 散落 | **`DSLError` 单一基类 + 4 子类** |
-| 对外名字 | 57 | **41**（CALLS 18 / EXT 6 / DECLS 17，2026-10-22 C 方案） |
-| 代码行（非测试） | 4,467 | **3,465**（12 模块） |
+| 对外名字 | 57 | **42**（CALLS 18 / EXT 6 / DECLS 18，2026-10-22 常量值域收口后） |
+| 代码行（非测试） | 4,467 | **3,612**（13 模块） |
 | 与 v2 关系 | 曾以 v2 为 parity 锚 | **零依赖**（v2 已删除） |
 
 ---
@@ -379,8 +385,8 @@ panel_vm._OP_BIN/_OP_UNARY + _VM_UNSUPPORTED
 | registry 拆三件 | 831 → declarations 209 + registry 526 + facts 131 |
 | 反向依赖解除 | `ir → registry` / `registry → parse` 均清零 |
 | 私有名跨模块 | 5 → **0** |
-| 契约分层 | **41 名三表**（CALLS 18 / EXT 6 / DECLS 17）；核/声明面全部有生产消费 |
-| C 方案（2026-10-22） | 采样/键族/范围链下沉 `utils/search`；`constraints.py` 1419 → 455；架构倒挂（v53 → constraints → v3.registry）清零 |
+| 契约分层 | **42 名三表**（CALLS 18 / EXT 6 / DECLS 18）；核/声明面全部有生产消费 |
+| C 方案（2026-10-22） | 采样/键族/范围链下沉 `utils/search`；`constraints.py` 1419 → 556；架构倒挂（v53 → constraints → v3.registry）清零 |
 | S1 概念精简 | −210 行；`Expression` 18 → 10 方法；printer 3 → 1 出口 |
 | 算子单源 | 声明 1 + ast 投影 1 + 求值投影 1 |
 | 采样类型 | numpy 标量归一（fuzz 不可回收 36 → 0） |
@@ -390,13 +396,13 @@ panel_vm._OP_BIN/_OP_UNARY + _VM_UNSUPPORTED
 
 | 套件 | 结果 |
 |---|---|
-| `utils/ast/v4` | **32/32**（C 方案把 E 组签名 6 + H 组采样 6 随迁） |
+| `utils/ast/v4` | **34/34**（C 方案把 E 组签名 6 + H 组采样 6 随迁；+2 常量值域用例） |
 | `utils/gp/v53` | 46/46 |
 | `utils/mcts/v3` | 44/44 |
 | `factor/v61` | 18/18 |
-| `utils/ast/v3` | 51/51 |
+| `utils/ast/v3` | 52/52 |
 | `utils/gp/v52b` | 25/25 |
-| `utils/search` | **11/11**（+ `test_sampling_keys.py` 7/7） |
+| `utils/search` | **11/11**（+ `test_sampling_keys.py` 9/9） |
 
 ### 9.3 开放决策（待拍）
 

@@ -30,6 +30,8 @@
                     参数一律必填（简写全表必拒、全参必收）、enum choices 闸、
                     字符串位置红线、bool↔int 归一化、结构对账 + 内核默认值台账
                     锁死、内核默认值域一致性、v2 简写 ≡ v3 全参的迁移保语义
+  I. 常量值域        枚举 str 槽（cs_quantile.interpolation）入键 + bool 路由同 token
+                    （2026-10-22 常量值域收口，规则对齐 v4 values.const_semantic_token）
 """
 import ast
 import pickle
@@ -1265,6 +1267,34 @@ def test_macro_expansion_layers_are_consistent():
     finally:
         unregister_macro('tmp_should_reject')
     assert not any(n.startswith('tmp_') for n in CALLABLES)
+
+
+# ============================================================
+# I. 常量值域（2026-10-22 收口）
+# ============================================================
+
+def test_signature_enum_string_constants():
+    """枚举 str 槽（cs_quantile.interpolation）必须可入键，各枚举值不同键。
+
+    [修复] 2026-10-22 常量值域收口：v3 `canonical_key` 对 `ast.Constant`
+    一律 `float(value)`，遇 `Constant('linear')` 直接 ValueError ——
+    维护栈（gp/v52b）的个体签名被 try/except 兜底成「原始表达式串」，
+    去重键口径因此漂移。规则与 v4 `values.const_semantic_token` 逐条对齐：
+    bool/int/float → `repr(float(v))`（True == 1 == 1.0 同 token）；
+    str → `repr(v)`（带引号，与数值 token 构造上不相交）。
+    """
+    keys = {}
+    for choice in ('linear', 'lower', 'higher', 'nearest', 'midpoint'):
+        expr = f"cs_quantile(CLOSE, 0.5, '{choice}')"
+        keys[choice] = canonical_key(parse_expression(expr).body)
+    assert all(choice in key for choice, key in keys.items()), keys
+    assert len(set(keys.values())) == len(keys), '不同枚举值不得同键'
+    assert keys['linear'] == "cs_quantile(CLOSE,#0.5,#'linear')", keys['linear']
+
+    # bool 路由不变：parse 把 0/1 归一成 False/True，且 True ≡ 1 同 token
+    k_int = canonical_key(parse_expression('cs_normalize(CLOSE, 1)').body)
+    k_bool = canonical_key(parse_expression('cs_normalize(CLOSE, True)').body)
+    assert k_int == k_bool == 'cs_normalize(CLOSE,#1.0)', (k_int, k_bool)
 
 
 # ============================================================

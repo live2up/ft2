@@ -21,6 +21,8 @@
   G. 投影（printer）  expr_str 全算子往返 + 布尔/否定不反转 + 幂结合性（2026-10-08 波一）
   H. 采样层            【迁出 2026-10-22 C 方案】→ utils/search/test_sampling_keys.py
   I. 契约面冻结        __all__ ≡ CALLS ∪ EXTENSIONS ∪ DECLS（增删皆红）
+  J. 面板 VM           E0/E1 全原语 bit 对拍 + pow 特化 + VM_MIN_N 阈值
+  K. 常量值域契约      4 类 × 4 投影矩阵 + 「IR 判等 ⟹ 同 token」不变式（2026-10-22）
 """
 import hashlib
 import sys
@@ -982,6 +984,79 @@ def test_diagnostic_baselines_stable():
         assert abs(got - expect) <= 0.02, (
             f'variance_ratio 白噪声基线漂移: (k={k}, d={d}) 期望≈{expect}'
             f' 实测 {got:.4f}（同步三处文档）')
+
+
+# ============================================================
+# K. 常量值域契约（2026-10-22 收口）
+# ============================================================
+
+def test_const_value_domain_matrix():
+    """Const 值域 4 类 × 4 投影的契约矩阵。
+
+    [新增] 2026-10-22 常量值域收口。根因不是"某个函数忘了判 str"，而是
+    IR 声明值域 = bool/int/float/str，却**没有值域投影的唯一出口**：
+    printer / canonical_key / structural_key / diversity / compile / panel_vm
+    六个消费点各写一套，长出 4 套口径、2 处必崩。本用例钉死唯一出口
+    `values.py` 的行为矩阵 —— 新增投影必须在此补列并显式声明口径。
+    """
+    from utils.ast.v4.errors import DSLParamError
+    from utils.ast.v4.values import (const_kind, const_numeric,
+                                     const_semantic_token, const_text)
+
+    # ① 判别（bool 必须先于 int）
+    assert [const_kind(v) for v in (True, 1, 1.0, 'linear')] == \
+        ['bool', 'int', 'float', 'str'], 'const_kind 判别错误'
+    for bad in (None, b'x', [1], (1,)):
+        try:
+            const_kind(bad)
+        except DSLParamError:
+            pass
+        else:
+            raise AssertionError(f'非法值域 {bad!r} 未抛 DSLParamError')
+
+    # ② DSL 文本投影（printer 出口；必须可被 parse 回收）
+    assert [const_text(v) for v in (True, 1, 1.0, 'linear')] == \
+        ['True', '1', '1.0', "'linear'"], 'const_text 口径漂移'
+    enum_expr = "cs_quantile(CLOSE, 0.5, 'linear')"
+    assert v4.expr_str(v4.parse_expression(enum_expr)) == enum_expr, \
+        'printer 未走 const_text（字符串常量打印漂移）'
+
+    # ③ 语义 token（EQ ⟹ 同 token；str 与数值构造上不相交）
+    assert [const_semantic_token(v) for v in (True, 1, 1.0)] == ['1.0'] * 3
+    assert const_semantic_token('1') == "'1'"
+    assert const_semantic_token('linear') == "'linear'"
+    assert const_semantic_token('1') != const_semantic_token(1), \
+        '字符串常量与数值常量 token 相撞'
+
+    # ④ 编译期数值投影（两条求值路径共用）
+    assert [const_numeric(v) for v in (True, False, 1, 1.5)] == \
+        [1.0, 0.0, 1.0, 1.5]
+    try:
+        const_numeric('linear')
+    except DSLParamError as e:
+        assert '2D' in str(e), f'str→数值的报错未指向 2D 语义: {e}'
+    else:
+        raise AssertionError('字符串常量进入数值路径未报错')
+
+
+def test_const_token_respects_ir_equality():
+    """不变式：`Const(a) == Const(b)` ⟹ `token(a) == token(b)`。
+
+    [新增] 2026-10-22。这条不变式是 **bool 路由的正确性依据**：IR 的
+    `__eq__`/`__hash__` 是 Python 口径（`True == 1 == 1.0`），所以键族必须
+    把三者归一到同一 token（`'1.0'`）。任何"给 bool 单独键形"（如 `#True`）
+    的改动都会制造"相等的树得到不同键"，直接破坏去重/缓存，本用例拦住它。
+    """
+    from utils.ast.v4.values import const_semantic_token
+
+    for a, b in ((True, 1), (1, 1.0), (False, 0), (0, 0.0)):
+        ca, cb = v4.Const(a), v4.Const(b)
+        assert ca == cb and hash(ca) == hash(cb), \
+            f'IR 判等前提变了: {a!r} vs {b!r}'
+        assert const_semantic_token(a) == const_semantic_token(b), \
+            f'相等常量的 token 分叉: {a!r} vs {b!r}'
+    # 反向：不等的常量不得同 token
+    assert const_semantic_token('1') != const_semantic_token(1)
 
 
 # ============================================================
