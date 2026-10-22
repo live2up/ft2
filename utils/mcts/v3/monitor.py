@@ -25,7 +25,8 @@ from typing import Callable, Dict, List, Optional, Protocol, runtime_checkable
 
 from utils.ast.v4 import Node
 
-from .ops import structural_key, structural_subtree_keys
+# [调整] 2026-10-22 C 方案：结构键族迁 search 适配层统一收拢。
+from utils.search.keys import structural_key, structural_subtree_keys
 
 __all__ = ['SubtreeMonitor', 'FrequentSubtreeMonitor']
 

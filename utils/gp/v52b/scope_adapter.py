@@ -46,7 +46,7 @@ def default_scope_spec(var_allowlist=None):
     事实源 = **v3**（v52b 现状即如此；不借 v53 的 v4 版——那是另一条断代分支，
     借进来反而引入跨代键形差异）。
     """
-    from utils.ast.constraints import CategoryScope, PrimitiveScope, ScopeSpec
+    from utils.search.scope import CategoryScope, PrimitiveScope, ScopeSpec
     from utils.ast.v3 import FUNC_REGISTRY, FUNC_CATEGORIES
 
     cat_n: Dict[str, float] = {}

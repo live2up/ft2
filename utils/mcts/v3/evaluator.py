@@ -25,7 +25,9 @@ utils/mcts/v3/evaluator.py — 评估编排（契约3 两段式 + 缓存 + 折�
 import random
 from typing import List, Optional, Tuple
 
-from utils.ast.v4 import Node, canonical_key, expr_str
+# [调整] 2026-10-22 C 方案：canonical_key 迁 search 适配层（键族统一收拢）。
+from utils.ast.v4 import Node, expr_str
+from utils.search.keys import canonical_key
 
 from .node import MCTSNode
 from .ops import contains_hole

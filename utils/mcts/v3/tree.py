@@ -27,11 +27,13 @@ import random
 from collections import Counter
 from typing import Dict, List, Optional
 
-from utils.ast.v4 import (Node, canonical_key, const_data_sites,
+# [调整] 2026-10-22 C 方案：canonical_key 迁 search 适配层（键族统一收拢）。
+from utils.ast.v4 import (Node, const_data_sites,
                           # [新增] 2026-10-10 M3-01：表达式深度（叶=1）——
                           #   别名以区别于 MCTSNode.depth（动作层数）
                           depth as _expr_depth,
                           expr_str, parse_expression, simplify)
+from utils.search.keys import canonical_key
 
 from .node import MCTSNode
 from .actions import ActionContext, ActionSpace, DefaultActionSpace

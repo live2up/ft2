@@ -168,28 +168,22 @@ class TreeGenConfig:
                 raise ValueError(f"var_allowlist 含未注册变量: {bad}")
 
         # ── 契约7：解析范围 → 组池 + 组权重（生成侧唯一来源）──
-        #   `utils/ast/constraints.py` 是**跨版本共用件**（默认锚在 v2），
-        #   v52b 按 v3 的事实源解析，走它的**注入缝**（2026-09-14 起预留）。
-        from utils.ast.constraints import (resolve_scope,
-                                           weights_to_scope_spec)
-        from utils.ast.v3 import FUNC_CATEGORIES as _V3_CATS
-        from utils.ast.v3 import FUNC_REGISTRY as _V3_REGS
-        from utils.ast.core import VALID_FUNC_CATEGORIES as _VALID_CATS
+        # [调整] 2026-10-22 C 方案：范围链迁 utils/search/scope.py
+        #   （RegistrySources 注入式，无锚）；维护版事实源 = v3_sources()。
+        from utils.search.scope import (resolve_scope, weights_to_scope_spec)
+        from utils.search.scope_adapter import v3_sources
         from .scope_adapter import default_scope_spec, to_flat_pool
 
         if self.weights:
             _spec = weights_to_scope_spec(self.weights,
-                                          variables=self.var_allowlist)
+                                          variables=self.var_allowlist,
+                                          sources=v3_sources())
         elif self.scope is not None:
             _spec = self.scope
         else:
             # 默认范围：等价于被删的 legacy 分层式路径（flat_pool 逐位不变）
             _spec = default_scope_spec(var_allowlist=self.var_allowlist)
-        self._resolved = resolve_scope(
-            _spec,
-            func_registry=_V3_REGS,
-            func_categories=_V3_CATS,
-            valid_categories=_VALID_CATS)
+        self._resolved = resolve_scope(_spec, sources=v3_sources())
         self._flat_pool, self._category_weights = to_flat_pool(self._resolved)
         # 生效变量集：闭集声明（var_allowlist）→ 解析产物；否则 var_weights 的键
         self._allowed_variables = (set(self._resolved.variables)

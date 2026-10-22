@@ -878,7 +878,7 @@ def test_aurora_encoder_reproducible_and_fit():
 def test_aurora_registry_wrap_fills_stats():
     """BehaviorRegistry.wrap 后的 evaluator：评估即登记，键 = canonical_key。"""
     from utils.gp.v53.aurora import BehaviorRegistry
-    from utils.ast.v4 import canonical_key
+    from utils.search.keys import canonical_key
     reg = BehaviorRegistry()
     ev = reg.wrap(_evaluator)
     tree = parse_expression('ts_mean(CLOSE, 10)')

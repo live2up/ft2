@@ -31,13 +31,15 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))   # 仓库根
 
 from utils.ast.v4 import (
-    parse_expression, expr_str, canonical_key, same, eval_panel,
+    parse_expression, expr_str, same, eval_panel,
     sites, get, mask, make_var, walk,
     DSLError, Var, Const, Call, IF_NAME,
     # [新增] 2026-10-10 g04：表达式深度（叶=1）——别名避免与 MCTSNode.depth
     #   （动作层数）混淆，两者是不同量纲
     depth as expr_depth,
 )
+# [调整] 2026-10-22 C 方案：canonical_key 迁 search 适配层（键族统一收拢）。
+from utils.search.keys import canonical_key
 from utils.mcts.v3 import (
     MCTSEngineV3, EngineConfig, ActionConfig, MCTSNode, MCTSTree,
     DefaultActionSpace, ActionContext, BestTracker, EvaluationPipeline,

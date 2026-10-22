@@ -65,16 +65,25 @@ from .ir import (
     #   消费方（判据 = 方案 §7 R-d"每个能力绑定一个真实消费方才启用"）。
     # [新增] 2026-10-21：`Hole` / `COMMUTATIVE_OPS` 上契约面 —— mcts/v3 原直取
     #   `utils.ast.v4.ir`（绕过顶层），是真实消费方；补进声明面后消费端零绕过。
+    # [新增] 2026-10-22 C 方案：`OPERATORS` / `py_scalar` 上契约面 ——
+    #   采样层迁 utils/search 后跨包消费（ir 值域归一 / 算子元数），
+    #   属"与表示层同变化轴"的事实，进 DECLS。
     BINOP_NAMES, UNARY_NAMES, CMP_NAMES, BOOL_NAMES, IF_NAME,
-    COMMUTATIVE_OPS,
+    COMMUTATIVE_OPS, OPERATORS,
     walk, depth, node_count, same,
+    py_scalar,
 )
+from .declarations import Slot
 # [调整] 2026-10-08 契约面收窄：原再导出的 `get_variables/get_functions`
 #   （parse 层）**不再上契约面** —— 自省工具子模块直取。
 #   [删除] 2026-10-08（同日后续）：`tree_depth`/`tree_node_count` 是
 #   `ir.depth`/`ir.node_count` 的纯别名，按"v4 命名独立于 v3"（用户拍板）已从
 #   parse.py 删除 —— 收窄即取正名，一个语义一个名字。
 from .parse import parse_expression, register_macro, load_core_macros
+# [新增] 2026-10-22 C 方案：`expand_macro` 上契约面 —— 引擎承诺③"宏展开确定且
+#   唯一"的可消费形态；签名键族（search/keys.py）迁出后跨包消费它（宏按展开式
+#   算键），不进契约面则消费端只能直取 parse 子模块。
+from .parse import expand_macro
 from .surgery import (
     # [新增] 2026-10-08 波二补回 `get`：路径寻址是"取 + 换"一对（`get(tree, path)`
     #   取位点子树、`replace` 换），只有 replace 无法让消费端检视/筛选位点
@@ -92,7 +101,9 @@ load_core_macros()
 #   v4 不再把 Python ast 当作输出/交换格式，ast 只作 parse 的输入前端）。
 #   printer 只剩 `expr_str` 一个出口（契约面，gp/v53 等消费）。
 from .printer import expr_str
-from .signature import canonical_key, subtree_keys
+# [迁出] 2026-10-22 C 方案：签名键族（canonical_key/subtree_keys）迁
+#   `utils/search/keys.py`（键族是搜索系语义：缓存/去重/相似度，不属于
+#   v4 核的表示层承诺）；mcts/v3 的 structural 键族同址收拢。
 from .compile import eval_panel, evaluate
 from .facts import ScopeFacts
 from .registry import (
@@ -108,8 +119,10 @@ from .registry import (
 # [删除] 2026-10-21 S1：`compact_grammar`（原 grammar_spec_compact，LLM 语法
 #   出口）零生产消费，随 S1 删除；语法说明由文档承担。
 from .expression import Expression
-# [新增] 2026-10-08 gpv53 波一：采样层（GP v53 与计划的 MCTS v3 共用的消费面）。
-from .space import SampleSpace, slot_const
+# [迁出] 2026-10-22 C 方案：采样层（SampleSpace/slot_const）迁
+#   `utils/search/sampling.py` —— 对 2026-10-08 D7 改写的**再翻转**
+#   （当时拍板采样落 v4 内；C 方案按"搜索语义归 search 层"归位）。
+#   模块搬家不改逻辑，rng 消耗顺序基线不变（gp/v53 回归 46 项锁定）。
 
 # ============================================================================
 # 契约面名单（守卫测试 `regression_test.py::test_contract_face_frozen` 固化：
@@ -131,23 +144,30 @@ from .space import SampleSpace, slot_const
 CONTRACT_CALLS = (
     # ── 解析与字符串投影（R7）──
     #   [调整] 2026-10-21：to_tokens/to_ast 已删除，唯一输出 = expr_str
-    'parse_expression', 'expr_str',
+    #   [新增] 2026-10-22 C 方案：expand_macro 上契约面（宏语义唯一出口，
+    #   键族迁 search 后跨包消费；见 import 段注释）
+    'parse_expression', 'expr_str', 'expand_macro',
     # ── 结构事实 ──
     'walk', 'depth', 'node_count', 'same',
     # ── 手术（路径寻址 · 纯函数返回新树）──
     #   [调整] 2026-10-21：`swap` / `prune` 零生产消费 ⇒ 已删除（不是"出契约"）。
+    #   [调整] 2026-10-22 C 方案：`mask` 生产零消费（仅 mcts/v3 测试）⇒
+    #   出契约面，函数保留在 surgery 子模块。
     'get', 'sites', 'param_sites', 'const_data_sites', 'replace',
-    'mask', 'simplify',
+    'simplify',
     # ── 签名（原料 + 默认键；口径族在消费侧）──
-    'canonical_key', 'subtree_keys',
+    #   [迁出] 2026-10-22 C 方案：canonical_key / subtree_keys 迁
+    #   `utils/search/keys.py`（搜索系语义，非表示层承诺）。
     # ── 求值（面板）──
     #   [调整] 2026-10-21：`evaluate`（1D）零生产消费 ⇒ 出契约面（函数保留在
     #   compile 子模块，供调试/1D 退路）。
     'eval_panel',
-    # ── 造树与采样（D7 偏离后采样落 v4；MCTS v3 复用）──
+    # ── 造树 ──
     #   [调整] 2026-10-21：`make_call` 零生产消费（引擎走 SampleSpace.build_call）
     #   ⇒ 出契约面，函数保留在 registry 子模块。
-    'make_var', 'make_const', 'SampleSpace', 'slot_const',
+    #   [迁出] 2026-10-22 C 方案：SampleSpace / slot_const 迁
+    #   `utils/search/sampling.py`（采样是搜索语义；D7 再翻转）。
+    'make_var', 'make_const',
     # ── 范围事实（无采样：arity/slots/siblings/check/violations）──
     'ScopeFacts',
     # ── 门面（求值 + 自省；手术方法已删除，树编辑走 surgery 函数）──
@@ -167,9 +187,15 @@ CONTRACT_DECLS = (
     'is_valid_variable',
     # ── IR 数据类型（消费者 isinstance 分发）──
     'Node', 'Var', 'Const', 'Call', 'Hole',
+    # ── 声明类型（采样层跨包消费槽声明）──
+    #   [新增] 2026-10-22 C 方案：Slot（search/sampling.py 类型标注与槽读取）
+    'Slot',
     # ── 算子名词汇（归约算子的内部名；造树侧必须知道名字与元数）──
+    #   [新增] 2026-10-22 C 方案：OPERATORS（OpSpec 元数据表，含 arity）——
+    #   灭 gp/v53 ops._OP_ARITY 硬编码双源；py_scalar（IR 值域归一，
+    #   search/sampling.py 跨包消费）。
     'BINOP_NAMES', 'UNARY_NAMES', 'CMP_NAMES', 'BOOL_NAMES', 'IF_NAME',
-    'COMMUTATIVE_OPS',
+    'COMMUTATIVE_OPS', 'OPERATORS', 'py_scalar',
     # ── 错误族（单一基类 + 范围错误；三个子类降级为 errors 子模块）──
     'DSLError', 'ScopeError',
 )

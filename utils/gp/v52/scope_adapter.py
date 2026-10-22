@@ -46,7 +46,7 @@ def legacy_to_scope_spec(*, ts_weights: Optional[Mapping[str, float]],
       · `var_allowlist` 非空 = 闭集 ⇒ 触发原则 V；`var_weights` 是软偏置，不触发；
       · 诊断/评价类由 resolve_scope 的黑名单统一剔除（不在此处判断）。
     """
-    from utils.ast.constraints import CategoryScope, PrimitiveScope, ScopeSpec
+    from utils.search.scope import CategoryScope, PrimitiveScope, ScopeSpec
 
     items: Dict[str, float] = {}
     for f, w in (ts_weights or {}).items():

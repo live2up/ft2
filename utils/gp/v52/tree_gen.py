@@ -256,7 +256,7 @@ def _unbiased_cfg(cfg: Optional[TreeGenConfig]) -> TreeGenConfig:
       [入口] 2026-09-15 声明统一为 weights / scope 两入口，legacy 自动归一化。
     cfg 为 None → 引擎默认池（全可搜索分类等权）。
     """
-    from utils.ast.constraints import PrimitiveScope, ScopeSpec
+    from utils.search.scope import PrimitiveScope, ScopeSpec
     if cfg is None:
         return TreeGenConfig()
     funcs = cfg.resolved_scope.flatten_functions()

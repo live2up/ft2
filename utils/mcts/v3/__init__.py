@@ -146,7 +146,9 @@ from .tracking import (BestTracker, structural_key, structural_subtree_keys,
 from .monitor import SubtreeMonitor, FrequentSubtreeMonitor
 from .evaluator import EvaluationPipeline
 from .engine import MCTSEngineV3, outdegree_weighted_forest, ValidationStrategy
-from .scope_adapter import default_scope_spec, to_flat_pool
+# [调整] 2026-10-22 C 方案：scope_adapter 双生子合并进 search 适配层
+#   （本包 scope_adapter.py 已删；此处 re-export 维持包出口形态不变）。
+from utils.search.scope_adapter import default_scope_spec, to_flat_pool
 
 __all__ = [
     # ── 引擎与配置 ──

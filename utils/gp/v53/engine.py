@@ -21,7 +21,10 @@ import time
 
 import numpy as np
 
-from utils.ast.v4 import SampleSpace, canonical_key, expr_str
+# [调整] 2026-10-22 C 方案：SampleSpace / canonical_key 迁 search 适配层。
+from utils.ast.v4 import expr_str
+from utils.search.sampling import SampleSpace
+from utils.search.keys import canonical_key
 from utils.search import SearchReport, SeedSpec, ExpressionRecord
 from utils.search.diversity import StructuralDiversity
 

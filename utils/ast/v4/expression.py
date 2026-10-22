@@ -11,13 +11,15 @@ utils/ast/v4/expression.py — 表达式门面对象（求值 + 自省）
 
 门面只保留：
   · 求值：evaluate（1D）/ evaluate_ranked / evaluate_panel
-  · 自省：variables / functions / depth / node_count / expr / canonical_key /
-          subtree_keys
+  · 自省：variables / functions / depth / node_count / expr
   · 构造：字符串 → parse，IR Node → 直接用（双入口）
+[删除] 2026-10-22 C 方案：`canonical_key()` / `subtree_keys()` 两方法随键族
+迁出（`utils/search/keys.py`）——签名是搜索系语义，门面只留求值+自省；
+factor/v61 的 FactorExpression 组合门面本就不暴露它们。
 """
 from __future__ import annotations
 
-from typing import Dict, List
+from typing import List
 
 import numpy as np
 
@@ -26,7 +28,6 @@ from .ir import Node, depth as _depth, node_count as _node_count
 from .parse import get_functions, get_variables, parse_expression
 from .printer import expr_str as _expr_str
 from .registry import make_call, make_const, make_var
-from .signature import canonical_key, subtree_keys
 
 __all__ = ['Expression', 'make_var', 'make_const', 'make_call']
 
@@ -64,15 +65,6 @@ class Expression:
     def expr(self) -> str:
         """可读表达式（始终反映当前树——IR 不可变）。"""
         return _expr_str(self.tree)
-
-    def canonical_key(self) -> str:
-        """默认签名键（宏按展开式算；口径见 signature.py）。"""
-        return canonical_key(self.tree)
-
-    def subtree_keys(self, *, min_depth: int = 2, max_depth: int = 4
-                     ) -> Dict[str, int]:
-        return subtree_keys(self.tree, min_depth=min_depth,
-                            max_depth=max_depth)
 
     @property
     def depth(self) -> int:

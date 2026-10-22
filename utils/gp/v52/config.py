@@ -290,11 +290,10 @@ class TreeGenConfig:
         #                      valid_categories=…)
         #   —— v3 的主表/派生分类视图经顶层契约面取；合法分类集取 core
         #   （版本中立资产层，v3/v4 同源导入的那个变量）。
-        from utils.ast.constraints import (resolve_scope,
-                                           weights_to_scope_spec)
-        from utils.ast.v3 import FUNC_CATEGORIES as _V3_CATS
-        from utils.ast.v3 import FUNC_REGISTRY as _V3_REGS
-        from utils.ast.core import VALID_FUNC_CATEGORIES as _VALID_CATS
+        # [调整] 2026-10-22 C 方案：范围链迁 utils/search/scope.py
+        #   （RegistrySources 注入式，无锚）；维护版事实源 = v3_sources()。
+        from utils.search.scope import (resolve_scope, weights_to_scope_spec)
+        from utils.search.scope_adapter import v3_sources
         from .scope_adapter import legacy_to_scope_spec, to_flat_pool
 
         _has_weights = bool(self.weights)
@@ -306,16 +305,17 @@ class TreeGenConfig:
                 f"（推荐 weights；scope=ScopeSpec 为程序化构造）")
         if _has_weights:
             _spec = weights_to_scope_spec(self.weights,
-                                          variables=self.var_allowlist)
+                                          variables=self.var_allowlist,
+                                          sources=v3_sources())
         elif _has_scope:
             if isinstance(self.scope, dict):
                 raise ValueError(
                     "scope= 收到 dict：请改用统一组语法 TreeGenConfig(weights={...})，"
-                    "或构造 utils.ast.constraints.ScopeSpec")
+                    "或构造 utils.search.scope.ScopeSpec")
             if not hasattr(self.scope, 'categories'):
                 raise ValueError(
                     f"scope= 类型不支持: {type(self.scope).__name__}"
-                    "（要求 utils.ast.constraints.ScopeSpec，或改用统一组语法 weights）")
+                    "（要求 utils.search.scope.ScopeSpec，或改用统一组语法 weights）")
             _spec = self.scope
         elif _explicit_pool:
             # Legacy 显式声明 → 扁平式（点名，变量冲突报错）
@@ -329,13 +329,8 @@ class TreeGenConfig:
                 ts_weights=self.ts_weights, math_weights=self.math_weights,
                 func_allowlist=self.func_allowlist, var_allowlist=self.var_allowlist,
                 explicit_pool=False)
-        # [调整] 2026-10-07：注入 v3 事实源（见上方注释）—— 共用件不改锚，
-        #   新一代用自己的表解析范围。
-        self._resolved = resolve_scope(
-            _spec,
-            func_registry=_V3_REGS,
-            func_categories=_V3_CATS,
-            valid_categories=_VALID_CATS)
+        # [调整] 2026-10-22：事实源 = search 适配层 v3_sources()（维护版锚 v3）。
+        self._resolved = resolve_scope(_spec, sources=v3_sources())
         self._flat_pool, self._category_weights = to_flat_pool(self._resolved)
         # 生效变量集：闭集声明（var_allowlist）→ 解析产物；否则 var_weights 的键
         self._allowed_variables = (set(self._resolved.variables)

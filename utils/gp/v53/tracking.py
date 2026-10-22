@@ -20,7 +20,8 @@ import dataclasses
 
 import numpy as np
 
-from utils.ast.v4 import canonical_key
+# [调整] 2026-10-22 C 方案：canonical_key 迁 search 适配层（键族统一收拢）。
+from utils.search.keys import canonical_key
 
 from .config import Individual
 

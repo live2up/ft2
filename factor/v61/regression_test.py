@@ -311,7 +311,8 @@ def test_formulas_expr_str_roundtrip():
     """
     from factor.v61.formulas import (ALPHA101, ALPHA158, ALPHA191,
                                      BASIC_FACTORS, INDUSTRY_ALPHA)
-    from utils.ast.v4 import canonical_key, expr_str, same
+    from utils.search.keys import canonical_key
+    from utils.ast.v4 import expr_str, same
 
     def _expr(v):
         return v[0] if isinstance(v, (tuple, list)) else v

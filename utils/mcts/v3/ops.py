@@ -7,26 +7,27 @@ utils/mcts/v3/ops.py — IR 位点辅助（动作共用的薄封装）
 "哪里有什么"。
 
 全部经 `utils.ast.v4` **顶层契约面**取名（sites / param_sites / get / walk）。
-[调整] 2026-10-21：`Hole` 与 `COMMUTATIVE_OPS` 已提升进 CONTRACT_DECLS，
-不再从 `utils.ast.v4.ir` 子模块直取（消费端零绕过顶层）：
-  · `Hole`          —— Hole-ready 骨架需要 isinstance 判定（含洞树分派）；
-  · `COMMUTATIVE_OPS` —— 结构同构键的交换律排序（SubtreeHasher 语义 IR 化）。
+[调整] 2026-10-21：`Hole` 已提升进 CONTRACT_DECLS，不再从
+  `utils.ast.v4.ir` 子模块直取（消费端零绕过顶层）：
+  · `Hole` —— Hole-ready 骨架需要 isinstance 判定（含洞树分派）。
+[迁出] 2026-10-22 C 方案：结构键族（structural_key 族，含 COMMUTATIVE_OPS
+  消费）迁 `utils/search/keys.py`（键族统一收拢点）。
 
 位点口径统一"宏整块不透明"（与 v4 sites/param_sites 同视野，v3 家族铁律 T2）。
 """
 from __future__ import annotations
 
-from typing import Callable, List, Optional, Tuple
+from typing import Callable, List, Tuple
 
 from utils.ast.v4 import (
-    Node, Var, Const, Call, Hole, COMMUTATIVE_OPS, ScopeFacts,
-    sites, param_sites, get, walk, depth,
+    Node, Var, Const, Call, Hole, ScopeFacts,
+    sites, param_sites, get, walk,
 )
 
 __all__ = [
     'Path', 'is_numeric_const', 'data_args_of',
     'numeric_const_sites', 'var_sites', 'value_sites', 'call_sites',
-    'hole_sites', 'contains_hole', 'structural_key',
+    'hole_sites', 'contains_hole',
 ]
 
 Path = Tuple[int, ...]
@@ -139,72 +140,9 @@ def contains_hole(tree: Node) -> bool:
 # ============================================================
 # 结构同构键（SubtreeHasher 语义 IR 化 —— 三键分工的"结构键"）
 # ============================================================
-# 语义边界（对齐 utils/ast/signature.py:17-29 的明文声明）：
-#   精确语义键（canonical_key，保留变量名）负责 缓存/查重/谱系签名；
-#   结构同构键（本函数，变量匿名 + 常数舍 4 位）负责 最优池去重/相似度
-#   折扣/频繁子树回避 —— "同结构不同变量"在此合并。
-#   两者语义正交、不可互相替代（Y5"MCTS 三键并一"经评估改判为
-#   "三键分工显式化"，登记见包 __init__.py 头注释）。
+# [迁出] 2026-10-22 C 方案：`structural_key` / `structural_subtree_keys`
+#   已迁 **utils/search/keys.py**（键族统一收拢点，与 canonical_key 同家）；
+#   实现原样、键形不变。包内消费方（tracking.py / monitor.py）改直取 keys.py。
+#   语义边界（延续）：精确语义键（canonical_key，保留变量名）负责缓存/查重/
+#   谱系签名；结构同构键负责最优池去重/相似度折扣/频繁子树回避。
 
-def structural_key(tree: Node,
-                   _var_map: Optional[dict] = None) -> str:
-    """结构同构键（v4 IR）：变量按首现顺序匿名（V0/V1…）+ 数值常数舍 4 位。
-
-    与 v2 `SubtreeHasher.compute` 的差异：产物是**可读结构串**而非 sha256
-    前 16 位（键空间由构造保证一致，可读性利于人工审查）；交换律算子
-    （add/mul/eq/ne/and/or）子键排序（A+B ≡ B+A 同键）。
-    `_var_map` 供子树复用同一张匿名表（频繁子树监控用），外部勿传。
-    """
-    own = _var_map is None
-    if own:
-        _var_map = {}
-
-    def _key(node: Node) -> str:
-        if isinstance(node, Var):
-            name = node.name.upper()
-            if name not in _var_map:
-                _var_map[name] = f'V{len(_var_map)}'
-            return _var_map[name]
-        if isinstance(node, Const):
-            v = node.value
-            if isinstance(v, bool):
-                return 'True' if v else 'False'
-            if isinstance(v, (int, float)):
-                if isinstance(v, float):
-                    v = round(v, 4)
-                return f'CONST_{v}'
-            return f'CONST_{str(v)[:20]}'
-        if isinstance(node, Call):
-            ks = [_key(a) for a in node.args]
-            if node.name in COMMUTATIVE_OPS:
-                ks = sorted(ks)
-            return f'{node.name}({",".join(ks)})'
-        if isinstance(node, Hole):
-            return f'Hole({node.hint})'
-        return type(node).__name__
-
-    return _key(tree)
-
-
-def structural_subtree_keys(tree: Node, *, min_depth: int = 2,
-                             max_depth: int = 4) -> List[str]:
-    """真深度 ∈ [min_depth, max_depth] 的子树结构键列表（含重复出现）。
-
-    v2 `SubtreeHasher.extract_all_subtrees` 的 IR 等价物：深度口径换
-    v4 `depth`（叶=1），区间语义不变（中段子树，排除琐碎叶/整树）。
-    频繁子树监控 / 相似度折扣共用。
-    """
-    out: List[str] = []
-
-    def _rec(node: Node) -> None:
-        d = depth(node)
-        if d > max_depth:
-            return
-        if d >= min_depth:
-            out.append(structural_key(node))
-        if isinstance(node, Call):
-            for a in node.args:
-                _rec(a)
-
-    _rec(tree)
-    return out

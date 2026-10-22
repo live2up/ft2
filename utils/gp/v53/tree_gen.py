@@ -23,12 +23,14 @@ from __future__ import annotations
 import random
 from typing import Dict, List, Optional
 
+# [调整] 2026-10-22 C 方案：slot_const 迁 search 适配层（采样语义）。
 from utils.ast.v4 import (
-    Node, Var, Const, Call, simplify, slot_const,
+    Node, Var, Const, Call, simplify,
     # [调整] 2026-10-08 去 v3 参照前缀：v4 侧导入名直取原名
     sites, replace, get,
     IF_NAME, make_var, make_const,
 )
+from utils.search.sampling import slot_const
 
 from .config import (
     GP_VARIABLES, GP_CONSTANTS, TreeGenConfig,
@@ -192,7 +194,7 @@ def _unbiased_cfg(cfg: Optional[TreeGenConfig]) -> TreeGenConfig:
     """
     cached = getattr(cfg, '_unbiased_cfg', None)
     if cached is None:
-        from utils.ast.constraints import PrimitiveScope, ScopeSpec
+        from utils.search.scope import PrimitiveScope, ScopeSpec
         if cfg is None:
             cached = TreeGenConfig()
         else:

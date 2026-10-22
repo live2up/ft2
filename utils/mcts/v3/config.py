@@ -179,23 +179,32 @@ class ActionConfig:
                 "category_weights / func_weights）——两套显式声明冲突，请二选一"
                 "（声明式写法会自动展平为集合）")
         if has_decl:
-            from utils.ast.constraints import (fields_to_scope_spec, resolve_scope,
-                                               weights_to_scope_spec)
+            # [调整] 2026-10-22 C 方案：范围链迁 search/scope.py（RegistrySources
+            #   注入式，无锚）；此前走 constraints 缺省锚 v3，属架构倒挂。
+            from utils.search.scope import (fields_to_scope_spec, resolve_scope,
+                                            weights_to_scope_spec)
+            from utils.search.scope_adapter import v4_sources
+            sources = v4_sources()
             resolved = resolve_scope(
-                weights_to_scope_spec(self.weights, variables=self.var_allowlist)
+                weights_to_scope_spec(self.weights, variables=self.var_allowlist,
+                                      sources=sources)
                 if has_weights else
                 fields_to_scope_spec(category_weights=self.category_weights,
                                      func_weights=self.func_weights,
-                                     variables=self.var_allowlist))
+                                     variables=self.var_allowlist,
+                                     sources=sources),
+                sources=sources)
             self.allowed_functions = set(resolved.flatten_functions())
             if resolved.variables:
                 self.allowed_variables = sorted(resolved.variables)
             self._resolved = resolved          # 供报告/一致性核对（只读产物）
         elif self.var_allowlist:
             # 变量闭集自动收窄（与 GP 同一实现：公共层 narrow_by_variables）
-            from utils.ast.constraints import narrow_by_variables
+            from utils.search.scope import narrow_by_variables
+            from utils.search.scope_adapter import v4_sources
             keep, _dropped = narrow_by_variables(self.allowed_functions,
-                                                 self.var_allowlist)
+                                                 self.var_allowlist,
+                                                 sources=v4_sources())
             self.allowed_functions = set(keep)
             self.allowed_variables = sorted({str(v).upper()
                                              for v in self.var_allowlist})
@@ -213,7 +222,8 @@ class ActionConfig:
         # ── [新增] 2026-10-08 v3：v4 注册表闸 + 事实面/采样空间装配 ──
         #   生成侧（动作采样）与验证侧（violations）共用同一份事实；
         #   未注册名字构造期报错（明确，不静默）。
-        from utils.ast.v4 import ScopeFacts, SampleSpace
+        from utils.ast.v4 import ScopeFacts
+        from utils.search.sampling import SampleSpace
         universe = ScopeFacts(allow_diagnostics=True)
         bad = sorted(set(self.allowed_functions) - set(universe.functions))
         if bad:
@@ -250,7 +260,7 @@ class ActionConfig:
     @space.setter
     def space(self, v) -> None:
         """分布层可换、事实层不可换（与 gp/v53 config.py 同口径）。"""
-        from utils.ast.v4 import SampleSpace
+        from utils.search.sampling import SampleSpace
         if not isinstance(v, SampleSpace):
             raise TypeError(
                 f'space 只接受 SampleSpace 实例，收到 {type(v).__name__}')

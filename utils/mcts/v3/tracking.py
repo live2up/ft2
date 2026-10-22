@@ -18,7 +18,9 @@ from typing import List, Optional, Set
 from utils.ast.v4 import Call, Node
 
 from .node import MCTSNode
-from .ops import structural_key, structural_subtree_keys
+# [调整] 2026-10-22 C 方案：结构键族迁 search 适配层统一收拢（实现原样、
+#   键形不变）；本模块 re-export 维持 `tracking.structural_key` 出口形态。
+from utils.search.keys import structural_key, structural_subtree_keys
 
 __all__ = ['BestTracker', 'structural_key', 'structural_subtree_keys',
            'structural_signature', 'IRStructuralDiversity',

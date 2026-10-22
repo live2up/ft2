@@ -47,11 +47,13 @@ import random
 from dataclasses import dataclass
 from typing import List, Optional, Protocol, Tuple, runtime_checkable
 
+# [调整] 2026-10-22 C 方案：SampleSpace / slot_const 迁 search 适配层。
 from utils.ast.v4 import (
-    Node, Var, Const, Call, ScopeFacts, SampleSpace,
-    sites, get, replace, simplify, make_var, slot_const,
+    Node, Var, Const, Call, ScopeFacts,
+    sites, get, replace, simplify, make_var,
     IF_NAME, BOOL_NAMES,
 )
+from utils.search.sampling import SampleSpace, slot_const
 
 from .ops import (
     Path, data_args_of, numeric_const_sites, var_sites,

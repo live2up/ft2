@@ -386,7 +386,9 @@ def default_parse_key(expression: str) -> Optional[str]:
         return None
     try:
         # [延迟 import] 包纪律：utils/search 顶层 import 不触发 ast 装载
-        from utils.ast.v4 import canonical_key, parse_expression
+        # [调整] 2026-10-22 C 方案：canonical_key 迁同包 keys.py（键族收拢）。
+        from utils.ast.v4 import parse_expression
+        from .keys import canonical_key
         return canonical_key(parse_expression(expression))
     except Exception:
         return None
@@ -396,13 +398,14 @@ def default_subtree_keys(expression: str) -> Optional[set]:
     """失败表达式字符串 → v4 子树键集合（层级 2 决策数据的默认口径）。
 
     与 default_parse_key 同域（v4 契约面原料键）；MCTS 侧可注入
-    `mcts.v3.ops.structural_subtree_keys`（结构口径）。
+    `search.keys.structural_subtree_keys`（结构口径）。
     parse 失败返回 None。
     """
     if not expression:
         return None
     try:
-        from utils.ast.v4 import parse_expression, subtree_keys
+        from utils.ast.v4 import parse_expression
+        from .keys import subtree_keys
         return set(subtree_keys(parse_expression(expression)))
     except Exception:
         return None

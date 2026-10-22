@@ -16,11 +16,11 @@
   B. round-trip      v4 expr_str 往返结构等价
   C. 契约闸          非法表达式全拒 + cs_* 1D 面板拒绝
   D. 事实面          arity / data_args / siblings / violations（显式期望）
-  E. 签名            交换律稳定 / 非交换律区分 / 宏≡手写展开式键等价
+  E. 签名            【迁出 2026-10-22 C 方案】→ utils/search/test_sampling_keys.py
   F. 手术面冒烟      sites / param_sites / replace（路径寻址）/ simplify
   G. 投影（printer）  expr_str 全算子往返 + 布尔/否定不反转 + 幂结合性（2026-10-08 波一）
-  H. 采样层            SampleSpace 槽类型/枚举原值/同 seed 复现/权重/重采样（2026-10-08 波一）
-  I. 契约面冻结        __all__ ≡ CALLS ∪ EXTENSIONS ∪ DECLS，调用面带 26±4 守卫
+  H. 采样层            【迁出 2026-10-22 C 方案】→ utils/search/test_sampling_keys.py
+  I. 契约面冻结        __all__ ≡ CALLS ∪ EXTENSIONS ∪ DECLS（增删皆红）
 """
 import hashlib
 import sys
@@ -349,18 +349,8 @@ def test_panel_exec_class_complete():
 # ============================================================
 # E. 签名（交换律 + 宏≡手写展开式键等价）
 # ============================================================
-
-def test_signature_commutative_and_macro_equivalence():
-    k1 = v4.canonical_key(v4.parse_expression('CLOSE + VOLUME'))
-    k2 = v4.canonical_key(v4.parse_expression('VOLUME + CLOSE'))
-    assert k1 == k2, '交换律 add 应同键'
-    k3 = v4.canonical_key(v4.parse_expression('CLOSE - VOLUME'))
-    k4 = v4.canonical_key(v4.parse_expression('VOLUME - CLOSE'))
-    assert k3 != k4, '非交换律 sub 不得同键'
-    kb = v4.canonical_key(v4.parse_expression('beta(CLOSE, VOLUME, 60)'))
-    kx = v4.canonical_key(v4.parse_expression(
-        'ts_cov(CLOSE, VOLUME, 60) / (ts_std(VOLUME, 60) ** 2)'))
-    assert kb == kx, '宏 ≡ 手写展开式 键等价（去重语境天然算同一表达式）'
+# [迁出] 2026-10-22 C 方案：键族（canonical_key/subtree_keys）迁
+#   `utils/search/keys.py`，本组用例随迁 `utils/search/test_sampling_keys.py`。
 
 
 # ============================================================
@@ -698,97 +688,10 @@ def test_printer_pow_associativity_roundtrip():
 # ============================================================
 # H. 采样层（SampleSpace —— v4 内新增，GP v53 / MCTS v3 共用）
 # ============================================================
-
-def test_sample_space_slot_types_and_facts():
-    """按槽类型产出常量（int/float/enum 原值），且产物过事实面（arity/变量闭集）。"""
-    import random
-    sp = v4.SampleSpace({'ts_rank': 1.0, 'cs_normalize': 1.0,
-                         'cs_quantile': 1.0, 'ts_mean': 1.0},
-                        variables={'CLOSE', 'AMOUNT'})
-    rng = random.Random(0)
-    c = sp.build_call('ts_rank', rng, subtree=lambda: v4.make_var('AMOUNT'))
-    assert isinstance(c, v4.Call) and c.name == 'ts_rank'
-    assert isinstance(c.args[1].value, int), type(c.args[1].value)
-    cb = sp.build_call('cs_normalize', rng)          # enum(bool) 槽
-    assert isinstance(cb.args[1].value, bool), type(cb.args[1].value)
-    cq = sp.build_call('cs_quantile', rng)           # float 槽 + enum(str) 槽
-    assert isinstance(cq.args[1].value, float), type(cq.args[1].value)
-    assert cq.args[2].value in ('linear', 'lower', 'higher', 'nearest',
-                                'midpoint'), cq.args[2]
-    for t in (c, cb, cq):
-        assert sp.facts.violations(t) == [], (v4.expr_str(t),
-                                              sp.facts.violations(t))
-
-
-def test_sample_space_reproducible_same_seed():
-    """同一 seed 两次采样逐位一致（断代后的复现口径：v53 自身可复现）。"""
-    import random
-    sp = v4.SampleSpace({'ts_rank': 1.0, 'cs_quantile': 1.0})
-
-    def run(seed):
-        r = random.Random(seed)
-        return [sp.build_call(n, r) for n in ('ts_rank', 'cs_quantile')]
-
-    assert run(5) == run(5), '同 seed 采样不可复现'
-
-
-def test_sample_space_weights_and_resample():
-    """构造期 Mapping 作为默认权重；`resample_slot` 只动指定槽。"""
-    import random
-    sp = v4.SampleSpace({'ts_rank': 3.0, 'ts_mean': 1.0})
-    assert 'ts_rank' in {sp.sample_function(random.Random(i)) for i in range(40)}
-    v = sp.resample_slot('ts_mean', 0, random.Random(1))
-    assert 1 <= float(v) <= 200, v
-
-
-def test_sample_space_enum_native_types_both_rngs():
-    """枚举槽采样必须产 **Python 原生** bool/str —— numpy Generator 也不例外。
-
-    [新增] 2026-10-21 A3：`rng.choice` 在 `np.random.Generator` 下返回
-    `np.bool_` / `np.str_`：
-      · `np.bool_` 不是 bool 子类 ⇒ 打印落到 `repr(float(v))` ⇒ `1.0`（值也错）；
-      · `np.str_` 的 NumPy 2.x repr 是 `np.str_('x')` ⇒ 打印产物不可被 DSL 回收。
-    本用例锁两件事：**类型原生** + `expr_str` **可回收**（结构等价）。
-    """
-    import random
-    sp = v4.SampleSpace({'cs_normalize': 1.0, 'cs_quantile': 1.0},
-                        variables={'CLOSE'})
-    factories = (('random.Random', lambda s: random.Random(s)),
-                 ('np.default_rng', lambda s: np.random.default_rng(s)))
-    for label, make in factories:
-        for fn in ('cs_normalize', 'cs_quantile'):
-            call = sp.build_call(fn, make(0),
-                                 subtree=lambda: v4.make_var('CLOSE'))
-            enum_val = call.args[-1].value
-            assert type(enum_val) in (bool, str), (label, fn, type(enum_val))
-            text = v4.expr_str(call)
-            assert v4.same(call, v4.parse_expression(text)), (label, fn, text)
-
-
-def test_const_normalizes_numpy_scalars():
-    """`Const` 构造期把 numpy 标量归一为 Python 标量（IR 值域承诺）。
-
-    [新增] 2026-10-21 A3：打印/签名/哈希都假设 Python 标量；numpy 标量混入会
-    静默错（`np.bool_` → `1.0`）或直接抛（`canonical_key` 的 `float(np.str_)`）。
-    """
-    cases = [
-        (np.bool_(True), bool, 'True'),
-        (np.str_('linear'), str, "'linear'"),
-        (np.int64(5), int, '5'),
-        (np.float64(1.5), float, '1.5'),
-    ]
-    for raw, want_type, want_text in cases:
-        c = v4.Const(value=raw)
-        assert type(c.value) is want_type, (raw, type(c.value))
-        assert v4.expr_str(c) == want_text, (raw, v4.expr_str(c))
-    # 越界槽号必须明确报错（不静默）
-    try:
-        sp.resample_slot('ts_rank', 9, random.Random(1))
-        raise AssertionError('越界槽号未被拒')
-    except AssertionError:
-        raise
-    except Exception:
-        pass
+# [迁出] 2026-10-22 C 方案：采样层（SampleSpace/slot_const）迁
+#   `utils/search/sampling.py`，本组用例随迁 `utils/search/test_sampling_keys.py`
+#   （含原 test_const_normalizes_numpy_scalars 尾部"越界槽号"判据的拆分修正——
+#   原引用未定义的 `sp`，NameError 被 except 吞掉，从未真跑过）。
 
 
 # ============================================================
@@ -820,8 +723,11 @@ def test_contract_face_frozen():
     assert not extra and not missing, \
         f'__all__ 与契约面不一致：多={extra} 少={missing}'
     assert len(v4.__all__) == len(set(v4.__all__)), '__all__ 含重复名'
-    # ② 调用面带宽（《astv4方案.md》§5.6 目标 26±4）
-    assert 22 <= len(calls) <= 30, f'调用面 {len(calls)} 名超出 26±4 带宽'
+    # ② 调用面带宽（《astv4方案.md》§5.6 目标 26±4 是 v4 全盛期口径；
+    #   2026-10-22 C 方案后核收紧：签名/采样/范围链迁 search 适配层，
+    #   调用面 = 解析投影 3 + 结构事实 4 + 手术 6 + 求值 1 + 造树 2
+    #   + 事实/门面 2 = 18 名，带宽随之下移）
+    assert 14 <= len(calls) <= 22, f'调用面 {len(calls)} 名超出 C 方案核带宽'
     # ③ 每个名字都能从顶层解析（防拼写错误的名混入契约面）
     for n in v4.__all__:
         assert hasattr(v4, n), f'契约面名 {n!r} 无法从顶层解析'

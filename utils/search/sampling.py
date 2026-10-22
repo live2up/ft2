@@ -1,35 +1,19 @@
 # -*- coding: utf-8 -*-
 """
-utils/ast/v4/space.py — 通用采样层 SampleSpace（事实 + rng → IR）
+utils/search/sampling.py — 通用采样层 SampleSpace（v4 事实 + rng → IR）
 =============================================================================
-[新增] 2026-10-08 gpv53 波一（用户拍板）：把 v3 `SearchSpace` 的**采样半边**
-以 v4 IR 原生形态重建，落 `utils/ast/v4` 内。GP v53 与计划的 MCTS v3 共用。
+[迁移] 2026-10-22 C 方案（v4 最小核 + search 适配层，用户拍板）：
+  自 `utils/ast/v4/space.py` 整体迁入（原文件删除）。这是对 2026-10-08
+  **D7 改写的再翻转**（当时拍板采样落 v4 内；C 方案按"搜索语义归 search 层"
+  归位）。**模块搬家不改逻辑**：rng 消耗顺序基线不变（见下），同 seed 逐位复现
+  由 gp/v53 回归套件（35 项）锁定。
 
-── 决策偏离登记（重要，勿误读为原方案原意）──────────────────────────────
-  astv4 方案原定 **D7=①**：采样策略**逐出引擎**、落 `utils/search`（配套 Y2
-  "采样器直读 core 声明"）。用户 2026-10-08 拍板改为**落 v4 内**，理由是
-  改动集中、上手快，且 v4 当前**零消费端**（`git grep utils.ast.v4` 无命中），
-  接口可自由塑形。代价与缓解：
+[依赖形态] 本模块是 **ast 适配层**，顶层 import `utils.ast.v4` 契约面是本职
+  （区别于 seeds.py 等纯格式层的零引擎纪律——红线测试只守护后者粒度）。
 
-    · 代价：v4 的 C3「引擎零策略」口径要**重新表述** —— v4 仍**不做范围解析**
-      （`ScopeSpec → 函数名+权重` 留在 `utils/ast/constraints.py`）、**不做
-      形状层权重、不做深度预算**；它只按"调用方给定的函数名集合（+可选权重）
-      + 可选变量闭集"产出 IR。故本层的策略含量 = "按声明产合法标量"，与
-      v3 `SearchSpace` 的采样半边同档，不等于"引擎内置搜索策略"。
-    · 缓解：接口做成**纯事实 + rng → IR**，不含任何 GP 专有语义（无形状权重、
-      无深度策略、无范围解析），未来 MCTS v3 可直接复用（其深度策略经
-      `subtree` 回调注入）。
-    · 偏离登记同步落 `utils/ast/v4/AI.md` 与 `astv4方案.md`（波一 todo#3）。
-
-── 边界（为什么不能收 ScopeSpec）───────────────────────────────────────
-  v4 的硬边界 C4 = **零外依赖**（只 import `utils/ast/core` + 包内），因此本层
-  **不得** import `utils/ast/constraints.py`（同级顶层件）。范围解析
-  （`ScopeSpec → flat_pool`）由引擎侧调用 constraints 完成，再把结果
-  （`{函数名: 权重}` 或函数名集合 + 变量闭集）传进来。
-
-── 版本切点（断代声明，用户 2026-10-08 拍板）────────────────────────────
-  采样器的 **rng 消耗顺序**在此**重新定义为 v4 基线**，不与任何旧引擎的
-  同 seed 逐位复现挂钩（原方案 Y4 的"逐行对齐 `_build_call_args`"作废）：
+── 版本切点（rng 基线，沿用 v4 space.py 原断代声明）────────────────────
+  采样器的 **rng 消耗顺序** = v4 基线（2026-10-08 拍板，不与任何旧引擎
+  同 seed 逐位复现挂钩）：
 
     sample_call(name, rng, subtree) 的 rng 消耗顺序（**固定，改动即破坏性变更**）：
       ① `data_vars` 固定变量：不耗 rng；
@@ -39,28 +23,17 @@ utils/ast/v4/space.py — 通用采样层 SampleSpace（事实 + rng → IR）
     `sample_function` 单独消耗一次（`randrange` 或 `choices`）；`resample_slot`
     只消耗该槽的一次（其他槽不动、不耗 rng）。
 
-  验收口径因此改为：**v53 自身同 seed 可复现 + 语义正确**（不再跨引擎对拍）。
-
-── 与 v3 SearchSpace 的对照 ────────────────────────────────────────────
-  | v3 SearchSpace 出口 | v4 SampleSpace | 差异 |
-  |---|---|---|
-  | `sample_function(rng, weights=)` | 同名 | 支持构造期给 Mapping 作默认权重 |
-  | `sample_params(name, rng)` | 同名 | 返回**原值**（enum 出 bool/str），不改 |
-  | `resample_slot(name, slot, rng)` | `resample_slot(name, slot_idx, rng)` | 形参差异化（v4 命名独立于 v3，2026-10-08 拍板） |
-  | `slots` / `arity` / `siblings` / `check_call` | 同名 | 委托 `ScopeFacts`（事实半边） |
-  | `sample_call(name, rng, subtree=)` | 同名 | 标量常量改经 `slot_const`（enum 直造 Const） |
-  | `build_call(name, rng, subtree=)` | 同名 | 产出 `ir.Call`（v3 产 ast.Call） |
-  另：v3 的 `violations/check`（静态扫树）留在 v4 `ScopeFacts`，本层不重复实现。
+── 边界 ─────────────────────────────────────────────────────────────────
+  本层**不做范围解析**（`ScopeSpec → 函数名+权重` 是 `search/scope.py`）、
+  不做形状层权重、不做深度预算；只按"调用方给定的函数名集合（+可选权重）
+  + 可选变量闭集"产出 IR。
 """
 from __future__ import annotations
 
 from typing import List, Mapping, Optional, Tuple, Union
 
-from .declarations import Slot
-from .errors import ScopeError
-from .facts import ScopeFacts
-from .ir import Call, Const, Node, py_scalar
-from .registry import make_const, make_var
+from utils.ast.v4 import (Call, Const, Node, ScopeError, ScopeFacts, Slot,
+                          make_const, make_var, py_scalar)
 
 __all__ = ['SampleSpace', 'slot_const']
 
@@ -74,14 +47,13 @@ _DEFAULT_FLOAT_HI = 1.0
 def slot_const(slot: Slot, value) -> Const:
     """标量值 → IR 常量节点（按槽类型）。
 
-    [新增] 2026-10-08 这是 v3 `registry._slot_const` 的 IR 等价物，且是**必须**
-    补的一件：v4 `make_const` 走 `float(value)`，遇 enum 槽的 str 值会抛
-    `ValueError`（造树侧自家崩）。故 enum 槽直接 `Const(value=v)` 保留原值类型
-    （bool/str），int/float 槽才走 `make_const(value, kind=slot.kind)`。
+    enum 槽直接 `Const(value=v)` 保留原值类型（bool/str），int/float 槽才走
+    `make_const(value, kind=slot.kind)`（make_const 走 `float(value)`，遇 enum
+    槽的 str 值会抛 ValueError）。
     """
     if slot.kind == 'enum':
-        # [修复] 2026-10-21 A3：enum 值原样存（bool/str），但先把 numpy 标量
-        #   归一为 Python 原生标量（Const 构造期亦有同一道归一，此处双保险）。
+        # enum 值原样存（bool/str），但先把 numpy 标量归一为 Python 原生标量
+        # （Const 构造期亦有同一道归一，此处双保险）。
         return Const(value=py_scalar(value))
     return make_const(value, kind=slot.kind)
 
@@ -173,7 +145,7 @@ class SampleSpace:
         return self.facts.slots(name)
 
     def data_args(self, name: str) -> int:
-        """数据实参数（委托 `ScopeFacts`；2026-10-10 随事实面直出补齐镜像）。"""
+        """数据实参数（委托 `ScopeFacts`）。"""
         return self.facts.data_args(name)
 
     def siblings(self, name: str, *, exclude_self: bool = True) -> tuple:
@@ -224,12 +196,7 @@ class SampleSpace:
         return [self._sample_slot(spec, i, rng) for i in range(len(spec.slots))]
 
     def resample_slot(self, name: str, slot_idx: int, rng):
-        """重采样**单个**标量槽（参数变异用）：其他槽不动、不耗 rng。
-
-        [调整] 2026-10-08 形参 slot→slot_idx：v4 命名独立于 v3（用户拍板），
-        与 `_sample_slot(spec, slot_idx, rng)` 及消费端（gp/v53）的局部名对齐；
-        全库调用点均位置传参（v4 回归 + gp/v53 tree_gen），零破坏。
-        """
+        """重采样**单个**标量槽（参数变异用）：其他槽不动、不耗 rng。"""
         spec = self._spec(name)
         if not 0 <= slot_idx < len(spec.slots):
             raise ScopeError(

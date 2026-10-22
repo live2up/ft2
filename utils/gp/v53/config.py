@@ -29,12 +29,17 @@ import logging
 # [调整] 2026-10-08 去 v3 参照前缀：v4 侧导入名一律直取原名（v53 是 v4 原生
 #   断代引擎，只有一个 AST 后端 ⇒ 版本前缀失去指代对象；实测无本地同名撞车，
 #   纯重命名、行为零变化）
+# [调整] 2026-10-22 C 方案：SampleSpace / canonical_key 迁 search 适配层
+#   （采样/键族是搜索语义，非 v4 核表示层）；范围链改走 search/scope.py
+#   （RegistrySources 注入式，见下）。
 from utils.ast.v4 import (
-    Node, ScopeFacts, SampleSpace, parse_expression, expr_str, depth,
-    node_count, canonical_key,
+    Node, ScopeFacts, parse_expression, expr_str, depth,
+    node_count,
 )
+from utils.search.sampling import SampleSpace
+from utils.search.keys import canonical_key
 
-from .scope_adapter import default_scope_spec, to_flat_pool
+from utils.search.scope_adapter import default_scope_spec, to_flat_pool
 
 logger = logging.getLogger(__name__)
 
@@ -62,31 +67,13 @@ _VALID_SHAPE_GROUPS = frozenset(_DEFAULT_GROUP_WEIGHTS)
 
 
 # ============================================================
-# 范围解析事实源（版本中立资产 + v4 事实面；进程内缓存一次）
+# 范围解析事实源（2026-10-22 C 方案：集中工厂，进程内缓存一次）
 # ============================================================
 
-_SOURCES_CACHE = None
-
-
-def _registry_sources():
-    """→ (func_registry, func_categories, valid_categories)，供 `resolve_scope` 注入。
-
-    [设计] `utils/ast/constraints.py` 是跨版本共用件，其默认事实源锚在 v2（用户
-    2026-10-07 拍板不为某一代引擎改锚）⇒ 引擎侧必须走它的**注入缝**按自己的
-    事实源解析。这里的事实源 = v4 `ScopeFacts`（读 core 声明数据）+ core 的
-    合法分类集。**不 import v4 的 registry 子模块**（内部件）。
-    """
-    global _SOURCES_CACHE
-    if _SOURCES_CACHE is None:
-        from utils.ast.core import VALID_FUNC_CATEGORIES
-        facts = ScopeFacts(allow_diagnostics=True)
-        registry = dict(facts.functions)
-        buckets: Dict[str, list] = {}
-        for name, spec in registry.items():
-            buckets.setdefault(spec.category, []).append(name)
-        categories = {c: tuple(sorted(v)) for c, v in buckets.items()}
-        _SOURCES_CACHE = (registry, categories, VALID_FUNC_CATEGORIES)
-    return _SOURCES_CACHE
+# [删除] 原 `_registry_sources()`（本文件私有版）—— 提升为
+#   `utils/search/scope_adapter.v4_sources()`（gp/v53 与 mcts/v3 共用一份缓存，
+#   版本锚知识集中在适配层一处）。
+from utils.search.scope_adapter import v4_sources as _registry_sources
 
 
 # ============================================================
@@ -158,11 +145,11 @@ class TreeGenConfig:
             if isinstance(self.scope, dict):
                 raise ValueError(
                     "scope= 收到 dict：请改用统一组语法 TreeGenConfig(weights={...})，"
-                    "或构造 utils.ast.constraints.ScopeSpec")
+                    "或构造 utils.search.scope.ScopeSpec")
             if not hasattr(self.scope, 'categories'):
                 raise ValueError(
                     f"scope= 类型不支持: {type(self.scope).__name__}"
-                    "（要求 utils.ast.constraints.ScopeSpec，或改用 weights）")
+                    "（要求 utils.search.scope.ScopeSpec，或改用 weights）")
 
         # ④ 变量声明校验
         if self.var_allowlist:
@@ -172,19 +159,18 @@ class TreeGenConfig:
             if bad:
                 raise ValueError(f"var_allowlist 含未注册变量: {bad}")
 
-        # ⑤ 范围解析（事实源走注入缝，见 _registry_sources）
-        from utils.ast.constraints import resolve_scope, weights_to_scope_spec
+        # ⑤ 范围解析（事实源 = search 适配层 v4_sources()，RegistrySources 注入）
+        from utils.search.scope import resolve_scope, weights_to_scope_spec
+        sources = _registry_sources()
         if self.weights is not None:
             spec = weights_to_scope_spec(self.weights,
-                                         variables=self.var_allowlist)
+                                         variables=self.var_allowlist,
+                                         sources=sources)
         elif self.scope is not None:
             spec = self.scope
         else:
             spec = default_scope_spec()
-        registry, categories, valid_cats = _registry_sources()
-        self._resolved = resolve_scope(
-            spec, func_registry=registry, func_categories=categories,
-            valid_categories=valid_cats)
+        self._resolved = resolve_scope(spec, sources=sources)
         self._flat_pool, self._category_weights = to_flat_pool(self._resolved)
 
         # ⑥ 生效变量集：闭集声明 → 解析产物；否则 var_weights 的键

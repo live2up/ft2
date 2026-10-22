@@ -29,10 +29,12 @@ import random
 import time
 from typing import Callable, List, Optional, Protocol, Tuple, runtime_checkable
 
-from utils.ast.v4 import (canonical_key, node_count,
+# [调整] 2026-10-22 C 方案：canonical_key 迁 search 适配层（键族统一收拢）。
+from utils.ast.v4 import (node_count,
                           # [新增] 2026-10-10 M3-01 配套：种子超深告警用
                           #   （别名以区别于 MCTSNode.depth 动作层数）
                           depth as _expr_depth)
+from utils.search.keys import canonical_key
 
 from utils.search import SearchReport, SeedSpec, ExpressionRecord
 
