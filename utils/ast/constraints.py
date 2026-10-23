@@ -319,7 +319,7 @@ class TypeConstraint(BaseConstraint):
       面板）是**合法的语义自由度**（指标代数根基，如 `ts_mean(CLOSE > OPEN, 20)`
       = 20 日上涨占比），严格类型会剪掉此类合法 alpha（重蹈 constraints.py
       既有警告"避免剪掉意外 alpha"的覆辙）。结构性错误由内核参数校验以
-      `DSLParamError` 拦截（不静默、已计数）。登记：`astv4方案.md` §9.5。
+      `DSLParamError` 拦截（不静默、已计数）。登记：`docs/archive/astv4方案_归档20261022.md` §9.5。
     """
 
     level = ConstraintLevel.TYPED

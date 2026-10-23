@@ -98,7 +98,7 @@ from utils.ast.v4.compile import cross_sectional_rank, compile_expr   # 编译�
 ```
 
 > 判据：**"谁会调用它"**。有真实消费方的进契约面；纯实现件留子模块。
-> 新增出口必须先有消费方（避免《astv4方案.md》§7 R-d"为想象中的需求过度建设"）。
+> 新增出口必须先有消费方（避免《docs/archive/astv4方案_归档20261022.md》§7 R-d"为想象中的需求过度建设"）。
 
 ---
 
@@ -119,6 +119,14 @@ panel = f.evaluate_panel(data, ranked=True)    # 2D 面板（cs_* 需 2D）
 series = Expression('ts_mean(CLOSE, 20)').evaluate(data)   # 1D 单品种
 
 # ── 造树 / 采样（GP v53 / MCTS v3 共用；2026-10-22 起 import 自 search）──
+# ① 声明入口（推荐）：weights / scope / variables → 一步拿空间
+sp = SampleSpace.from_scope(
+    weights={'trend': 30, 'volatility': 20},
+    variables={'CLOSE', 'VOLUME', 'HIGH', 'LOW'},
+)
+print(len(sp), sp.facts.variables, len(sp.resolved.dropped))
+
+# ② 低层构造（已解析 flat_pool）：保留，语义不变
 sp = SampleSpace({'ts_rank': 3.0, 'ts_mean': 1.0}, variables={'CLOSE', 'VOLUME'})
 rng = random.Random(42)
 call = sp.build_call('ts_rank', rng, subtree=lambda: make_var('VOLUME'))
@@ -288,6 +296,15 @@ frozen 子树共享只发生在**对象层面** ⇒ 内存可 DAG、**值层面�
 > **[迁出] 2026-10-22 C 方案**：本节描述的 v4 `space.py` 已删除，`SampleSpace` / `slot_const` 现位于 `utils/search/sampling.py`（实现原样、rng 消耗顺序基线不变——模块搬家不改逻辑；gp/v53 回归 48 项锁定同 seed 复现）。这是对 2026-10-08 D7 改写的**再翻转**；下文保留作历史。
 
 ```python
+# ① 声明入口（推荐，2026-10-22 v3.5）
+SampleSpace.from_scope(*, weights=None, scope=None, variables=None,
+                       blacklist=(), auto_narrow=False,
+                       sources=None, allow_diagnostics=False)
+#   内部：weights_to_scope_spec / scope → resolve_scope → to_flat_pool
+#         → ScopeFacts → SampleSpace（唯一装配实现）
+#   新增属性：resolved（诊断）/ category_weights / function_weights
+
+# ② 低层构造（已解析 flat_pool；保留）
 SampleSpace(functions, *, variables=None, facts=None, allow_diagnostics=False)
 #   functions: Mapping[str, float] → 键=函数名、值=**默认采样权重**（范围解析产物可直接用）
 #            | Iterable[str]      → 仅函数名集（等权）
@@ -307,9 +324,10 @@ SampleSpace(functions, *, variables=None, facts=None, allow_diagnostics=False)
 | `arity / slots / siblings / check_call` | 事实查询，委托 `ScopeFacts` |
 | `slot_const(slot, value)`（模块函数） | 值 → IR 常量；**enum 槽直接 `Const(value)` 保留原值类型** |
 
-**边界（务必按此理解）**：本层只做 "事实 + rng → IR"。**不做**范围解析
-（`ScopeSpec → 函数名+权重` 仍留 `utils/ast/constraints.py`，由引擎侧调用）、
-**不做**形状层权重、**不做**深度预算（深度策略经 `subtree` 回调注入）。
+**边界（务必按此理解）**：低层构造只做 "事实 + rng → IR"；**范围解析已由
+`from_scope()` 承接**（内部委托 `utils/search/scope.py` 的
+`weights_to_scope_spec` / `resolve_scope` / `to_flat_pool`，不再回 `constraints.py`）。
+本层**不做**形状层权重、**不做**深度预算（深度策略经 `subtree` 回调注入）。
 故它**不含 GP 专有语义**，MCTS v3 可直接复用。
 
 ---

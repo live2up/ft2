@@ -412,7 +412,7 @@ def test_simplify_idempotent_nesting_and_log_excluded():
       `cs_rank(cs_rank(x)) ≡ cs_rank(x)` ✅（三重亦塌缩到一层）
       `abs(abs(x)) ≡ abs(x)` ✅ ；`sign(sign(x)) ≡ sign(x)` ✅
       **`log(log(x)) ≠ log(x)` ❌ ⇒ 明确排除**（照搬会让 `simplify` 静默改数值语义，
-        撞《astv4方案.md》§7 红线 2「失败必须明确报错，禁静默算错」）。
+        撞《docs/archive/astv4方案_归档20261022.md》§7 红线 2「失败必须明确报错，禁静默算错」）。
     为何要锁：冗余嵌套是"同一语义两个 `canonical_key`"的制造者（去重失效 / 接力漂移），
     与布尔展平同源；且它属"改"而非"判"，放 `surgery.simplify` 正合"先简化后验证"约定。
     """
@@ -725,7 +725,7 @@ def test_contract_face_frozen():
     assert not extra and not missing, \
         f'__all__ 与契约面不一致：多={extra} 少={missing}'
     assert len(v4.__all__) == len(set(v4.__all__)), '__all__ 含重复名'
-    # ② 调用面带宽（《astv4方案.md》§5.6 目标 26±4 是 v4 全盛期口径；
+    # ② 调用面带宽（《docs/archive/astv4方案_归档20261022.md》§5.6 目标 26±4 是 v4 全盛期口径；
     #   2026-10-22 C 方案后核收紧：签名/采样/范围链迁 search 适配层，
     #   调用面 = 解析投影 3 + 结构事实 4 + 手术 6 + 求值 1 + 造树 2
     #   + 事实/门面 2 = 18 名，带宽随之下移）
