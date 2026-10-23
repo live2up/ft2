@@ -539,5 +539,5 @@ pow 特化位级用例 + `VM_MIN_N=8` 阈值与小面板安全）。
 4. **`canonical_key` 键形 ≠ v3**：不能与 v3 存量签名混用同一去重表。
 5. **`Hole` 不可求值**：`compile` 遇之即拒（一期仅预留类型）。
 6. **`expr_str` 失败静默返回 `'<invalid>'`** —— 需要"必须成功"时用 `parse(expr_str(t))` 自查。
-7. **v4 不 import `constraints.py`**：想把 `ScopeSpec` 直接塞给 `SampleSpace` 会被 C4 硬边界挡住；
-   先解析成 `{函数名: 权重}`。
+7. **v4 不 import `constraints.py`**：低层 `SampleSpace(functions, ...)` 只接受已解析的
+   flat_pool；声明入口用 `SampleSpace.from_scope(scope=ScopeSpec(...))`，由 search 层负责解析。
