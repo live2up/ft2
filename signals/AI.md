@@ -214,6 +214,9 @@ analyzer = SigEngine.backtest(signal, data, mode='full', engine_kwargs={
 
 > **原"单边多头"语义 ≡ `signal.clip(lower=0)`**（负值→0→空仓）。
 > `backtest_stateful` 同参 `engine_kwargs`。
+>
+> **边界**：`stateful_signal` 只产 `{0,1}`。需要**空头状态机**（buy / sell / cover 三表达式）时，
+> 当前没有 `stateful_signal_short`；用上面的三态路径 + `engine_kwargs`，或在策略层自行维护状态。
 
 ### 3. 表达式语法
 

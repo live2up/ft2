@@ -7,7 +7,7 @@
 > 本文件**只描述当前状态与用法规范**，不维护变更历史（历史见 git log）。
 >
 > ⭐ 权威索引：与 gm 的对齐边界见 `docs/ft2与掘金gm对齐全景对照.md`；
-> 账户层设计取舍（§17/§18 = 账户与 gm 对齐唯一索引）见 `docs/后续升级ft2.core的账户管理.md`。
+> 账户层设计取舍（§17/§18 = 账户与 gm 对齐唯一索引）见 `docs/archive/后续升级ft2.core的账户管理_归档20261023.md`（历史推演；**现行契约以本文 §2/§2.1/§2.3 为准**）。
 > 凡"要不要跟 gm 对齐"的讨论先查这两份。
 
 ## 0. 已删除 API —— 防误用清单
@@ -274,7 +274,7 @@ Engine(init_cash=1e6, future_config={
 - **严格拒绝（无静默路径）**：stock 型下个股 `Sell+Open`（开空）/ `Buy+Close`（平空）→ 明确拒绝并给出路；
   stock 型遇期货品种 → 拒绝
 - ⚠ **同账户混用"股票多头 + 合约空头"**（如个股多头 + 指数空头对冲）：两侧共用同一实时可用资金 ——
-  合约保证金会**真实约束**股票买入、反之亦然。单池纪律汇总见 `docs/后续升级ft2.core的账户管理.md` §18
+  合约保证金会**真实约束**股票买入、反之亦然。单池纪律汇总见 `docs/archive/后续升级ft2.core的账户管理_归档20261023.md` §18
 - `price_tick` / `exchange` / `margin_ratio_near` 未暴露：前两者是纯交易规则元数据（回测按市价成交、时段由数据 `eob` 驱动）；
   后者只对**有交割日**的期货合约生效（指数无交割日 → 恒用基准费率）
 
@@ -345,6 +345,8 @@ account.credit_get_cash()   # asset/liability/marginavl/ftotaldebts/dtotaldebts/
   合约规格只能构造期声明 + `credit_*` 侧由 `_has_contract` 守门 ⇒ "先用两融、再注册合约"不再可达
 - 不调用任何 `credit_*` 时信用层完全不激活 ⇒ 现有股票/期货路径**逐位不变**
 - `get_account()` 增 3 键：`liability`（总负债）· `maintain_ratio`（维持担保比例）· `interest_accrued`（累计利息）
+- ⚠ **回归覆盖缺口**：`core/regression_test.py` 现有 4 项（sizing / rotation / futures / snapshot）
+  **不含 `credit_*`** —— 改 `_OrderMixin` 信用分支需手测；补信用层回归是已知待办。
 
 ---
 

@@ -13,7 +13,7 @@
 | gm 官方网页 | myquant.cn/docs2「数据结构」页 | 字段释义（四字级，**无公式**） |
 | gm SDK 源码 | `gm/api/trade.py`（`order_*`）· `gm/api/credit.py`（`credit_*`，13 个）· `gm/model/account.py`（多账户）· `gm/api/query.py`（查询） | **函数签名权威** |
 | gm SDK 存根 | `gm/pb/account_pb2.pyi` | **字段公式权威**（网页没有的公式在这里：`nav`/`fpnl`/`balance`/`available`/`cost`/`amount`） |
-| ft2 深层文档 | `docs/后续升级ft2.core的账户管理.md` §17.10（官网原文锚点表 + 推断链 + 留白清单）· §五~§九（两融设计）· `core/AI.md` §2.1~§2.3 | 口径推导与实现细节 |
+| ft2 深层文档 | `docs/archive/后续升级ft2.core的账户管理_归档20261023.md` §17.10（官网原文锚点表 + 推断链 + 留白清单）· §五~§九（两融设计）· `core/AI.md` §2.1~§2.3 | 口径推导与实现细节 |
 | ft2 记忆 | `.codebuddy/memory/MEMORY.md` §十 | 对齐过程结论 |
 
 **复核工具**：下单参数面（`gm/api/trade.py` ↔ `core/account.py` 的 6+8 个 def）· 回归资产 `tmp/{test_futures_smoke,_index_short_probe,_mixed_account_cash_probe,_fpnl_all_probe,_credit_probe}.py`
