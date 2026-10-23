@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """utils/gp/v52b/regression_test.py — v52b 入库回归套件（Phase A / S1）
 
-[新增] 2026-10-07 依据《gp组件化演进方案.md》S1-7 与 §6 Phase A 验收线。
+[新增] 2026-10-07 依据《docs/archive/gp组件化演进方案.md》S1-7 与 §6 Phase A 验收线。
   为什么必须**入库**：`gp升级方案.md` 提案 E 的硬约束 —— v51 时代的可替换性
   探针存放在 `tmp/`（`git ls-files tmp/` 实测 0 个数），验证资产与被验证对象
   同生共死于一个被忽略的目录。本文件把探针转正。

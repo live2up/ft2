@@ -7,7 +7,7 @@ utils/ast/v4/compile.py — 编译管线后段（IR 闭包编译 + cs 提升 + �
 求值（E-c）是阶段 2 的事，本模块是它的前置（IR 闭包版）。
 [新增] 2026-10-10 阶段 2 落地：`eval_panel` 增 `executor` 开关，面板 VM 执行体
 在 `v4/panel_vm.py`（指令流 + 列块 + numba/prange 分发器，详见
-ft2/面板原生求值方案.md；逐位一致由回归 J 组锁定）。
+ft2/docs/plans/面板原生求值方案.md；逐位一致由回归 J 组锁定）。
 
 逐位一致契约（与 v3 compiler 头注释逐条对齐，勿改数值）:
   · 常量 → np.array([const_numeric(v)])（size-1 数组；bool → 1.0/0.0；
@@ -360,7 +360,7 @@ def eval_panel(tree: Node, data: Dict[str, Array], *,
     编译一次闭包 + cs 提升 + 逐列执行；1D 数据直通；inf→NaN；
     ranked 剥最外层 cs_rank 由最终排名替代。
 
-    [新增] 2026-10-10 `executor`（阶段 2 / E-c，方案见 ft2/面板原生求值方案.md）：
+    [新增] 2026-10-10 `executor`（阶段 2 / E-c，方案见 ft2/docs/plans/面板原生求值方案.md）：
       · 'auto'（默认）：N ≥ VM_MIN_N 且全树适配 ⇒ 面板 VM；否则 colwise
         （回落静默但**结果逐位一致**——VM 每条 E1 指令调用与 colwise 相同
         的 1D 内核、E0/算子跑同一 numpy ufunc；回归 J 组矩阵锁定）；

@@ -23,7 +23,7 @@ utils/gp/v52b/__init__.py — GP v52b 公开 API（ast v3 原生；**2026-10-08 
   gp/v52b/升级不兼容.md"——**该文件不存在**（v51→v52→v52b 复制 docstring
   时带入的死引用，`ls` 实测确认）。现改指向真实存在的迁移总表。
 
-[新增] 2026-10-07 Phase A（S1）：v52b 承接《gp组件化演进方案.md》S1 的
+[新增] 2026-10-07 Phase A（S1）：v52b 承接《docs/archive/gp组件化演进方案.md》S1 的
   "协议面闭合"——
     · 12 个注入槽位的 Protocol 全部可 `isinstance` 校验（S1-3 补
       @runtime_checkable）；
