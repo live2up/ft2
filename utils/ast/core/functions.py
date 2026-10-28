@@ -1925,22 +1925,53 @@ def _feature_atr_sma(high: np.ndarray, low: np.ndarray, close: np.ndarray, perio
     return ts_mean(tr, period)
 
 
+def _recursive_start(x, period):
+    """递归平滑的起算位 = **最小 s 使 x[s-period+1 .. s] 全为有效值**; 无解返回 -1。
+
+    [新增] 2026-10-28 D1 修复（`ast修复建议.md` 缺陷 D1）：本函数给出 TA-Lib 的
+    `startIdx` 语义 —— 前导缺口时把起点**后移**直到凑够 period 个**连续**有效值。
+
+    为什么是「连续」而不是「前 period 个有效值」：talib 的 `TA_INT_EMA` 在扫描
+    不稳态期时**遇 NaN 即把计数清零**（要求连续），照此实现才能保持两边在含
+    缺失数据上同口径。放宽成"跳过中间缺口"会造出 talib 不会产出的值。
+
+    干净数据（无 NaN）走早退分支返回 `period-1` —— 与 D1 修复前的起点完全一致，
+    这是"逐位不变"的构造性保证，也省掉 `arange`/`accumulate` 的临时数组。
+    """
+    n = len(x)
+    if n < period:
+        return -1
+    bad = np.isnan(x)
+    if not bad.any():
+        return period - 1
+    idx = np.arange(n)
+    # 每个位置往前"最近一个无效位"的索引；`idx - last_bad` = 含自身在内的连续有效个数
+    last_bad = np.maximum.accumulate(np.where(bad, idx, -1))
+    ok = np.flatnonzero(idx - last_bad >= period)
+    return int(ok[0]) if ok.size else -1
+
+
 @njit(cache=True)
-def _wilder_core(x, seed, period):
-    """Wilder 平滑递归部分 (种子由调用方用 numpy 的 np.mean 提供)。
+def _wilder_core(x, start, seed, period):
+    """Wilder 平滑递归部分 (起点与种子由调用方提供)。
 
     [优化] 2026-09-30 原 Python 逐 bar 递归 → numba。**逐位一致**:
            种子必须留在 numpy 侧 —— numba 的 np.mean 是顺序求和, 而 numpy
            用 pairwise 求和, 两者结果可能差 1 ulp; 种子一致后, 后续每步
            `(S_prev*(p-1)+x)/p` 是同一串 IEEE 双精度运算、顺序相同。
            9 组用例 bit 全等, 实测 T=1200 加速 ~97x。
+
+    [调整] 2026-10-28 D1 修复: 形参 `period` 拆成 `start`（起算位，来自
+      `_recursive_start`）与 `period`（递推权重）。**递归体语义一字未改** ——
+      中途缺失仍是「一旦 NaN 永久 NaN」(D2，属独立决策，本次不动)。
+      干净数据下 `start == period-1`，循环区间与原实现完全相同 ⇒ 逐位一致。
     """
     n = len(x)
     r = np.full(n, np.nan)
-    if n < period:
+    if start < 0 or start >= n:
         return r
-    r[period - 1] = seed
-    for i in range(period, n):
+    r[start] = seed
+    for i in range(start + 1, n):
         if np.isnan(r[i - 1]):
             r[i] = np.nan
         else:
@@ -1955,6 +1986,12 @@ def _wilder_smooth(x: np.ndarray, period: int) -> np.ndarray:
            (权重线性递减), 与 Wilder 的「上一期值 ×(p-1)/p」递归**权重结构
            完全不同**, 不可互相替代; ATR/RSI 内部虽用 Wilder 平滑, 但未
            暴露为独立函数。故只能自实现, 改用 numba 加速 (逐位一致)。
+
+    [修复] 2026-10-28 **D1**（前导 NaN → 整段 NaN → 嵌套即全 NaN）：
+      改用 `_recursive_start` 求 TA-Lib 的 `startIdx`，种子取「前 period 个
+      **连续**有效值」的均值，起点随之后移。**干净数据逐位不变**（`start`
+      仍为 period-1，种子仍是 `x[:period]` 的 pairwise 均值）。
+      **D2 未修**：中途缺失仍从该点起永久 NaN（递归体语义未动）。
     """
     x = np.asarray(x, float)
     n = len(x)
@@ -1962,22 +1999,31 @@ def _wilder_smooth(x: np.ndarray, period: int) -> np.ndarray:
         return np.full(n, np.nan)
     # 种子保留在 numpy 侧求 (pairwise), 之后交给 numba 递归
     _warn_degenerate('wilder_smooth', x)
-    return _wilder_core(x, np.mean(x[:period]), int(period))
+    start = _recursive_start(x, period)
+    if start < 0:
+        return np.full(n, np.nan)
+    return _wilder_core(x, start, np.mean(x[start - period + 1:start + 1]),
+                        int(period))
 
 
 @njit(cache=True)
-def _ema_core(x, seed, period, k):
-    """EMA 递归部分 (种子由调用方用 numpy 的 np.mean 提供)。
+def _ema_core(x, start, seed, k):
+    """EMA 递归部分 (起点与种子由调用方提供)。
 
     [优化] 2026-09-30 同 _wilder_core —— 种子留在 numpy 侧保证逐位一致,
            递归进 numba。9 组用例 bit 全等, 实测 T=1200 加速 ~134x。
+
+    [调整] 2026-10-28 D1 修复: 形参 `period` → `start`（起算位，来自
+      `_recursive_start`；EMA 的 k 已在调用侧算好，内核本就不需要 period）。
+      **递归体语义一字未改** —— 中途缺失仍永久 NaN（D2 属独立决策）。
+      干净数据下 `start == period-1`，循环区间与原实现完全相同 ⇒ 逐位一致。
     """
     n = len(x)
     r = np.full(n, np.nan)
-    if n < period:
+    if start < 0 or start >= n:
         return r
-    r[period - 1] = seed
-    for i in range(period, n):
+    r[start] = seed
+    for i in range(start + 1, n):
         if np.isnan(r[i - 1]):
             r[i] = np.nan
         else:
@@ -1996,6 +2042,8 @@ def _feature_ema(x: np.ndarray, period: int = 20) -> np.ndarray:
            `np.mean(x[:period])`, 含 NaN 则种子为 NaN 并沿递归永久传播。
            ⚠ 本 docstring 旧版写「talib 同语义」, 在**前导 NaN** 上不成立,
              已于 2026-09-30 更正; 保留此说明以免再被误当作等价实现。
+           ⇒ **该差异已于 2026-10-28 消除**（D1 修复：补 startIdx 前移），
+             现三种场景与 talib 同口径，详见文末 [修复] 2026-10-28。
 
     [决策] 2026-09-30 **不换 `talib.EMA`** —— 两点理由:
              ① 收益微乎其微: 实测 5.0 µs vs 2.0 µs/列, 而 ema 在全池 139 ms
@@ -2007,6 +2055,17 @@ def _feature_ema(x: np.ndarray, period: int = 20) -> np.ndarray:
     [优化] 2026-09-30 递归 → numba, **逐位一致**。**本次只改速度, 不改
       NaN 语义** —— 上面的前导 NaN 行为属产品决策, 未获授权不动。
     [修复] 2026-09-30 P1-11: 补回 numba 内核丢失的退化输入告警 (只增告警, 不改值)。
+
+    [修复] 2026-10-28 **D1**（用户拍板；`ast修复建议.md` 缺陷 D1）：按上面
+      [决策] ② 留的指引**补上 startIdx 前移**（不换库）。种子改取「前 period 个
+      **连续**有效值」的均值，起点随之后移，与 talib 的 `startIdx` 同口径。
+      动机：前导 NaN 会毒化**外层递归原语**（`ema(ema(CLOSE,10),10)` 全 NaN），
+      导致 TRIX / TSI / MACD-DEA / Keltner / Mass Index 整族在 DSL 里不可表达。
+      **数值变更边界**（兼容闸门口径）：
+        · 无任何缺失 → `start == period-1`、种子仍是 `x[:period]` ⇒ **逐位不变**；
+        · 仅前导缺失 → 由「整段 NaN」变为「自 startIdx 起可算」（本次要修的部分）；
+        · **中途缺失 → 行为不变**（仍从该点起永久 NaN；属缺陷 D2，本次未动）。
+      **D2 未修**：递归体语义一字未改（`if isnan(r[i-1])` 分支原样保留）。
     """
     x = np.asarray(x, float)
     n = len(x)
@@ -2014,7 +2073,10 @@ def _feature_ema(x: np.ndarray, period: int = 20) -> np.ndarray:
         return np.full(n, np.nan)
     k = 2.0 / (period + 1)
     _warn_degenerate('ema', x)
-    return _ema_core(x, np.mean(x[:period]), int(period), k)
+    start = _recursive_start(x, period)
+    if start < 0:
+        return np.full(n, np.nan)
+    return _ema_core(x, start, np.mean(x[start - period + 1:start + 1]), k)
 
 
 def _feature_bbwidth(close: np.ndarray, period: int = 20) -> np.ndarray:

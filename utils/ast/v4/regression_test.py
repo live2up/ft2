@@ -23,6 +23,8 @@
   I. 契约面冻结        __all__ ≡ CALLS ∪ EXTENSIONS ∪ DECLS（增删皆红）
   J. 面板 VM           E0/E1 全原语 bit 对拍 + pow 特化 + VM_MIN_N 阈值
   K. 常量值域契约      4 类 × 4 投影矩阵 + 「IR 判等 ⟹ 同 token」不变式（2026-10-22）
+  L. 原语 NaN 语义     D1：递归平滑 startIdx 前移（干净数据逐位不变 / 嵌套可算 /
+                       前导无前视）+ D2 未修的现状锁定（2026-10-28）
 """
 import hashlib
 import sys
@@ -1060,6 +1062,118 @@ def test_const_token_respects_ir_equality():
             f'相等常量的 token 分叉: {a!r} vs {b!r}'
     # 反向：不等的常量不得同 token
     assert const_semantic_token('1') != const_semantic_token(1)
+
+
+# ============================================================
+# L. 原语 NaN 语义（D1：递归平滑的 startIdx 前移，2026-10-28）
+# ============================================================
+# 背景（`ast修复建议.md` 缺陷 D1）：`ema` / `wilder_smooth` 的种子取
+# `np.mean(x[:period])`，前导缺失 ⇒ 种子 NaN ⇒ 整段 NaN ⇒ **嵌套即全 NaN**
+# （TRIX / TSI / MACD-DEA / Keltner / Mass Index 整族不可表达）。
+# 修复 = 补 TA-Lib 的 `startIdx` 前移（取前 period 个**连续**有效值定起点）。
+# 本组锁三件事：① 干净数据逐位不变 ② 前导缺失可恢复且无前视 ③ D2 未修的现状。
+
+def _ema_reference_pre_d1(x, period):
+    """D1 修复前的 `_feature_ema` 算法（逐字复刻），用作逐位对拍基线。"""
+    x = np.asarray(x, float)
+    n = len(x)
+    r = np.full(n, np.nan)
+    if n < period:
+        return r
+    r[period - 1] = np.mean(x[:period])
+    k = 2.0 / (period + 1)
+    for i in range(period, n):
+        if np.isnan(r[i - 1]):
+            r[i] = np.nan
+        else:
+            r[i] = (x[i] - r[i - 1]) * k + r[i - 1]
+    return r
+
+
+def _wilder_reference_pre_d1(x, period):
+    x = np.asarray(x, float)
+    n = len(x)
+    r = np.full(n, np.nan)
+    if n < period:
+        return r
+    r[period - 1] = np.mean(x[:period])
+    for i in range(period, n):
+        if np.isnan(r[i - 1]):
+            r[i] = np.nan
+        else:
+            r[i] = (r[i - 1] * (period - 1) + x[i]) / period
+    return r
+
+
+def test_recursive_start_requires_consecutive_valid():
+    """startIdx 语义：凑够 period 个**连续**有效值，非"前 period 个有效值"。"""
+    from utils.ast.core.functions import _recursive_start
+    x = np.arange(50, dtype=float)
+    assert _recursive_start(x, 10) == 9                    # 干净 ⇒ period-1
+    x2 = x.copy(); x2[:30] = np.nan
+    assert _recursive_start(x2, 10) == 39                  # 30 + 10 - 1
+    # 头部有中途缺口 ⇒ 计数清零后重新凑（talib 的 TA_INT_EMA 行为）
+    x3 = x.copy(); x3[2] = np.nan
+    assert _recursive_start(x3, 5) == 7                    # 唯一满窗是 x[3..7]
+    assert _recursive_start(x, 51) == -1                   # 长度不足
+    assert _recursive_start(np.full(50, np.nan), 5) == -1  # 全 NaN
+
+
+def test_ema_bitwise_identical_on_clean_data():
+    """干净数据必须与 D1 修复前**逐位一致**，否则等于悄悄改了全部历史值。"""
+    from utils.ast.core.functions import _feature_ema
+    rng = np.random.default_rng(0)
+    x = 100.0 + np.cumsum(rng.normal(0, 1, 400))
+    for period in (5, 10, 20, 60):
+        got = _feature_ema(x, period)
+        ref = _ema_reference_pre_d1(x, period)
+        assert _eq_nan(got, ref), f'period={period} {_maxdiff(got, ref)}'
+
+
+def test_wilder_smooth_bitwise_identical_on_clean_data():
+    from utils.ast.core.functions import _wilder_smooth
+    rng = np.random.default_rng(1)
+    x = 100.0 + np.cumsum(rng.normal(0, 1, 400))
+    for period in (10, 20, 60):
+        got = _wilder_smooth(x, period)
+        ref = _wilder_reference_pre_d1(x, period)
+        assert _eq_nan(got, ref), f'period={period} {_maxdiff(got, ref)}'
+
+
+def test_nested_recursive_recovers_after_d1():
+    """D1 的核心收益：递归原语**嵌套**不再整段 NaN（组合能力解锁）。"""
+    rng = np.random.default_rng(2)
+    x = 100.0 + np.cumsum(rng.normal(0, 1, 400))
+    data = {'CLOSE': x}
+    tail = slice(240, None)
+    for expr in ('ema(ema(CLOSE,10),10)',
+                 'ema(ts_mean(CLOSE,20),10)',
+                 'wilder_smooth(wilder_smooth(CLOSE,10),10)'):
+        out = v4.eval_panel(v4.parse_expression(expr), data)
+        assert np.isfinite(out[tail]).mean() > 0.99, expr
+
+
+def test_leading_nan_no_lookahead_and_recovers():
+    """前导缺失：起点后移（无 backfill ⇒ 不偷未来值），之后连续可算。"""
+    from utils.ast.core.functions import _feature_ema
+    rng = np.random.default_rng(3)
+    x = 100.0 + np.cumsum(rng.normal(0, 1, 400))
+    x[:30] = np.nan
+    out = _feature_ema(x, 10)
+    assert np.isnan(out[:39]).all()          # 30 前导 + 10 才凑够种子
+    assert np.isfinite(out[39:]).all()       # 之后不再中断
+
+
+def test_mid_nan_still_permanently_nan_d2_pending():
+    """**D2 未修**：中途缺失仍从该点起永久 NaN（本组锁现状，防误以为已修）。"""
+    from utils.ast.core.functions import _feature_ema
+    rng = np.random.default_rng(4)
+    x = 100.0 + np.cumsum(rng.normal(0, 1, 400))
+    x[200] = np.nan
+    out = _feature_ema(x, 10)
+    assert np.isnan(out[:9]).all()           # 冷启动（period-1 位）
+    assert np.isfinite(out[9:200]).all()     # 缺口前正常
+    assert np.isnan(out[200:]).all()         # 缺口起永久 NaN（D2 现状）
 
 
 # ============================================================

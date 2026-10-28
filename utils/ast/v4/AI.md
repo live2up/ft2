@@ -561,11 +561,19 @@ OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 python -m pytest utils/ast/v4/regressio
 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 python utils/ast/v4/regression_test.py
 ```
 
-用例组（2026-10-22 常量值域收口后 **34 项**）：A 求值 golden 指纹（v4 自基准）· B round-trip（v4 自身结构等价）· B2 严格参数/枚举槽 ·
+用例组（2026-10-22 常量值域收口后 34 项、**2026-10-28 D1 修复 +6 ⇒ 40 项**）：
+A 求值 golden 指纹（v4 自基准）· B round-trip（v4 自身结构等价）· B2 严格参数/枚举槽 ·
 C 契约闸 · D 事实面 · F 手术冒烟 · **G 投影（printer）** ·
 **I 契约面冻结** ·〔E 签名 + H 采样 原 12 项已于 C 方案随迁 `utils/search/test_sampling_keys.py`（现 23 个测试函数）〕·
 **J 面板 VM**（2026-10-10 阶段 2：E0/E1 全原语 bit 对拍矩阵 + 组合/回落 +
-pow 特化位级用例 + `VM_MIN_N=8` 阈值与小面板安全）。
+pow 特化位级用例 + `VM_MIN_N=8` 阈值与小面板安全）· **K 常量值域契约** ·
+**L 原语 NaN 语义**（2026-10-28 D1：递归平滑 startIdx 前移 —— 干净数据逐位不变 /
+嵌套可算 / 前导无前视，并锁住 D2 未修的现状）。
+
+> **[修复] 2026-10-28 D1（前导 NaN / 嵌套死锁）** 落地位置是
+> `core/functions.py`（`_recursive_start` 新增 + `_ema_core` / `_wilder_core`
+> 形参 `start` 化 + 两个包装层），**不在 v4 包内**：v3/v4 同读 core 声明，
+> 改一处双引擎同时生效。详见 §4.1 表下的 D1 注记。
 
 ---
 

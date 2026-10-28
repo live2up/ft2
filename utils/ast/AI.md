@@ -9,7 +9,7 @@
 
 | 任务 | 去哪 |
 |---|---|
-| **v4 引擎（主力）**（自有 IR / 编译式 / `ScopeFacts` 事实面 / 契约面 42 名） | **`v4/AI.md`**（v4 消费手册）+ `v4/__init__.py`（契约面名单）+ `v4/regression_test.py`（入库回归 34 项） |
+| **v4 引擎（主力）**（自有 IR / 编译式 / `ScopeFacts` 事实面 / 契约面 42 名） | **`v4/AI.md`**（v4 消费手册）+ `v4/__init__.py`（契约面名单）+ `v4/regression_test.py`（入库回归 40 项） |
 | **v3 引擎（维护版）**（编译式 DSL / 宏展开 / `SearchSpace` 六出口 / 契约面） | `v3/__init__.py` 头注释 + `v3/regression_test.py`（52 项） |
 | **版本中立内核与声明源**（numba 内核 + 原语声明 + 变量 + 宏数据；服务 v3/v4 及未来引擎） | `core/__init__.py`；语义权威 = `core/declarations.py` 的 `description` |
 | **搜索系能力**（采样 / 键族 / 范围链——**2026-10-22 起不在 v4 核内**） | `../search/sampling.py`（`SampleSpace`）· `../search/keys.py`（`canonical_key`/`subtree_keys`/structural 族）· `../search/scope.py`（`ScopeSpec` 范围链，`RegistrySources` 注入式）· `../search/scope_adapter.py`（`v4_sources`/`v3_sources` 版本锚） |
