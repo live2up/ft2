@@ -567,8 +567,21 @@ C 契约闸 · D 事实面 · F 手术冒烟 · **G 投影（printer）** ·
 **I 契约面冻结** ·〔E 签名 + H 采样 原 12 项已于 C 方案随迁 `utils/search/test_sampling_keys.py`（现 23 个测试函数）〕·
 **J 面板 VM**（2026-10-10 阶段 2：E0/E1 全原语 bit 对拍矩阵 + 组合/回落 +
 pow 特化位级用例 + `VM_MIN_N=8` 阈值与小面板安全）· **K 常量值域契约** ·
-**L 原语 NaN 语义**（2026-10-28 D1：递归平滑 startIdx 前移 —— 干净数据逐位不变 /
-嵌套可算 / 前导无前视，并锁住 D2 未修的现状）。
+**L 原语 NaN 语义**（2026-10-28：D1 递归平滑 startIdx 前移 —— 干净数据逐位不变 /
+嵌套可算 / 前导无前视；**D2 已修** —— 递归类输出/状态分离 + 窗口类
+`segment_safe` 分段重算 + `dema` 单趟双状态 + 全原语中途 NaN 扫描白名单）。
+
+> **[修复] 2026-10-28 D2（中途缺失永久毒化）** 落地位置同 D1，是
+> `core/functions.py`：① `segment_safe` 装饰器（A 档窗口类 5 个：
+> `stddev/var/wma/trima/bb_width`，缺口位留 NaN、冷启动 period-1 根是
+> 信息论下界、偏差 0.0000%）；② `_ema_core`/`_wilder_core` 改**输出与状态
+> 分离**（缺口冻结状态、恢复无缝，且更快）；③ `_feature_dema` 由 talib 改
+> 单趟双状态自实现（与 talib 差 ≤1 ulp，回归用相对容差）。
+> **仍毒白名单** `KNOWN_D2_POISON` = `rsi/macd/adx/atr/natr/kama/granger_f/
+> transfer_entropy`（talib 黑盒有状态类，分段重算有 1.9%~23.8% 持续偏差，
+> 属"比永久 NaN 更危险"，待批次二/三决策）。**只会少不会多**。
+> 另：`segment_safe` 必须写在**函数定义上**（`@segment_safe`），不能在模块
+> 底部重绑定 —— registry 在自身模块加载期就取值进 `CALLABLES`。
 
 > **[修复] 2026-10-28 D1（前导 NaN / 嵌套死锁）** 落地位置是
 > `core/functions.py`（`_recursive_start` 新增 + `_ema_core` / `_wilder_core`

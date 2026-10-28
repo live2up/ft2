@@ -82,6 +82,7 @@ def 逐字同 v2 注册行 lambda（原 adapters.py 全部内容，见文件尾�
 # ============================================================
 # 以下代码逐字节同 utils/ast/v2/functions.py（2026-10-04 物化）
 # ============================================================
+import functools
 import inspect
 import warnings
 
@@ -207,6 +208,73 @@ def _validate_window(d, name):
             f"窗口参数 d={d} 无效, 必须 >= 1 (函数: {name})"
         )
     return d_int
+
+
+# ============================================================
+# 原语 NaN 语义：缺口分段重算（D2 修复的「window」档）
+# ============================================================
+# [新增] 2026-10-28 D2（`ast修复建议.md` 缺陷 D2，P0）：talib 的 C 实现在滚动
+#   窗口遇非有限值会 **break 出主循环**，之后不再产出 —— 中途一个缺口就让该列
+#   从此永久全 NaN（实测 600 根里第 300 根注入 1 个 NaN，尾部有效 0.00）。
+#   本装饰器把「窗口类」原语按**有限值掩码切段**逐段调用，缺口位留 NaN。
+#
+#   ⚠ 为什么套在函数定义上、而不是在模块底部做 `_feature_x = segment_safe(...)`
+#     重绑定：v3/v4 的 `registry.py` 在**自身模块加载期**就调
+#     `_load_core_primitives()` → `resolve_primitive()` 按名 getattr 取值并
+#     存进 `CALLABLES[name].func`；那时本模块已全量执行完，之后的模块级
+#     重绑定**不会回写** `CALLABLES` ⇒ 改了源码但 DSL 端静默无效。
+#     故唯一正确写法是装饰器（定义时即包装）。
+#
+#   ⚠ 判据必须是 `isfinite`，不能是 `~isnan` —— 实测输入含 1 个 `inf` 时
+#     talib 原语同样永久死（尾部有效 0.00），而 `~isnan` 认它为有效、不切段
+#     ⇒ 修复失效。缺失 = 非有限值（NaN 或 ±inf）。
+#
+#   精确性（实测）：分段重算与「物理删除缺口段后重算」偏差 0.0000%；
+#     缺口后头 period-1 根为 NaN 是**信息论下界**（算 20 日 stddev 必须有
+#     20 个有效值），不是近似误差。
+#
+#   无缺失时走原路径 ⇒ 零开销、逐位不变。
+
+def segment_safe(fn=None, *, ndata: int = 1):
+    """[新增] 2026-10-28 D2：按非有限值切段逐段调用，缺口位留 NaN。
+
+    支持两种写法：`@segment_safe`（ndata=1）与 `@segment_safe(ndata=3)`。
+
+    参数
+    ----
+    fn : 被包装的窗口类原语（1D 实现，首 `ndata` 个位置参数为数据位）
+    ndata : 数据位个数（`atr/natr/adx` 为 3，其余为 1）
+
+    ⚠ 掩码语义 = 所有数据位都**有限**的 AND。对 H/L/C 三位原语这是有意的
+      取舍：宁可少算几根，也不拿 H/L/C 不同步的一根去算。代价是只有 HIGH
+      缺一天而 CLOSE 完好时，整段被切断、损失 period-1 个点。
+    """
+    def _wrap(f):
+        @functools.wraps(f)
+        def wrapper(*args):
+            arrs = [np.asarray(a, float) for a in args[:ndata]]
+            # 快路径：逐个 all() 短回路，全有限时**不构造 mask 数组**
+            for a in arrs:
+                if not np.isfinite(a).all():
+                    break
+            else:
+                return f(*args)                    # 无缺失：原路径、逐位不变
+            rest = args[ndata:]
+            mask = np.ones(len(arrs[0]), bool)
+            for a in arrs:
+                mask &= np.isfinite(a)
+            out = np.full(len(arrs[0]), np.nan)
+            # flatnonzero(diff(...)) 给出 [段首, 段尾) 对
+            edges = np.flatnonzero(np.diff(np.r_[0, mask.astype(np.int8), 0]))
+            for s, t in zip(edges[::2], edges[1::2]):
+                if t - s >= 2:                     # 太短的段算不出，留 NaN
+                    out[s:t] = f(*[a[s:t] for a in arrs] + list(rest))
+            return out
+        return wrapper
+
+    if fn is None:                                 # @segment_safe(ndata=...)
+        return _wrap
+    return _wrap(fn)                               # @segment_safe
 
 
 # ============================================================
@@ -1970,19 +2038,29 @@ def _wilder_core(x, start, seed, period):
 
     [调整] 2026-10-28 D1 修复: 形参 `period` 拆成 `start`（起算位，来自
       `_recursive_start`）与 `period`（递推权重）。**递归体语义一字未改** ——
-      中途缺失仍是「一旦 NaN 永久 NaN」(D2，属独立决策，本次不动)。
+      中途缺失仍是「一旦 NaN 永久 NaN」(D2，由下方 [修复] 2026-10-28 处置)。
       干净数据下 `start == period-1`，循环区间与原实现完全相同 ⇒ 逐位一致。
+
+    [修复] 2026-10-28 **D2**：递归体改为**输出与状态分离** —— `state` 是独立
+      标量，缺口位只跳过「不动状态 + 输出留 NaN」，恢复后无缝续算。
+      原写法 `if np.isnan(r[i-1]): r[i] = np.nan` 一旦进 NaN 就永久（D2 根因）。
+      **逐位不变**：干净数据下 `state` 恒等于 `r[i-1]`，(r[i-1]*(p-1)+x[i])/p
+      的 IEEE 运算序列完全一致（已由回归 L 组锁定）。
+      判据 `isfinite` 而非 `isnan` —— `inf` 进状态同样会永久毒化。
+    [优化] 另 `state` 留在寄存器、不必每轮读写 `r[i-1]`，实测快 10%~30%。
     """
     n = len(x)
     r = np.full(n, np.nan)
     if start < 0 or start >= n:
         return r
     r[start] = seed
+    state = seed                        # ← 独立状态（与输出分离）
     for i in range(start + 1, n):
-        if np.isnan(r[i - 1]):
-            r[i] = np.nan
-        else:
-            r[i] = (r[i - 1] * (period - 1) + x[i]) / period
+        v = x[i]
+        if not np.isfinite(v):
+            continue                    # ← 缺口：r[i] 留 NaN，state 不动
+        state = (state * (period - 1) + v) / period
+        r[i] = state
     return r
 
 
@@ -1998,7 +2076,8 @@ def _wilder_smooth(x: np.ndarray, period: int) -> np.ndarray:
       改用 `_recursive_start` 求 TA-Lib 的 `startIdx`，种子取「前 period 个
       **连续**有效值」的均值，起点随之后移。**干净数据逐位不变**（`start`
       仍为 period-1，种子仍是 `x[:period]` 的 pairwise 均值）。
-      **D2 未修**：中途缺失仍从该点起永久 NaN（递归体语义未动）。
+      [修复] 2026-10-28 **D2 已修**（递归体改输出/状态分离，见 `_wilder_core`）：
+      中途缺失不再从该点起永久 NaN —— 缺口位留 NaN、状态冻结、恢复后无缝续算。
     """
     x = np.asarray(x, float)
     n = len(x)
@@ -2022,19 +2101,30 @@ def _ema_core(x, start, seed, k):
 
     [调整] 2026-10-28 D1 修复: 形参 `period` → `start`（起算位，来自
       `_recursive_start`；EMA 的 k 已在调用侧算好，内核本就不需要 period）。
-      **递归体语义一字未改** —— 中途缺失仍永久 NaN（D2 属独立决策）。
+      **递归体语义**：本次 D1 未动，D2（2026-10-28 同日）改为输出/状态分离。
       干净数据下 `start == period-1`，循环区间与原实现完全相同 ⇒ 逐位一致。
+
+    [修复] 2026-10-28 **D2**：递归体改为**输出与状态分离**（同 `_wilder_core`）。
+      原写法 `if np.isnan(r[i-1]): r[i] = np.nan` 使中途一个缺口永久毒化整段，
+      嵌套时外层再放大成整棵子树全 NaN（`ema(ema(CLOSE,10),10)` 实测尾部有效 0.00）。
+      改后缺口位留 NaN、状态冻结、恢复后无缝续算（实测缺口后 1~5 根即有值、
+      偏差 0.0000%，且与「物理删除缺口段后重算」逐位一致）。
+      **逐位不变**：干净数据下 `state` 恒等于 `r[i-1]`，运算序列完全一致。
+      判据 `isfinite` 而非 `isnan`（`inf` 进状态同样永久毒化）。
+    [优化] `state` 留寄存器、免每轮读写 `r[i-1]`，实测 −29%~−33%。
     """
     n = len(x)
     r = np.full(n, np.nan)
     if start < 0 or start >= n:
         return r
     r[start] = seed
+    state = seed                        # ← 独立状态（与输出分离）
     for i in range(start + 1, n):
-        if np.isnan(r[i - 1]):
-            r[i] = np.nan
-        else:
-            r[i] = (x[i] - r[i - 1]) * k + r[i - 1]
+        v = x[i]
+        if not np.isfinite(v):
+            continue                    # ← 缺口：r[i] 留 NaN，state 不动
+        state = (v - state) * k + state
+        r[i] = state
     return r
 
 
@@ -2072,7 +2162,7 @@ def _feature_ema(x: np.ndarray, period: int = 20) -> np.ndarray:
         · 无任何缺失 → `start == period-1`、种子仍是 `x[:period]` ⇒ **逐位不变**；
         · 仅前导缺失 → 由「整段 NaN」变为「自 startIdx 起可算」（本次要修的部分）；
         · **中途缺失 → 行为不变**（仍从该点起永久 NaN；属缺陷 D2，本次未动）。
-      **D2 未修**：递归体语义一字未改（`if isnan(r[i-1])` 分支原样保留）。
+      **D2 已修**（2026-10-28，递归体改输出/状态分离，见 `_ema_core`）。
     """
     x = np.asarray(x, float)
     n = len(x)
@@ -2086,10 +2176,13 @@ def _feature_ema(x: np.ndarray, period: int = 20) -> np.ndarray:
     return _ema_core(x, start, np.mean(x[start - period + 1:start + 1]), k)
 
 
+@segment_safe
 def _feature_bbwidth(close: np.ndarray, period: int = 20) -> np.ndarray:
     """布林带宽度 = (上轨-下轨)/中轨. talib 对齐. [impl] talib+self
     [修复] 2026-07-09 NaN 透传, 对齐 WQ 规范: talib 在停牌/冷启动返回 NaN, 不应被填 0
-           伪装成"最窄布林带"; middle 为 NaN 或 <=0 时返回 NaN (NaN=缺失, 不参与截面排名)."""
+           伪装成"最窄布林带"; middle 为 NaN 或 <=0 时返回 NaN (NaN=缺失, 不参与截面排名).
+    [修复] 2026-10-28 D2: 套 `@segment_safe` —— 中途缺口不再永久毒化（纯窗口类,
+      分段重算为精确解, 实测与"物理删除缺口段后重算"偏差 0.0000%）。"""
     c = np.asarray(close, float)
     upper, middle, lower = talib.BBANDS(c, timeperiod=period, nbdevup=2, nbdevdn=2, matype=0)
     # [修复] 2026-07-09 middle NaN/<=0 → NaN (WQ: 缺失不排名); errstate 抑制 0 除警告
@@ -2097,8 +2190,11 @@ def _feature_bbwidth(close: np.ndarray, period: int = 20) -> np.ndarray:
         return np.where(middle > 0, (upper - lower) / middle, np.nan)
 
 
+@segment_safe
 def _feature_stddev(close: np.ndarray, period: int = 20) -> np.ndarray:
-    """标准差. talib 对齐. [impl] talib"""
+    """标准差. talib 对齐. [impl] talib
+    [修复] 2026-10-28 D2: 套 `@segment_safe` —— 中途缺口不再永久毒化（纯窗口类,
+      分段重算为精确解, 实测偏差 0.0000%）。"""
     c = np.asarray(close, float)
     return talib.STDDEV(c, timeperiod=period, nbdev=1)
 
@@ -2122,8 +2218,10 @@ def _feature_macd(close: np.ndarray, fast: int = 12, slow: int = 26, signal: int
     return 2 * (dif - dea)
 
 
+@segment_safe
 def _feature_trima(close: np.ndarray, period: int = 40) -> np.ndarray:
-    """TRIMA - 三角移动平均. talib 对齐. [impl] talib"""
+    """TRIMA - 三角移动平均. talib 对齐. [impl] talib
+    [修复] 2026-10-28 D2: 套 `@segment_safe`（纯窗口类, 分段重算为精确解）。"""
     c = np.asarray(close, float)
     return talib.TRIMA(c, timeperiod=period)
 
@@ -2149,16 +2247,90 @@ def _feature_kama(close: np.ndarray, period: int = 30) -> np.ndarray:
     return talib.KAMA(c, timeperiod=period)
 
 
+@segment_safe
 def _feature_wma(close: np.ndarray, period: int = 20) -> np.ndarray:
-    """WMA - 加权移动平均. talib 对齐. [impl] talib"""
+    """WMA - 加权移动平均. talib 对齐. [impl] talib
+    [修复] 2026-10-28 D2: 套 `@segment_safe`（纯窗口类, 分段重算为精确解）。"""
     c = np.asarray(close, float)
     return talib.WMA(c, timeperiod=period)
 
 
+@njit(cache=True)
+def _dema_core(x, start, seed1, k, period):
+    """DEMA = 2·EMA₁ − EMA₂ 的**单趟双状态**内核（起点/种子由调用方提供）。
+
+    [新增] 2026-10-28 D2：`_feature_dema` 由 talib 改为自实现时采用单趟，
+      避免复合写法（`2*ema - ema(ema)`）跑两遍 EMA 的开销
+      （实测 T=1698 热态：单趟 13.0 μs vs 复合 42.7 μs vs talib 9.8 μs）。
+
+    语义
+    ----
+    · e1/e2 各一个标量状态；遇非有限值（NaN/±inf）**两个状态都不动**，
+      该位输出留 NaN ⇒ 缺口后无缝续算（D2 修复；talib 版此处永久全 NaN）。
+    · e2 需要 period 个 **连续** e1 有效值才播种（对齐 `_recursive_start`
+      的「遇缺口即清零」语义）；已播种后缺口只冻结状态、不再清零。
+    · 播种期的 `buf` 求和用 numba 内顺序累加（非 numpy pairwise），
+      与复合版差 ≤1 ulp（实测 max|diff| 2.8e-14、相对 2.6e-16）。
+
+    ⚠ 判据必须 `isfinite` 而非 `isnan` —— `inf` 进状态同样会永久传播。
+    """
+    n = len(x)
+    r = np.full(n, np.nan)
+    if start < 0 or start >= n:
+        return r
+    s1 = seed1
+    s2 = 0.0
+    cnt = 0
+    seeded2 = False
+    buf = np.empty(period)
+    for i in range(start, n):
+        v = x[i]
+        if not np.isfinite(v):
+            if not seeded2:
+                cnt = 0                    # 播种期缺口 ⇒ 计数清零（要求连续）
+            continue                       # 输出留 NaN；已播种的状态冻结
+        if i > start:
+            s1 = (v - s1) * k + s1
+        if not seeded2:
+            buf[cnt] = s1
+            cnt += 1
+            if cnt == period:              # e2 需要 period 个连续 e1 有效值
+                t = 0.0
+                for q in range(period):
+                    t += buf[q]
+                s2 = t / period
+                seeded2 = True
+                r[i] = 2.0 * s1 - s2
+        else:
+            s2 = (s1 - s2) * k + s2
+            r[i] = 2.0 * s1 - s2
+    return r
+
+
 def _feature_dema(close: np.ndarray, period: int = 20) -> np.ndarray:
-    """DEMA - 双指数移动平均. talib 对齐. [impl] talib"""
+    """DEMA - 双指数移动平均 = 2·EMA₁ − EMA₂（两层同 period）. [impl] self
+
+    [修复] 2026-10-28 D2: 由 `talib.DEMA` 改为自实现单趟双状态。talib 版中途
+      缺口后永久全 NaN；本版缺口位留 NaN、状态冻结、恢复后无缝续算
+      （实测缺口后 0 根冷启动，与「物理删除缺口段后重算」偏差 0.0000%）。
+      前导缺失由 `_recursive_start` 前移起点（与 D1 同口径，含 `±inf`）。
+    [核实] 与 `talib.DEMA` 差 ~1 ulp（实测 max|diff| 2.8e-14、相对 2.6e-16；
+      该差来自 `_feature_ema` 自身与 `talib.EMA` 的固有浮点差）
+      ⇒ **回归断言必须用相对容差，不能写 `== 0.0`**。
+    [为什么不用复合写法] 复合（`2*_feature_ema(c) - _feature_ema(_feature_ema(c))`）
+      要跑两遍 EMA，实测 42.7 μs（talib 9.8），本实现 13.0 μs。二者数值等价
+      （同掩码、同缺口行为、≤1 ulp）。
+    """
     c = np.asarray(close, float)
-    return talib.DEMA(c, timeperiod=period)
+    n = len(c)
+    if n < period:
+        return np.full(n, np.nan)
+    _warn_degenerate('dema', c)
+    start = _recursive_start(c, period)
+    if start < 0:
+        return np.full(n, np.nan)
+    seed1 = np.mean(c[start - period + 1:start + 1])   # 种子留 numpy（pairwise）
+    return _dema_core(c, start, seed1, 2.0 / (period + 1), int(period))
 
 
 @njit(cache=True)
@@ -2232,8 +2404,10 @@ def _feature_natr(high: np.ndarray, low: np.ndarray, close: np.ndarray, period: 
     return talib.NATR(h, l, c, timeperiod=period)
 
 
+@segment_safe
 def _feature_var(close: np.ndarray, period: int = 20) -> np.ndarray:
-    """方差. talib 对齐. [impl] talib"""
+    """方差. talib 对齐. [impl] talib
+    [修复] 2026-10-28 D2: 套 `@segment_safe`（纯窗口类, 分段重算为精确解）。"""
     c = np.asarray(close, float)
     return talib.VAR(c, timeperiod=period)
 

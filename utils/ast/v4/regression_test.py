@@ -24,7 +24,9 @@
   J. 面板 VM           E0/E1 全原语 bit 对拍 + pow 特化 + VM_MIN_N 阈值
   K. 常量值域契约      4 类 × 4 投影矩阵 + 「IR 判等 ⟹ 同 token」不变式（2026-10-22）
   L. 原语 NaN 语义     D1：递归平滑 startIdx 前移（干净数据逐位不变 / 嵌套可算 /
-                       前导无前视 / 判据 isfinite 含 ±inf）+ D2 未修的现状锁定（2026-10-28）
+                       前导无前视 / 判据 isfinite 含 ±inf）；D2 已修（2026-10-28）：
+                       递归类状态分离 + 窗口类分段重算 + dema 复合 +
+                       全原语中途 NaN 扫描（白名单 KNOWN_D2_POISON）
 """
 import hashlib
 import sys
@@ -1194,8 +1196,13 @@ def test_leading_nan_no_lookahead_and_recovers():
     assert np.isfinite(out[39:]).all()       # 之后不再中断
 
 
-def test_mid_nan_still_permanently_nan_d2_pending():
-    """**D2 未修**：中途缺失仍从该点起永久 NaN（本组锁现状，防误以为已修）。"""
+def test_mid_nan_recovers_after_d2():
+    """**D2 已修**（2026-10-28）：中途缺失后**恢复**，缺口位仍 NaN（不 ffill）。
+
+    [翻转] 原 `test_mid_nan_still_permanently_nan_d2_pending` 锁的是
+      「缺口起永久 NaN」的现状；D2 修复（递归体改输出/状态分离）后该断言必须反转。
+      `ast修复建议.md` §8.3 明确要求此翻转。
+    """
     from utils.ast.core.functions import _feature_ema
     rng = np.random.default_rng(4)
     x = 100.0 + np.cumsum(rng.normal(0, 1, 400))
@@ -1203,7 +1210,148 @@ def test_mid_nan_still_permanently_nan_d2_pending():
     out = _feature_ema(x, 10)
     assert np.isnan(out[:9]).all()           # 冷启动（period-1 位）
     assert np.isfinite(out[9:200]).all()     # 缺口前正常
-    assert np.isnan(out[200:]).all()         # 缺口起永久 NaN（D2 现状）
+    assert np.isnan(out[200])                # 缺口位仍 NaN（**不造假值、不 ffill**）
+    assert np.isfinite(out[201:]).all()      # ← 恢复（D2 修复；原实现此处全 NaN）
+
+
+def test_wilder_smooth_mid_nan_recovers():
+    """D2 同款：`wilder_smooth` 缺口后恢复，且**无缝**（无冷启动损失）。"""
+    from utils.ast.core.functions import _wilder_smooth
+    rng = np.random.default_rng(6)
+    x = 100.0 + np.cumsum(rng.normal(0, 1, 300))
+    xg = x.copy(); xg[150] = np.nan
+    out = _wilder_smooth(xg, 14)
+    assert np.isnan(out[150])
+    assert np.isfinite(out[151:]).all()
+    # 无缝证明：缺口后的值 ≡「物理删除缺口段后重算」
+    keep = np.ones(len(x), bool); keep[150] = False
+    ref_short = _wilder_smooth(x[keep], 14)
+    ref = np.full(len(x), np.nan); ref[keep] = ref_short
+    assert _eq_nan(out, ref), _maxdiff(out, ref)
+
+
+def test_segment_safe_noop_without_nan():
+    """无缺失时必须走原路径（逐位不变、零额外分配）。
+
+    注意 `equal_nan=True` —— 默认的 `array_equal` 对 NaN 返回 False，会误报。
+    """
+    from utils.ast.core.functions import _feature_stddev, segment_safe
+    rng = np.random.default_rng(0)
+    x = 100.0 + np.cumsum(rng.normal(0, 1, 500))
+    raw = segment_safe(_feature_stddev)          # 装饰器工厂：重新包一次
+    assert np.array_equal(raw(x, 20), _feature_stddev.__wrapped__(x, 20),
+                          equal_nan=True)
+
+
+def test_segment_safe_recovers_after_gap():
+    """A 档（窗口类）：缺口位 NaN、之后恢复（不永久死）。"""
+    from utils.ast.core.functions import _feature_stddev
+    rng = np.random.default_rng(0)
+    x = 100.0 + np.cumsum(rng.normal(0, 1, 500))
+    xg = x.copy(); xg[200:205] = np.nan
+    out = _feature_stddev(xg, 20)
+    assert np.isnan(out[200:205]).all()          # 缺口位仍 NaN（不造假）
+    assert np.isfinite(out[230:]).all()          # 恢复（不永久死）
+
+
+def test_segment_safe_recovers_after_inf():
+    """判据必须是 `isfinite`：`±inf` 与 NaN 同毒，`~isnan` 掩码会认它为有效。"""
+    from utils.ast.core.functions import _feature_stddev
+    rng = np.random.default_rng(0)
+    x = 100.0 + np.cumsum(rng.normal(0, 1, 400))
+    for bad in (np.inf, -np.inf):
+        xg = x.copy(); xg[200] = bad
+        out = _feature_stddev(xg, 20)
+        assert np.isnan(out[200]), f'{bad} 位应留 NaN'
+        assert np.isfinite(out[225:]).all(), f'{bad} 后应恢复'
+
+
+def test_dema_float_equivalent_to_talib():
+    """`dema` 改复合后必须与 `talib.DEMA` 浮点等价（掩码一致 + 相对容差）。
+
+    ⚠ 不要写 `max|diff| == 0.0` —— 实测随机数据差 1~2 ulp（1.4e-14 ~ 2.8e-14），
+      真实 31 列最大 2.7e-12。这是计算顺序差，不是 bug，但断言必须用容差。
+    """
+    import talib
+    from utils.ast.core.functions import _feature_dema
+    rng = np.random.default_rng(0)
+    x = 100.0 + np.cumsum(rng.normal(0, 1, 500))
+    for p in (10, 20, 30):
+        a, b = _feature_dema(x, p), talib.DEMA(x, timeperiod=p)
+        assert np.array_equal(np.isnan(a), np.isnan(b)), f'p={p} 掩码不一致'
+        scale = np.nanmax(np.abs(b))
+        assert np.nanmax(np.abs(a - b)) <= 1e-10 * scale, f'p={p} 超出 1e-10 相对容差'
+
+
+def test_dema_mid_nan_recovers():
+    """`dema` 复合版：中途缺口后恢复（talib 版此处永久全 NaN）。"""
+    from utils.ast.core.functions import _feature_dema
+    rng = np.random.default_rng(7)
+    x = 100.0 + np.cumsum(rng.normal(0, 1, 400))
+    xg = x.copy(); xg[200] = np.nan
+    out = _feature_dema(xg, 20)
+    assert np.isfinite(out[230:]).all()
+
+
+#: D2 修复后仍无法恢复的原语（talib 黑盒有状态类）—— 白名单**只减不增**。
+#: 批次二（`kama/natr/atr` 分段重算）与批次三（`rsi/macd/adx` 自实现）落地时逐步删除。
+KNOWN_D2_POISON = frozenset({'rsi', 'macd', 'adx', 'atr', 'natr', 'kama',
+                             'granger_f', 'transfer_entropy'})
+
+
+def test_all_primitives_no_permanent_poison():
+    """全原语扫描：中途 1 个 NaN 后，除白名单外都必须恢复（尾部有效 > 0.5）。
+
+    这是「把触发分布写进测试」的落地 —— 只测干净面板在结构上就看不见 D2
+    （`ast修复建议.md` §6.5 ③/§8.3 ⑤）。新增原语若忘了处理 NaN 语义，此处即红。
+    """
+    from utils.ast.core import DECLARATIONS, resolve_primitive
+    from utils.ast.core.panel_kernels import EXEC_CLASS
+
+    rng = np.random.default_rng(0)
+    n = 400
+    base = np.abs(np.cumsum(rng.normal(0, 0.5, n)) + 100.0) + 10.0
+    stream = {'CLOSE': base, 'HIGH': base * 1.01, 'LOW': base * 0.99,
+              'VOLUME': np.abs(rng.normal(1e6, 1e5, n)),
+              'AMOUNT': np.abs(rng.normal(1e9, 1e8, n))}
+    stream['OPEN'] = base.copy()
+    mid = 200
+
+    bad = []
+    for name, d in sorted(DECLARATIONS.items()):
+        if d.get('is_macro'):
+            continue
+        if EXEC_CLASS.get(name) in (None,):
+            continue
+        if name.startswith('cs_'):        # 截面类需 2D 面板，另有 J 组闸
+            continue
+        dv = tuple(d.get('data_vars') or ('CLOSE',) * int(d.get('data_args', 1)))
+        dv = dv[:int(d.get('data_args', len(dv)))]
+        try:
+            fn = resolve_primitive(d['func'])
+            slot_mid = []
+            for s in (d.get('slots') or ()):
+                if len(s) >= 5 and s[4]:
+                    slot_mid.append(s[4][len(s[4]) // 2])
+                elif len(s) >= 3 and s[2] is not None:
+                    slot_mid.append(s[2])
+                else:
+                    slot_mid.append(1)
+            clean = [stream[v].copy() for v in dv]
+            dirty = [stream[v].copy() for v in dv]
+            for a in dirty:
+                a[mid] = np.nan
+            out = np.asarray(fn(*dirty, *slot_mid), float)
+        except Exception:
+            continue                       # 参数域/诊断类不适配此探针，跳过
+        if out.ndim != 1:
+            continue
+        valid = float(np.isfinite(out[mid:]).mean())
+        if valid < 0.5 and name not in KNOWN_D2_POISON:
+            bad.append((name, round(valid, 3)))
+    assert not bad, (
+        f'以下原语中途 1 个 NaN 后未恢复（若属已知 talib 黑盒，登记进 '
+        f'KNOWN_D2_POISON 并说明理由）: {bad}')
 
 
 # ============================================================
