@@ -1926,7 +1926,7 @@ def _feature_atr_sma(high: np.ndarray, low: np.ndarray, close: np.ndarray, perio
 
 
 def _recursive_start(x, period):
-    """递归平滑的起算位 = **最小 s 使 x[s-period+1 .. s] 全为有效值**; 无解返回 -1。
+    """递归平滑的起算位 = **最小 s 使 x[s-period+1 .. s] 全为有限值**; 无解返回 -1。
 
     [新增] 2026-10-28 D1 修复（`ast修复建议.md` 缺陷 D1）：本函数给出 TA-Lib 的
     `startIdx` 语义 —— 前导缺口时把起点**后移**直到凑够 period 个**连续**有效值。
@@ -1935,13 +1935,20 @@ def _recursive_start(x, period):
     不稳态期时**遇 NaN 即把计数清零**（要求连续），照此实现才能保持两边在含
     缺失数据上同口径。放宽成"跳过中间缺口"会造出 talib 不会产出的值。
 
-    干净数据（无 NaN）走早退分支返回 `period-1` —— 与 D1 修复前的起点完全一致，
+    [修复] 2026-10-28 **判据 isnan → isfinite**（`±inf` 补漏）：原实现用 `np.isnan`
+    判无效，于是 `inf` 被当作**有效值**参与种子窗口 ⇒ `seed = mean([... inf ...])`
+    = inf ⇒ 整段报废。实测（`x[:5]=NaN, x[6]=inf, period=10`）：`isnan` 版
+    `start=14`（窗口 `x[5..14]` 含 inf），`isfinite` 版 `start=16`（窗口全有限）。
+    与 `_ema_core` 的递归体对 `±inf` 的反应一致（同为永久毒化）—— **缺失 = 非有限值**。
+    注意 `inf` 进不了种子只是第一道；中途 `inf` 属缺陷 D2（递归体未修）。
+
+    干净数据（全有限）走早退分支返回 `period-1` —— 与 D1 修复前的起点完全一致，
     这是"逐位不变"的构造性保证，也省掉 `arange`/`accumulate` 的临时数组。
     """
     n = len(x)
     if n < period:
         return -1
-    bad = np.isnan(x)
+    bad = ~np.isfinite(x)
     if not bad.any():
         return period - 1
     idx = np.arange(n)

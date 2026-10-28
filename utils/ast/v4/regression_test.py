@@ -24,7 +24,7 @@
   J. 面板 VM           E0/E1 全原语 bit 对拍 + pow 特化 + VM_MIN_N 阈值
   K. 常量值域契约      4 类 × 4 投影矩阵 + 「IR 判等 ⟹ 同 token」不变式（2026-10-22）
   L. 原语 NaN 语义     D1：递归平滑 startIdx 前移（干净数据逐位不变 / 嵌套可算 /
-                       前导无前视）+ D2 未修的现状锁定（2026-10-28）
+                       前导无前视 / 判据 isfinite 含 ±inf）+ D2 未修的现状锁定（2026-10-28）
 """
 import hashlib
 import sys
@@ -1071,7 +1071,9 @@ def test_const_token_respects_ir_equality():
 # `np.mean(x[:period])`，前导缺失 ⇒ 种子 NaN ⇒ 整段 NaN ⇒ **嵌套即全 NaN**
 # （TRIX / TSI / MACD-DEA / Keltner / Mass Index 整族不可表达）。
 # 修复 = 补 TA-Lib 的 `startIdx` 前移（取前 period 个**连续**有效值定起点）。
-# 本组锁三件事：① 干净数据逐位不变 ② 前导缺失可恢复且无前视 ③ D2 未修的现状。
+# 本组锁四件事：① 干净数据逐位不变 ② 前导缺失可恢复且无前视 ③ D2 未修的现状
+# ④ **判据是 `isfinite` 而非 `isnan`**（`±inf` 与 NaN 同为"缺失"；原 `isnan` 版会让
+#    inf 混进种子窗口 ⇒ 种子 inf ⇒ 整段报废。2026-10-28 补漏，见 `test_recursive_start_skips_non_finite`）。
 
 def _ema_reference_pre_d1(x, period):
     """D1 修复前的 `_feature_ema` 算法（逐字复刻），用作逐位对拍基线。"""
@@ -1117,6 +1119,34 @@ def test_recursive_start_requires_consecutive_valid():
     assert _recursive_start(x3, 5) == 7                    # 唯一满窗是 x[3..7]
     assert _recursive_start(x, 51) == -1                   # 长度不足
     assert _recursive_start(np.full(50, np.nan), 5) == -1  # 全 NaN
+
+
+def test_recursive_start_skips_non_finite():
+    """判据必须是 `isfinite`：`±inf` 与 NaN 同为"缺失"，不得进种子窗口。
+
+    [回归] 2026-10-28 补漏：原实现用 `np.isnan` 判无效 ⇒ `inf` 被当有效值，
+    种子变 inf、整段报废（实测 `x[:5]=NaN, x[6]=inf` 时 isnan 版 start=14，
+    窗口 `x[5..14]` 含 inf；isfinite 版 start=16，窗口全有限）。
+    """
+    from utils.ast.core.functions import _recursive_start
+    x = np.arange(50, dtype=float)
+    xi = x.copy(); xi[:5] = np.nan; xi[6] = np.inf
+    assert _recursive_start(xi, 10) == 16   # 跳过 inf（x[7..16]），不是 14
+    xj = x.copy(); xj[3] = -np.inf
+    assert _recursive_start(xj, 5) == 8     # 唯一满窗是 x[4..8]
+    assert _recursive_start(np.full(50, np.inf), 5) == -1   # 全非有限
+
+
+def test_ema_leading_inf_recovers():
+    """前导区含 `inf` 时不得整段报废（种子窗口必须跳过它）。"""
+    from utils.ast.core.functions import _feature_ema
+    rng = np.random.default_rng(5)
+    x = 100.0 + np.cumsum(rng.normal(0, 1, 300))
+    x[:5] = np.nan
+    x[6] = np.inf
+    out = _feature_ema(x, 10)
+    assert np.isfinite(out[20:]).all()       # 起点后移、之后连续可算
+    assert np.isnan(out[:16]).all()          # start = 16（x[7..16] 才凑够 10 个有限值）
 
 
 def test_ema_bitwise_identical_on_clean_data():

@@ -561,7 +561,7 @@ OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 python -m pytest utils/ast/v4/regressio
 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 python utils/ast/v4/regression_test.py
 ```
 
-用例组（2026-10-22 常量值域收口后 34 项、**2026-10-28 D1 修复 +6 ⇒ 40 项**）：
+用例组（2026-10-22 常量值域收口后 34 项、**2026-10-28 D1 修复 +6、±inf 判据补漏 +2 ⇒ 42 项**）：
 A 求值 golden 指纹（v4 自基准）· B round-trip（v4 自身结构等价）· B2 严格参数/枚举槽 ·
 C 契约闸 · D 事实面 · F 手术冒烟 · **G 投影（printer）** ·
 **I 契约面冻结** ·〔E 签名 + H 采样 原 12 项已于 C 方案随迁 `utils/search/test_sampling_keys.py`（现 23 个测试函数）〕·
