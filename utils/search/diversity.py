@@ -100,7 +100,10 @@ class TreeEditDiversity:
 
     @staticmethod
     def _label(node) -> str:
-        from utils.ast.v4 import Call, Const, Hole, Var, const_semantic_token
+        from utils.ast.v4 import Call, Const, Var, const_semantic_token
+        # [调整] 2026-10-28 双向契约（用户拍板 3 项·整体下）：`Hole` 出契约面
+        #   （零真实消费 ⇒ 降内部类型）；标签分支保留为预留，显式依赖内部实现。
+        from utils.ast.v4.ir import Hole
         if isinstance(node, Var):
             return f'var:{node.name}'
         if isinstance(node, Const):

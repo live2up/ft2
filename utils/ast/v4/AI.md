@@ -1,6 +1,6 @@
 # utils/ast/v4 — 消费手册（主线引擎 · frozen IR · v4 最小核）
 
-> **版本 v4 | 更新 2026-10-22（C 方案：v4 最小核 + search 适配层）**
+> **版本 v4 | 更新 2026-10-28（双向契约登记 + `Hole` 降内部类型）**
 > **[调整] 2026-10-22 C 方案**：采样层（`SampleSpace`）、签名键族
 > （`canonical_key` / `subtree_keys`）、范围链（`ScopeSpec` 族）已迁
 > `utils/search/`（`sampling.py` / `keys.py` / `scope.py` + `scope_adapter.py`）。
@@ -50,6 +50,27 @@
 >   （`search/keys.py` 算键）；与 `py_scalar` 同属"IR 值域事实"，故随声明面发布。
 >   其余三个投影（`const_kind` / `const_text` / `const_numeric`）只有 v4 包内消费，
 >   留 `values` 子模块不进契约面。
+
+> **[调整] 2026-10-28 双向契约登记（契约面 42 → 41，DECLS 18 → 17）**（用户拍板 1/2/3 项）：
+> · **加 `consumer_contract_test.py`**（consumer-driven contract）：每个消费端
+>   （gp/v53 / mcts/v3 / factor/v61 / utils/search）登记 `names`（顶层取用集）与
+>   `internal_ir`（允许直取 `v4.ir` 的白名单），两条断言互补 ——
+>   **登记 ⊆ 契约面**（v4 不得单方面删名）+ **实际 ⊆ 登记**（消费端不得擅自
+>   扩大依赖）。另加 **IR 节点字段形状守卫**（`Var/Const/Call/Hole` 的
+>   dataclass 字段集冻结；消费端有 55 处裸字段访问，原单向冻结看不见形状）。
+>   与 `test_contract_face_frozen`（单向名字冻结）并存，不替代。
+> · **`ScopeFacts` 补三个出口**：`has(name)`（范围成员，容错不抛）/
+>   `is_macro(name)`（宏判别，范围外 False）/ `spec_of(name)`（整份声明只读
+>   视图）。动机：`gp/v53/tree_gen._mutate_param` 原直取 `facts.functions`
+>   读 `is_macro/data_args/slots`，违反 AGENTS.md §7「声明解读权归引擎」；
+>   补齐后该处改经出口，声明解读权真正闭环。
+> · **`Hole` 出 DECLS → 内部类型**：复核 `surgery.mask()` **全库零调用**
+>   （唯一生产者不存在），mcts/v3 `contains_hole` 只是 Hole-ready 骨架的防御性
+>   isinstance（零真实消费）⇒ 按 R-d「零真实消费不上契约面」降级。
+>   消费端（mcts/v3 / search keys / search diversity）改为
+>   `from utils.ast.v4.ir import Hole` 显式内部依赖。2026-10-21 的「Hole 上
+>   契约面」判断作废（当时把预留骨架误判为真实消费）。未来做部分表达式时，
+>   `mask` + `Hole` + 真实消费方**整体**上线。
 
 > **[调整] 2026-10-22 C 方案（契约面 42 → 41）**：
 > · 出：`canonical_key` / `subtree_keys`（→ `search/keys.py`）、
@@ -400,12 +421,21 @@ SampleSpace(functions, *, variables=None, facts=None, allow_diagnostics=False)
 ```python
 ScopeFacts(functions=None, variables=None, allow_diagnostics=False)
 #   .functions: Dict[str, FuncSpec]      .variables: Optional[frozenset]
+#   has(name) / is_macro(name) / spec_of(name)          ← 范围成员 + 声明视图（2026-10-28 新增）
 #   arity(name) / slots(name) / data_args(name) / siblings(name, *, exclude_self=True)
 #   check_call(name, n) / violations(tree) / check(tree)   ← 有违约抛 ScopeError
 ```
 
 - **只有事实，没有采样、没有 rng**（采样见 §6）。
 - `functions=None` ⇒ 全部已注册函数（默认排除 `diagnostic` 类）。
+- **三个声明视图出口**（[新增] 2026-10-28，双向契约 2 项）：
+  `has(name)` 判范围成员（**容错不抛**——位点筛选里 `__op_add` 这类归约算子名
+  必然不在册，抛错会逼消费端回到直取字典）；`is_macro(name)` 判宏（范围外
+  → `False`，与调用方"跳过"语义一致）；`spec_of(name)` 返回整份 `FuncSpec`
+  （`@dataclass(frozen=True)`，不可变快照）。
+  动机：AGENTS.md §7「声明解读权归引擎」明文禁止消费端读 `FuncSpec` 字段，
+  但原实现缺宏判别出口 ⇒ `gp/v53/tree_gen._mutate_param` 只能直取
+  `facts.functions` 读 `is_macro/data_args/slots`（唯一违反点，已改经出口）。
 - **`data_args(name)` 直出数据实参数**（2026-10-10 新增）：与 `slots()` 合起来
   完整划分 `args`（数据区 | 参数区）；此前消费端靠 `n_max − len(slots)` 反推
   （依赖严格元数假设），直出后零假设依赖。`SampleSpace` 有同名委托。

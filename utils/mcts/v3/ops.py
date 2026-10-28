@@ -7,9 +7,10 @@ utils/mcts/v3/ops.py — IR 位点辅助（动作共用的薄封装）
 "哪里有什么"。
 
 全部经 `utils.ast.v4` **顶层契约面**取名（sites / param_sites / get / walk）。
-[调整] 2026-10-21：`Hole` 已提升进 CONTRACT_DECLS，不再从
-  `utils.ast.v4.ir` 子模块直取（消费端零绕过顶层）：
-  · `Hole` —— Hole-ready 骨架需要 isinstance 判定（含洞树分派）。
+[调整] 2026-10-28 双向契约（用户拍板 3 项·整体下）：`Hole` 出 CONTRACT_DECLS
+  （零真实消费 ⇒ 按 R-d 降内部类型），本模块改为
+  `from utils.ast.v4.ir import Hole` 显式依赖内部实现。2026-10-21 的
+  「Hole 上契约面」记录作废：当时把 Hole-ready 骨架误判为真实消费。
 [迁出] 2026-10-22 C 方案：结构键族（structural_key 族，含 COMMUTATIVE_OPS
   消费）迁 `utils/search/keys.py`（键族统一收拢点）。
 
@@ -20,9 +21,15 @@ from __future__ import annotations
 from typing import Callable, List, Tuple
 
 from utils.ast.v4 import (
-    Node, Var, Const, Call, Hole, ScopeFacts,
+    Node, Var, Const, Call, ScopeFacts,
     sites, param_sites, get, walk,
 )
+# [调整] 2026-10-28 双向契约（用户拍板 3 项·整体下）：`Hole` 已出契约面
+#   （复核：`surgery.mask()` 全库零调用，本模块 `contains_hole` 只是骨架防御性
+#   isinstance，零真实消费 ⇒ 按 R-d 降为内部类型）。骨架本期保留不动，改为
+#   **显式**依赖内部实现：骨架真正启用（产出含洞树）时，须连同 mask + 真实消费
+#   方整体上契约面，否则此 import 随骨架一并删除。
+from utils.ast.v4.ir import Hole
 
 __all__ = [
     'Path', 'is_numeric_const', 'data_args_of',

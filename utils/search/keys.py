@@ -24,8 +24,13 @@ from __future__ import annotations
 
 from typing import Dict, List, Optional
 
-from utils.ast.v4 import (COMMUTATIVE_OPS, Call, Const, Hole, Node, Var,
+from utils.ast.v4 import (COMMUTATIVE_OPS, Call, Const, Node, Var,
                           const_semantic_token, depth, expand_macro)
+# [调整] 2026-10-28 双向契约（用户拍板 3 项·整体下）：`Hole` 已出契约面
+#   （零真实消费，按 R-d 降内部类型）。键族对 Hole 的分支是"含洞树键形"的
+#   **预留**分支，本期改为显式内部依赖；部分表达式整体上线时再随 mask 一并
+#   回契约面（连同真实消费方）。
+from utils.ast.v4.ir import Hole
 
 __all__ = ['canonical_key', 'subtree_keys',
            'structural_key', 'structural_subtree_keys']

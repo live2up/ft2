@@ -46,6 +46,38 @@ class ScopeFacts:
             frozenset(v.upper() for v in variables) if variables is not None
             else None)
 
+    # ── 范围成员 + 声明视图（消费端唯一合法入口）──
+    # [新增] 2026-10-28 双向契约（用户拍板 1/2 项）：原消费端判"这个 Call 是不是
+    #   注册原语/宏"只能 `facts.functions.get(name) is not None` 直取内部字典，
+    #   再读 `spec.is_macro / spec.data_args / spec.slots` —— 违反 AGENTS.md §7
+    #   「声明解读权归引擎」（实测 gp/v53 tree_gen._mutate_param 是唯一违反点）。
+    #   三个出口补齐后，消费端位点分流不再需要触碰 `.functions`。
+    def has(self, name: str) -> bool:
+        """该名是否在范围内（未注册 / 不在白名单 → False，**不抛错**）。
+
+        为什么不复用 `_spec()`：位点筛选场景里 `__op_add` 这类**归约算子名**
+        必然不在范围内（算子不经注册表），抛错会让消费端退回 try/except 或
+        直取字典。故成员判定必须容错。
+        """
+        return name in self.functions
+
+    def is_macro(self, name: str) -> bool:
+        """是否为宏（范围外 → False，与调用方"跳过"语义一致）。
+
+        宏整块不透明（位点视野铁律 T2）：含宏的 Call 其数据位/槽位语义不由
+        消费端解释，故这是分流的第一判据。
+        """
+        spec = self.functions.get(name)
+        return bool(spec is not None and spec.is_macro)
+
+    def spec_of(self, name: str) -> FuncSpec:
+        """整份声明的**只读视图**（需读多个字段时的单次出口）。
+
+        FuncSpec 为 `@dataclass(frozen=True)`，返回即不可变快照，无别名风险。
+        范围外名抛 `ScopeError`（与 `arity()` / `slots()` 同口径）。
+        """
+        return self._spec(name)
+
     # ── arity / 槽事实 ──
     def arity(self, name: str) -> Tuple[int, int]:
         spec = self._spec(name)

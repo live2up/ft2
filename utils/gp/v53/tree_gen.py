@@ -275,14 +275,20 @@ def _mutate_param(cfg: TreeGenConfig, tree: Node, max_depth: int = 4) -> Node:
 
     # ① 标量槽：按声明重采样（类型 + 值域由 `Slot` 决定，构造即合法）
     parent = get(tree, path[:-1]) if path else None
-    if isinstance(parent, Call):
-        spec = facts.functions.get(parent.name)
-        if spec is not None and not spec.is_macro and arg_idx >= spec.data_args:
-            slot_idx = arg_idx - spec.data_args
-            if slot_idx < len(spec.slots):
+    # [调整] 2026-10-28 双向契约（用户拍板 2 项）：原实现直取 `facts.functions`
+    #   读 `spec.is_macro / .data_args / .slots` —— 违反 AGENTS.md §7「声明解读权
+    #   归引擎」（同族债 mcts/v3 ops.data_args_of 已还）。改经 ScopeFacts 出口；
+    #   语义等价：has() 容错判范围（`__op_*` 算子必不在册）、is_macro() 对范围外
+    #   返回 False、data_args/slots 只在 has() 成立的分支调用，不会抛 ScopeError。
+    if isinstance(parent, Call) and facts.has(parent.name) \
+            and not facts.is_macro(parent.name):
+        n_data = facts.data_args(parent.name)
+        if arg_idx >= n_data:
+            slot_idx = arg_idx - n_data
+            slots = facts.slots(parent.name)
+            if slot_idx < len(slots):
                 value = cfg.space.resample_slot(parent.name, slot_idx, rng)
-                out = replace(tree, path, slot_const(spec.slots[slot_idx],
-                                                        value))
+                out = replace(tree, path, slot_const(slots[slot_idx], value))
                 if out is not None:
                     return out
 

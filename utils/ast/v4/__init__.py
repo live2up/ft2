@@ -48,7 +48,9 @@ v2 冻结不动；v3 停更转维护（消费端零迁移 ⇒ 无三轨外部负
     Slot（DECLS，事实面）。
   · 出契约面：mask（生产零消费，留 surgery 子模块）。
   · 契约面 = CALLS 18 + EXTENSIONS 6 + DECLS 17 = 41 名（**C 方案阶段值**；
-    2026-10-22 常量值域收口把 `const_semantic_token` 上 DECLS ⇒ **DECLS 18 = 42 名（现行）**）。
+    2026-10-22 常量值域收口把 `const_semantic_token` 上 DECLS ⇒ **DECLS 18 = 42 名**；
+    [调整] 2026-10-28 双向契约（用户拍板 3 项）：`Hole` 按 R-d 降为内部类型 ⇒
+    **DECLS 17 = 41 名（现行）**）。
     守卫测试锁定，增删皆红。
 
   下方 2026-10-08 波一记录保留作历史（其"采样落 v4 内"已被本次再翻转）。
@@ -78,13 +80,17 @@ from .errors import (
     DSLError, DSLSyntaxError, DSLSecurityError, DSLParamError, ScopeError,
 )
 from .ir import (
-    Node, Var, Const, Call, Hole,
+    Node, Var, Const, Call,
     # [新增] 2026-10-08 波二补回：**算子名词汇**是表示层的一部分事实，而"造树"
     #   必须知道每一类运算符的名字与元数（否则引擎要么重复定义一份等价常量表
     #   ⟶ 双源漂移，要么无法构造 `__op_*`）。首个真实消费端 gp/v53 的 ops.py 即
     #   消费方（判据 = 方案 §7 R-d"每个能力绑定一个真实消费方才启用"）。
-    # [新增] 2026-10-21：`Hole` / `COMMUTATIVE_OPS` 上契约面 —— mcts/v3 原直取
-    #   `utils.ast.v4.ir`（绕过顶层），是真实消费方；补进声明面后消费端零绕过。
+    # [降级] 2026-10-28 双向契约（用户拍板 3 项·整体下）：`Hole` 移出契约面。
+    #   复核：`surgery.mask()` 全库**零调用**（唯一生产者不存在），mcts/v3 的
+    #   `contains_hole` 只是 Hole-ready 骨架做防御性 isinstance（零真实消费）⇒
+    #   按 R-d 降为 v4 内部类型。2026-10-21「Hole 上契约面」的判断作废（当时把
+    #   预留骨架误判为真实消费）。消费端一律 `from utils.ast.v4.ir import Hole`
+    #   —— 显式声明"我依赖的是内部实现，不要求契约稳定"。
     # [新增] 2026-10-22 C 方案：`OPERATORS` / `py_scalar` 上契约面 ——
     #   采样层迁 utils/search 后跨包消费（ir 值域归一 / 算子元数），
     #   属"与表示层同变化轴"的事实，进 DECLS。
@@ -211,7 +217,10 @@ CONTRACT_DECLS = (
     # ── 注册表事实查询 ──
     'is_valid_variable',
     # ── IR 数据类型（消费者 isinstance 分发）──
-    'Node', 'Var', 'Const', 'Call', 'Hole',
+    #   [降级] 2026-10-28：`Hole` 出声明面（见 import 段注释：零生产、零真实
+    #   消费，按 R-d 降内部类型）。未来做"部分表达式"时随 mask + 一个真实消费
+    #   方整体上线，不单独占用契约面带宽。
+    'Node', 'Var', 'Const', 'Call',
     # ── 声明类型（采样层跨包消费槽声明）──
     #   [新增] 2026-10-22 C 方案：Slot（search/sampling.py 类型标注与槽读取）
     'Slot',
