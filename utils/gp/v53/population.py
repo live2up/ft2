@@ -270,7 +270,9 @@ class PopulationManager:
         facts = self.scope_facts
         if facts is None or getattr(ind, 'tree', None) is None:
             return
-        allowed = set(facts.functions)
+        # [调整] 2026-10-28 双向契约：原 `set(facts.functions)` 直取内部字典，
+        #   改经事实面集合出口 names()（同一份数据，容器不可变 + 有序）。
+        allowed = set(facts.names())
         # [调整] 2026-10-08 波二：v4 遍历 + 跳过归约算子（`__op_*` 不是原语，
         #   否则任何含运算符的种子都会被误报越界）。
         used = {n.name for n in walk(ind.tree)

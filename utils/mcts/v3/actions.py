@@ -249,8 +249,9 @@ class ChangeFunction:
 
     def apply(self, tree, rng, ctx):
         facts = ctx.facts
+        # [调整] 2026-10-28 双向契约：成员判定走事实面出口 has()（原直取 .functions）。
         prim = [(p, c) for p, c in call_sites(tree)
-                if c.name in facts.functions]
+                if facts.has(c.name)]
         bools = [(p, c) for p, c in call_sites(tree)
                  if c.name in BOOL_NAMES]
         if not prim and not bools:
@@ -286,7 +287,8 @@ class WrapFunction:
 
     def apply(self, tree, rng, ctx):
         facts = ctx.facts
-        unary = [f for f in sorted(facts.functions)
+        # [调整] 2026-10-28 双向契约：集合枚举走 names()（已有序，无需再 sorted）。
+        unary = [f for f in facts.names()
                  if data_args_of(facts, f) == 1]
         if not unary:
             return None
@@ -315,7 +317,8 @@ class UnwrapFunction:
     def apply(self, tree, rng, ctx):
         if not isinstance(tree, Call):
             return None
-        if tree.name not in ctx.facts.functions:
+        # [调整] 2026-10-28 双向契约：成员判定走 has()（原直取 .functions）。
+        if not ctx.facts.has(tree.name):
             return None
         if data_args_of(ctx.facts, tree.name) < 1:
             return None
@@ -341,7 +344,8 @@ class AddCondition:
         target_path = rng.choice(targets)
         target = get(tree, target_path)
         window = rng.choice(ctx.param_windows)
-        allowed = set(ctx.facts.functions)
+        # [调整] 2026-10-28 双向契约：集合枚举走 names()（原直取 .functions）。
+        allowed = set(ctx.facts.names())
         gates = [g for g, need in
                  [('mean_gate', 'ts_mean'), ('vol_gate', 'ts_std'),
                   ('momentum_gate', 'ts_roc')]

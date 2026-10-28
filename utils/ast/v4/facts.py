@@ -52,6 +52,31 @@ class ScopeFacts:
     #   再读 `spec.is_macro / spec.data_args / spec.slots` —— 违反 AGENTS.md §7
     #   「声明解读权归引擎」（实测 gp/v53 tree_gen._mutate_param 是唯一违反点）。
     #   三个出口补齐后，消费端位点分流不再需要触碰 `.functions`。
+    def specs(self) -> Tuple[Tuple[str, FuncSpec], ...]:
+        """范围内 `(名, 声明)` 的**有序不可变快照**（需遍历声明对象时用）。
+
+        [新增] 2026-10-28 双向契约：`names()` 只给名，覆盖不了"按声明字段聚合"
+        的场景 —— 实测 `utils/search/scope_adapter.py:43`（按 `spec.category`
+        聚类别）与 `:106`（`dict(facts.functions)` 整表拷贝）必须拿到 spec。
+        与 `names()` 同族（sorted tuple），保证遍历顺序可复现。
+        """
+        return tuple(sorted(self.functions.items()))
+
+    def names(self) -> Tuple[str, ...]:
+        """范围内函数名的**有序不可变快照**（遍历 / 差集 / 展示用）。
+
+        [新增] 2026-10-28 双向契约（用户拍板）：`has()` 只回答"某个名在不在"，
+        表达不了"遍历全部" ⇒ 实测 7 处消费端只能 `set(facts.functions)` /
+        `sorted(facts.functions)` 直取内部字典（gp/v53 population、mcts/v3
+        actions×3 + config、utils/search sampling）。本出口补齐后事实面才真正
+        完整：按名查询走 `has/arity/slots/...`，集合枚举走 `names()`。
+
+        返回 `sorted` tuple 而非 dict_keys：① 不可变，消费端无从写回；
+        ② 有序，规避 set 遍历依赖 PYTHONHASHSEED（mcts/v3 config 曾为重排
+        专门 `sorted` 一次，现在可直接用）；③ 一次排序多处受益。
+        """
+        return tuple(sorted(self.functions))
+
     def has(self, name: str) -> bool:
         """该名是否在范围内（未注册 / 不在白名单 → False，**不抛错**）。
 

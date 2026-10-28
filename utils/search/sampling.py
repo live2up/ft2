@@ -119,7 +119,8 @@ class SampleSpace:
         else:
             self.facts = facts
             if func_set is not None:
-                extra = func_set - set(facts.functions)
+                # [调整] 2026-10-28 双向契约：集合枚举走 names()（原直取 .functions）。
+                extra = func_set - set(facts.names())
                 if extra:
                     raise ScopeError(
                         f"SampleSpace 函数集越出给定事实面 ScopeFacts: "
@@ -137,7 +138,8 @@ class SampleSpace:
     @property
     def function_names(self) -> Tuple[str, ...]:
         """范围内函数名（排序快照；不写死数量）。"""
-        return tuple(sorted(self.facts.functions))
+        # [调整] 2026-10-28 双向契约：委托事实面 names()（原直取 .functions）。
+        return self.facts.names()
 
     @property
     def function_weights(self) -> Optional[Mapping[str, float]]:
@@ -230,17 +232,22 @@ class SampleSpace:
         space.category_weights = dict(cw)
         return space
 
+    # [调整] 2026-10-28 双向契约：成员判定委托 facts.has()。
     def __contains__(self, name: str) -> bool:
-        return name in self.facts.functions
+        return self.facts.has(name)
 
     def __len__(self) -> int:
-        return len(self.facts.functions)
+        # [调整] 2026-10-28 双向契约：计数经 names()（原直取 .functions）。
+        return len(self.facts.names())
 
+    # [调整] 2026-10-28 双向契约：改经 facts.spec_of()（原直取 .functions.get）；
+    #   保留本层错误消息（"不在采样空间内"）以区分上下文，事实面抛的是
+    #   "不在范围内"。
     def _spec(self, name: str):
-        spec = self.facts.functions.get(name)
-        if spec is None:
+        try:
+            return self.facts.spec_of(name)
+        except ScopeError:
             raise ScopeError(f"函数 '{name}' 不在采样空间内")
-        return spec
 
     def arity(self, name: str) -> Tuple[int, int]:
         """(n_min, n_max)——严格口径下二者恒等于 `n_args`。"""
@@ -316,7 +323,8 @@ class SampleSpace:
         weights 缺省 → 用构造期从 Mapping 提取的默认权重；仍无 → 空间内等权。
         **不消耗** `subtree` 类的额外随机数（只一次 `randrange` 或 `choices`）。
         """
-        names = sorted(self.facts.functions)
+        # [调整] 2026-10-28 双向契约：取有序名集走 names()（原 sorted(.functions)）。
+        names = self.facts.names()
         if not names:
             raise ScopeError('采样空间为空：无任何可用原语（不变量：空间非空）')
         w = weights if weights is not None else self._weights

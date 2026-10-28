@@ -421,6 +421,7 @@ SampleSpace(functions, *, variables=None, facts=None, allow_diagnostics=False)
 ```python
 ScopeFacts(functions=None, variables=None, allow_diagnostics=False)
 #   .functions: Dict[str, FuncSpec]      .variables: Optional[frozenset]
+#   names() / specs()                                   ← 集合枚举（2026-10-28 新增）
 #   has(name) / is_macro(name) / spec_of(name)          ← 范围成员 + 声明视图（2026-10-28 新增）
 #   arity(name) / slots(name) / data_args(name) / siblings(name, *, exclude_self=True)
 #   check_call(name, n) / violations(tree) / check(tree)   ← 有违约抛 ScopeError
@@ -428,6 +429,14 @@ ScopeFacts(functions=None, variables=None, allow_diagnostics=False)
 
 - **只有事实，没有采样、没有 rng**（采样见 §6）。
 - `functions=None` ⇒ 全部已注册函数（默认排除 `diagnostic` 类）。
+- **两个集合出口**（[新增] 2026-10-28）：`names()` 返回 `sorted` tuple 函数名，
+  `specs()` 返回 `sorted` tuple `(名, FuncSpec)`。动机：`has()` 只回答"某个名在
+  不在"，表达不了"遍历全部"；补齐前有 9 处消费端直取 `.functions`
+  （gp/v53 population、mcts/v3 actions×4 + config、search sampling×5、
+  scope_adapter×2）。返回 tuple 而非 `dict_keys`：① 不可变；② 有序（规避 set
+  遍历依赖 PYTHONHASHSEED）；③ 一次排序多处受益。
+  至此事实面闭环 —— **按名查询**走 `has / is_macro / spec_of / arity / slots / …`，
+  **集合枚举**走 `names() / specs()`，业务代码 `.functions` 直取为零。
 - **三个声明视图出口**（[新增] 2026-10-28，双向契约 2 项）：
   `has(name)` 判范围成员（**容错不抛**——位点筛选里 `__op_add` 这类归约算子名
   必然不在册，抛错会逼消费端回到直取字典）；`is_macro(name)` 判宏（范围外

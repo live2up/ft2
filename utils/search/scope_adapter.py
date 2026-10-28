@@ -40,7 +40,8 @@ def default_scope_spec(*, allow_diagnostics: bool = False):
     from .scope import CategoryScope, ScopeSpec
 
     facts = ScopeFacts(allow_diagnostics=allow_diagnostics)
-    categories = sorted({spec.category for spec in facts.functions.values()})
+    # [调整] 2026-10-28 双向契约：遍历声明走 specs()（原直取 .functions.values()）。
+    categories = sorted({spec.category for _, spec in facts.specs()})
     return ScopeSpec(
         categories={cat: CategoryScope(weight=1.0) for cat in categories},
         blacklist=frozenset(SYNONYM_PAIRS))
@@ -103,7 +104,8 @@ def v4_sources() -> RegistrySources:
         from utils.ast.core import VALID_FUNC_CATEGORIES
         from utils.ast.v4 import ScopeFacts, is_valid_variable
         facts = ScopeFacts(allow_diagnostics=True)
-        registry = dict(facts.functions)
+        # [调整] 2026-10-28 双向契约：整表拷贝走 specs()（原直取 dict(facts.functions)）。
+        registry = dict(facts.specs())
         buckets: Dict[str, list] = {}
         for name, spec in registry.items():
             buckets.setdefault(spec.category, []).append(name)

@@ -238,7 +238,8 @@ class ActionConfig:
             from utils.ast.v4 import ScopeFacts
             from utils.search.sampling import SampleSpace
             universe = ScopeFacts(allow_diagnostics=True)
-            bad = sorted(set(self.allowed_functions) - set(universe.functions))
+            # [调整] 2026-10-28 双向契约：集合枚举走 names()（原直取 .functions）。
+            bad = sorted(set(self.allowed_functions) - set(universe.names()))
             if bad:
                 raise ValueError(
                     f"allowed_functions 含 v4 注册表未收录的函数: {bad}"
