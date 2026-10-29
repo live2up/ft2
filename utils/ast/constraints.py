@@ -27,7 +27,7 @@ utils/ast/constraints.py — 分级约束系统（版本无关的树合法性检
   「搜索边界的声明与解析」（ScopeSpec / resolve_scope / weights_to_scope_spec
   等范围链全族）已迁至 **utils/search/scope.py**，并改为 RegistrySources
   显式注入（无锚时代，原 `_load_registry_sources` 缺省锚删除）。
-  本文件只保留**约束器族**（绑 Python ast，服务维护版 gp/v52·v52b 的验证闸）：
+  本文件只保留**约束器族**（绑 Python ast，服务维护版 gp/v52b 的验证闸）：
     - 分级约束（ConstraintManager）：对**已生成的树**判合法性（事后过滤）
     - 范围语义（search/scope.py）：定义**候选空间**本身（事前）
   不变量：② 冲突不静默（报错而非回退）。

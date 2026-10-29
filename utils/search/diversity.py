@@ -21,7 +21,7 @@ utils/search/diversity.py — 契约 5：多样性度量（DiversitySpec）
   - 包纪律保持：v4 / keys 的 import 均为**函数内延迟**（`import
     utils.search` 不触发 ast 装载，红线测试守护 seeds 同口径）。
   - 断代声明：两件的相似度数值口径随键形切换（进程内运行、不落盘，
-    无迁移成本）；维护版（gp/v52·v52b）从未实例化这两件（死 import），
+    无迁移成本）；维护版（gp/v52b）从未实例化这两件（死 import），
     不受断代影响。
 """
 

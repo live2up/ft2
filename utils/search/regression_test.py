@@ -288,7 +288,7 @@ def _imported_modules(path):
 
 def test_engines_never_import_constraints_scope_chain():
     """gp/v53、mcts/v3 不得再 import `utils.ast.constraints`（范围链已迁 search/scope.py；
-    约束器族是维护版 gp/v52·v52b 专属）——防"直取旧家"回流。"""
+    约束器族是维护版 gp/v52b 专属）——防"直取旧家"回流。"""
     import glob
     bad = []
     for pattern in (r'utils/gp/v53/*.py', r'utils/mcts/v3/*.py'):

@@ -121,7 +121,7 @@ _V3_SOURCES_CACHE = None
 
 
 def v3_sources() -> RegistrySources:
-    """维护版事实源：v3 registry（gp/v52·v52b 用；惰性 import 不拖累主力栈）。"""
+    """维护版事实源：v3 registry（gp/v52b 用；惰性 import 不拖累主力栈）。"""
     global _V3_SOURCES_CACHE
     if _V3_SOURCES_CACHE is None:
         from utils.ast.v3 import (FUNC_REGISTRY, FUNC_CATEGORIES,

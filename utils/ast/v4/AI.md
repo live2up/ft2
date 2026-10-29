@@ -502,7 +502,7 @@ ScopeFacts(functions=None, variables=None, allow_diagnostics=False)
 
 `ScopeSpec` / `resolve_scope` / `weights_to_scope_spec` 已迁 **`utils/search/scope.py`**
 （零 ast 依赖，事实源由 `RegistrySources` 显式注入，**无缺省锚**）；`utils/ast/constraints.py`
-只剩约束器族（`ConstraintManager` 等，绑 Python `ast`，服务维护版 gp/v52·v52b）。
+只剩约束器族（`ConstraintManager` 等，绑 Python `ast`，服务维护版 gp/v52b）。
 新一代引擎按注入式解析：
 
 ```python

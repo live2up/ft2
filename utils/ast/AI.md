@@ -22,7 +22,7 @@
 | 路径 | 定位 | 当前消费方 |
 |---|---|---|
 | `core/` | 版本中立内核 + 原语声明（引擎可换代、原语不换代） | v3 / v4 |
-| `v3/` | **维护版**（`SearchSpace` 六出口、`node_ops` 手术面、52 项回归） | `factor/v6` · `signals/v5` · `utils/llm`（暂停） · `gp/v52` · `gp/v52b` |
+| `v3/` | **维护版**（`SearchSpace` 六出口、`node_ops` 手术面、52 项回归） | `factor/v6` · `signals/v5` · `utils/llm`（暂停） · `gp/v52b` |
 | `v4/` | **主力**（自有 IR、路径寻址手术、`ScopeFacts`） | `gp/v53` · `mcts/v3` · `factor/v61` |
 | `__init__.py` | 包级留空（2026-10-06 起不导出任何名字） | — |
 

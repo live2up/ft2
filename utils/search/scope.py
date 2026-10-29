@@ -4,7 +4,7 @@ utils/search/scope.py — 范围语义（契约7）：搜索边界的声明、�
 =============================================================================
 [迁移] 2026-10-22 C 方案（v4 最小核 + search 适配层，用户拍板）：
   范围链自 `utils/ast/constraints.py` 迁入本模块（段落原样抽取，随后做
-  事实源注入化改造）。约束器族（绑 Python ast，仅供维护版 gp/v52·v52b
+  事实源注入化改造）。约束器族（绑 Python ast，仅供维护版 gp/v52b
   验证闸）留在原文件；本模块目标 = **零 ast / 零引擎依赖**。
 
 [架构变更] **事实源注入化（无锚时代）**：
@@ -12,7 +12,7 @@ utils/search/scope.py — 范围语义（契约7）：搜索边界的声明、�
   gp/v53（v4 原生）经缺省锚间接依赖 v3 注册表的架构倒挂。
   现全部解析/编译函数要求调用方显式传入 `RegistrySources`：
     · 主力栈（gp/v53、mcts/v3）：经 `search/scope_adapter.v4_sources()`
-    · 维护版（gp/v52·v52b）：经 `search/scope_adapter.v3_sources()`
+    · 维护版（gp/v52b）：经 `search/scope_adapter.v3_sources()`
   版本锚定知识全部集中在 scope_adapter.py 一处，本模块不认识任何引擎。
 """
 from __future__ import annotations
@@ -256,7 +256,7 @@ class ResolvedScope:
         的 None/空集区分，见其 check 实现）。正常路径下 resolve_scope 已对空集报错。
 
         [依赖] 2026-10-22 C 方案：约束器族留在 `utils/ast/constraints.py`
-        （维护版 gp/v52·v52b 的验证闸），本方法惰性 import——本模块保持零
+        （维护版 gp/v52b 的验证闸），本方法惰性 import——本模块保持零
         ast 依赖，此桥是范围链 → 约束器族的唯一方向边（消费方仅维护版 config）。
         """
         from utils.ast.constraints import SyntaxConstraint

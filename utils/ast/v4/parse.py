@@ -43,7 +43,7 @@ from utils.ast.core import BETA_MACRO, TS_VAR_MACRO
 # [删除] 2026-10-08 tree_depth / tree_node_count：v3 同名别名（纯转发
 #   ir.depth / ir.node_count），v4 命名独立于 v3（用户拍板）⇒ 一个语义一个
 #   名字；唯一消费者 spec.py 改直用 ir.depth / ir.node_count，外部引用这两个
-#   名的模块全部走 v3（gp/v52·v52b·utils/llm·AI_tez），互不影响。
+#   名的模块全部走 v3（gp/v52b·utils/llm·AI_tez），互不影响。
 __all__ = ['parse_expression', 'get_variables', 'get_functions',
            'expand_macro', 'register_macro', 'load_core_macros', '_substitute']
 

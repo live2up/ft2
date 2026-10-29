@@ -53,11 +53,11 @@
 | 家族 | 主力 | 维护 | 已删除 |
 |---|---|---|---|
 | AST | `utils/ast/v4`（契约面 41 名 = CALLS 18 + EXT 6 + DECLS 17；13 模块 3,626 行） | `utils/ast/v3`（契约面 + 52 项回归，仅既有消费端） | `utils/ast/v2`（2026-10-21） |
-| GP | `utils/gp/v53`（AST v4 原生，回归 48 项） | `utils/gp/v52b` · `utils/gp/v52`（AST v3） | `v5` · `v51` · `v6` |
+| GP | `utils/gp/v53`（AST v4 原生，回归 48 项） | `utils/gp/v52b`（AST v3） | `v5` · `v51` · `v6` · **`v52`（2026-10-29 退役）** |
 | MCTS | `utils/mcts/v3`（AST v4 原生，回归 44 项） | — | `v1` · `v2` |
 | factor | `factor/v61`（AST v4 原生，回归 18 项） | `factor/v6`（AST v3，服务 gp/v52b） | `v5`（含 `v5/llm`） |
 
-**AST**：主力 `utils/ast/v4`——自有 IR（`Var/Const/Call/Hole`）+ 路径寻址手术；**搜索系能力不在核内**：`SampleSpace` → `utils/search/sampling.py`、键族 → `search/keys.py`、范围链 → `search/scope.py`（`RegistrySources` 注入式）。v4 消费端 **3**：`gp/v53` · `mcts/v3` · `factor/v61`（同代 AST v4 原生）。**`utils/ast/v3` 维护**：现存消费端 `factor/v6` · `signals/v5` · `utils/llm`（暂停开发）· `gp/v52` · `gp/v52b`；缺陷可修、**不接收新功能/新消费端**。
+**AST**：主力 `utils/ast/v4`——自有 IR（`Var/Const/Call/Hole`）+ 路径寻址手术；**搜索系能力不在核内**：`SampleSpace` → `utils/search/sampling.py`、键族 → `search/keys.py`、范围链 → `search/scope.py`（`RegistrySources` 注入式）。v4 消费端 **3**：`gp/v53` · `mcts/v3` · `factor/v61`（同代 AST v4 原生）。**`utils/ast/v3` 维护**：现存消费端 `factor/v6` · `signals/v5` · `utils/llm`（暂停开发）· `gp/v52b`；缺陷可修、**不接收新功能/新消费端**。〔2026-10-29：`gp/v52` 退役（零生产引用、无 regression_test），v3 消费端由 5 个降至 4 个。〕
 
 **GP**：
 
@@ -99,7 +99,7 @@
 
 - **新代码 / 新探索一律写 v4**：`from utils.ast.v4 import ...`（经顶层契约面 `CONTRACT_CALLS`/`CONTRACT_DECLS`；`v4/<子模块>` 属内部实现，随版本变动）。**v3 进入维护**：既有消费端继续用、缺陷可修，不再接收新功能/新消费端。
   〔2026-10-08 v8 用户拍板翻回"v4 主力"——同日早些曾因 v4 零消费端翻转为"v3 主力"；现 v4 消费面前置与首个消费端（gp/v53）已全部就位。〕
-- **消费端现状（2026-10-22 git grep 实测）**：AST **v4 消费端 3 个** —— `gp/v53` · `mcts/v3` · `factor/v61`。AST **v3 消费端 5 个** —— `factor/v6` · `signals/v5` · `utils/llm` · `gp/v52` · `gp/v52b`（`utils/search/seeds.py` 零引擎依赖，文件头已声明不 import `utils.ast`）。**v2 消费端 = 0**（连同引擎已删）。
+- **消费端现状（2026-10-29 实测；`gp/v52` 退役后）**：AST **v4 消费端 3 个** —— `gp/v53` · `mcts/v3` · `factor/v61`。AST **v3 消费端 4 个** —— `factor/v6` · `signals/v5` · `utils/llm` · `gp/v52b`（`utils/search/seeds.py` 零引擎依赖，文件头已声明不 import `utils.ast`）。**v2 消费端 = 0**（连同引擎已删）。〔2026-10-22 时为 v3 消费端 5 个，含 `gp/v52`；该版 2026-10-29 退役。〕
   - 〔`factor/v6`（v3 后端）**转维护**；其 v4 IR 路径转正为 `factor/v61`（AST v4 原生，主力栈 gp/v53 + mcts/v3 配套）。〕
   - 〔2026-10-21 用户拍板〕**`utils/llm` 暂停开发** —— 全库**零生产消费端**（无实际对接方；自 2026-08-28 建成未接入任何真实流程）。口径：不接收新功能 / 新对接 / 新消费端，缺陷可修、注释可改；**不做 AST 换代**（不接 v4 / factor-v61 主力栈）、**不做 IR 适配**（`utils/mcts/v3` 挂账 ③ 暂缓）。保留**只读可运行**状态（契约4 `LLMProvider` / `parse_llm_seeds` 与 `utils/search/llm_interface.py` 仍在用）；重启时从"接 v4 IR + 落实真实对接方"两件事起。
   - 〔`mcts/v2` 已删除（2026-10-21），原 P2-20（直取 `utils/ast/surgery.py` 私有名）随之关闭。〕
@@ -121,7 +121,7 @@
 
 1. ~~采样器未落位~~ ✅ **已落 `utils/search/sampling.py`**（`SampleSpace`：`sample_call` / `sample_params` / `resample_slot` / `sample_function` / `build_call` / `siblings`，产 v4 IR）。**D7 两度翻转**：2026-10-08 拍板落 v4 内（原定迁 `utils/search`），2026-10-22 C 方案翻回 search 层；**模块搬家未改逻辑**，rng 顺序基线不变，断代声明见 `search/sampling.py` 文件头与 `v4/AI.md` §13。
 2. ~~无 `parent_map` 出口~~ ✅ **结构性消解**：v4 用 `Path` 路径寻址 —— 变异/交叉按**路径**定位（`sites` / `param_sites` 直接给出位点），"子节点 → 父节点"映射在 v4 下不再需要（v52b 自造的 46 行随之退役）。
-3. **语义层校验无出口** —— `utils/ast/constraints.py` 的约束器族（`BaseConstraint` / `SyntaxConstraint` / `SemanticConstraint` / `TypeConstraint` / `ConstraintManager`）**绑 Python `ast`**，C 方案后只剩该族（556 行），服务维护版 gp/v52·v52b 验证闸。**范围链已迁 `utils/search/scope.py`**（`ScopeSpec` / `resolve_scope` / `weights_to_scope_spec`，零 ast 依赖 + `RegistrySources` 注入式，主力栈与维护栈共用）。喂 v4 IR 的失败形态是**静默判非法**（`gp/v52b/population.py` 已记录同族事故：`ast.walk(str)` 抛 `TypeError` 被 `try/except` 吞 ⇒ 全体个体 `fitness=-999`），撞红线 2「禁止静默算错」。
+3. **语义层校验无出口** —— `utils/ast/constraints.py` 的约束器族（`BaseConstraint` / `SyntaxConstraint` / `SemanticConstraint` / `TypeConstraint` / `ConstraintManager`）**绑 Python `ast`**，C 方案后只剩该族（556 行），服务维护版 gp/v52b 验证闸。**范围链已迁 `utils/search/scope.py`**（`ScopeSpec` / `resolve_scope` / `weights_to_scope_spec`，零 ast 依赖 + `RegistrySources` 注入式，主力栈与维护栈共用）。喂 v4 IR 的失败形态是**静默判非法**（`gp/v52b/population.py` 已记录同族事故：`ast.walk(str)` 抛 `TypeError` 被 `try/except` 吞 ⇒ 全体个体 `fitness=-999`），撞红线 2「禁止静默算错」。
    → **v53 的处置（2026-10-08 波二）**：**绕过该族** —— 范围校验改走 v4 `ScopeFacts.violations`（IR 原生、明确报错），注入槽位 `constraint_manager` → `scope_facts`。约束器族本身的 IR 适配仍**挂账**（等真实需求再动，避免为想象中的需求建设）。
    → **定性订正（2026-10-08 v9，实测）**：原记"v53 能力收窄"**措辞不准确** —— 实测 `gp/v52b/engine.py:26-36` 的默认闸**只 add 一项** `SyntaxConstraint(flatten_functions())`，其 `check` 只看函数名（`constraints.py:143-155`，**不查变量**）；族内其余（分级 `set_level` / `penalty` 软惩罚 / `TypeConstraint` / `SemanticConstraint` / STRICT）在 GP 主路径**从未启用**。⇒ **默认验证能力 v53 是超集**（多查变量闭集 + arity），**唯一真实收窄 = 自定义校验插点**。若将来要做插点，按 `Callable[[Node], List[str]]`（与 `violations` 同形）加一个可选槽，**不重建分级 / manager / 软惩罚**。另：v3 `SemanticConstraint` 唯一无替代的规则（冗余嵌套）已按"实测恒等"口径补进 `v4/surgery.simplify`（`cs_rank/abs/sign` 幂等 ✅；**`log` 排除** —— `log(log(x)) ≠ log(x)`）。
 
@@ -229,7 +229,8 @@ from notebook import Notebook
 - 临时脚本/测试文件放 `tmp/` 目录，根目录保持整洁
 - 修改引擎核心/公契约前，先与用户讨论方案（用户红线：未明确要求修改时不得直接改代码）
 - **核心模块改动：先过兼容性闸门**（2026-09-17）
-  - **范围**：`core/` · `utils/ast`（**主力 v4**、v3 维护）· `utils/search` 契约与 Protocol + AST 适配层（采样/键族/**契约7 ScopeSpec 范围链**）· `signals/v5` · `factor/v61`（**主线**，2026-10-21 建）· `factor/v6`（转维护）· `utils/gp/v53`（**主力**）· `utils/gp/v52b` / `utils/gp/v52`（维护）· `utils/mcts/v3`（**主力**） —— 凡会被外部脚本 / 技能 / 其他模块 import 的对外 API 都算
+  - **范围**：`core/` · `utils/ast`（**主力 v4**、v3 维护）· `utils/search` 契约与 Protocol + AST 适配层（采样/键族/**契约7 ScopeSpec 范围链**）· `signals/v5` · `factor/v61`（**主线**，2026-10-21 建）· `factor/v6`（转维护）· `utils/gp/v53`（**主力**）· `utils/gp/v52b`（维护）· `utils/mcts/v3`（**主力**） —— 凡会被外部脚本 / 技能 / 其他模块 import 的对外 API 都算
+    〔2026-10-29 调整：`utils/gp/v52` 退役（零生产引用、无 regression_test），退出闸门范围。〕
     〔2026-10-08 v9 调整：GP 主力由 `v52b` 换为 `v53`（AST v4 原生），`v52b` 转维护但仍受本闸保护（对照基线与回退路径）。〕
     〔2026-10-21 调整：`utils/mcts/v2` 随 ast v2 删除，退出闸门范围。〕
   - **破兼容前必查 4 项**：① grep 全库调用点，分清「主线业务代码 / 冻结层 v4·v5 / `skills/` / 文档示例 / 用户脚本」② 是否影响**回测结果可比性**（会让历史 SR 与既有结论作废吗）③ 失败形态是**明确报错**还是**静默算错**（后者必须先消除）④ 回退成本

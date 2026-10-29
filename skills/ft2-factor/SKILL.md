@@ -9,9 +9,11 @@ agent_created: true
 用 GP / MCTS 在表达式空间里搜索特征。主线组合：**factor.v61 评估硬件（AST v4 原生，`make_evaluator` 收 v4 IR）+ `utils/gp/v53` + `utils/mcts/v3`（三者 ast v4 原生同代）**。
 
 > **版本状态**：`utils/gp/v53` 与 `utils/mcts/v3` 是**主力**（消费 ast v4 frozen IR）；
-> `utils/gp/v52b` / `utils/gp/v52` **转维护**（消费 ast v3），保留作对照基线与回退路径。
+> `utils/gp/v52b` **转维护**（消费 ast v3），保留作对照基线与回退路径。
 > **`utils/mcts/v2` 与 `utils/gp/v51`·`v5`·`v6`·`utils/ast/v2` 已于 2026-10-21 整体删除**
-> （提交 `0180260`，随 ast v2 退出）——MCTS 侧**只有 v3**。**新探索一律用 v53 / mcts v3**。
+> （提交 `0180260`，随 ast v2 退出）；**`utils/gp/v52` 已于 2026-10-29 退役**（零生产引用、
+> 无 regression_test）——MCTS 侧**只有 v3**，GP 侧只有 v53（主力）+ v52b（基线）。
+> **新探索一律用 v53 / mcts v3**。
 
 **前置**：通用铁律（防前视 / 费率 / WF / 命名）与版本状态见 **`ft2`** 导航技能。
 **下游**：搜到的特征要回测出报告 → **`ft2-backtest`** + **`notebook-report`**。
