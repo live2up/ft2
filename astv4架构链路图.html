@@ -1,0 +1,651 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AST v4 / GP v53 / MCTS v3 架构链路图</title>
+<style>
+:root{
+  --v4:#4f46e5; --v4bg:#eef2ff; --v4bd:#c7d2fe;
+  --search:#0d9488; --searchbg:#f0fdfa; --searchbd:#99f6e4;
+  --gp:#d97706; --gpbg:#fffbeb; --gpbd:#fde68a;
+  --mcts:#7c3aed; --mctsbg:#faf5ff; --mctsbd:#e9d5ff;
+  --fact:#e11d48; --factbg:#fff1f2; --factbd:#fecdd3;
+  --core:#475569; --corebg:#f8fafc; --corebd:#cbd5e1;
+  --ink:#0f172a; --mute:#64748b; --line:#e2e8f0; --bg:#f5f7fa;
+}
+*{box-sizing:border-box}
+body{margin:0;font:14px/1.65 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;color:var(--ink);background:var(--bg)}
+.wrap{max-width:1260px;margin:0 auto;padding:0 26px 80px}
+header.top{background:linear-gradient(135deg,#1e1b4b 0%,#312e81 45%,#0f766e 100%);color:#fff;padding:36px 0 28px}
+header.top .wrap{padding-bottom:0}
+h1{margin:0 0 8px;font-size:25px;letter-spacing:.3px;font-weight:700}
+.sub{opacity:.85;font-size:13.5px}
+.meta{margin-top:14px;display:flex;gap:10px;flex-wrap:wrap}
+.meta span{background:rgba(255,255,255,.14);border:1px solid rgba(255,255,255,.22);padding:3px 10px;border-radius:999px;font-size:12px}
+nav.toc{background:#fff;border:1px solid var(--line);border-radius:12px;padding:12px 16px;margin:24px 0;display:flex;gap:8px;flex-wrap:wrap;box-shadow:0 1px 2px rgba(15,23,42,.04)}
+nav.toc a{color:#334155;text-decoration:none;font-size:13px;padding:4px 10px;border-radius:7px;background:#f1f5f9}
+nav.toc a:hover{background:#e2e8f0;color:#0f172a}
+section{background:#fff;border:1px solid var(--line);border-radius:14px;padding:22px 24px 26px;margin-bottom:24px;box-shadow:0 1px 3px rgba(15,23,42,.05)}
+h2{margin:0 0 4px;font-size:19px;font-weight:700;display:flex;align-items:center;gap:9px}
+h2 .num{background:var(--ink);color:#fff;width:24px;height:24px;border-radius:6px;display:inline-flex;align-items:center;justify-content:center;font-size:12.5px}
+.lead{color:var(--mute);font-size:13px;margin:0 0 16px}
+h3{font-size:14.5px;margin:24px 0 10px;padding-left:10px;border-left:3px solid var(--v4)}
+.figure{background:#fbfcfe;border:1px solid #eef2f7;border-radius:12px;padding:10px;margin:6px 0 8px;overflow-x:auto}
+.figure svg{display:block;margin:0 auto;max-width:100%;height:auto}
+.cap{font-size:11.8px;color:#94a3b8;text-align:center;margin:6px 0 2px}
+table{width:100%;border-collapse:collapse;font-size:12.6px;margin:10px 0 4px}
+th{background:#f8fafc;text-align:left;padding:7px 10px;border-bottom:2px solid var(--line);font-weight:600;color:#334155;white-space:nowrap}
+td{padding:6px 10px;border-bottom:1px solid #f1f5f9;vertical-align:top}
+td.num,th.num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+code{background:#f1f5f9;padding:1.5px 5px;border-radius:4px;font-family:"Cascadia Code",Consolas,monospace;font-size:11.6px;color:#0f766e}
+.note{background:#fffbeb;border:1px solid #fde68a;border-left:3px solid #f59e0b;border-radius:8px;padding:10px 13px;font-size:12.6px;color:#78350f;margin:12px 0}
+.note.blue{background:#eff6ff;border-color:#bfdbfe;border-left-color:#3b82f6;color:#1e3a8a}
+.note.green{background:#f0fdf4;border-color:#bbf7d0;border-left-color:#22c55e;color:#14532d}
+.badge{display:inline-block;font-size:10.5px;padding:1px 7px;border-radius:999px;font-weight:600;vertical-align:1px}
+.b-v4{background:var(--v4bg);color:var(--v4);border:1px solid var(--v4bd)}
+.b-search{background:var(--searchbg);color:var(--search);border:1px solid var(--searchbd)}
+.b-gp{background:var(--gpbg);color:var(--gp);border:1px solid var(--gpbd)}
+.b-mcts{background:var(--mctsbg);color:var(--mcts);border:1px solid var(--mctsbd)}
+.kv{display:grid;grid-template-columns:130px 1fr;gap:4px 14px;font-size:12.5px;margin:8px 0}
+.kv dt{color:var(--mute)} .kv dd{margin:0;font-family:"Cascadia Code",Consolas,monospace;font-size:11.6px}
+footer{text-align:center;color:#94a3b8;font-size:11.8px;padding:18px 0 0}
+.figure svg rect.node{transition:filter .15s}
+.figure svg rect.node:hover{filter:drop-shadow(0 3px 8px rgba(15,23,42,.22))}
+</style>
+</head>
+<body>
+
+<header class="top">
+  <div class="wrap">
+    <h1>AST v4 · GP v53 · MCTS v3 架构链路图</h1>
+    <div class="sub">静态 AST 扫描 + 模块 API 实测 ｜ 纯内联 SVG 矢量图（离线可用）</div>
+    <div class="meta">
+      <span>2026-10-29</span>
+      <span>AST v4 契约面 41 名</span>
+      <span>GP v53 · 48 回归</span>
+      <span>MCTS v3 · 46 回归</span>
+      <span>零外部依赖</span>
+    </div>
+  </div>
+</header>
+
+<div class="wrap">
+
+<nav class="toc">
+  <a href="#overview">① 全景架构</a>
+  <a href="#v4">② AST v4 核</a>
+  <a href="#gp">③ GP v53 循环</a>
+  <a href="#mcts">④ MCTS v3 循环</a>
+  <a href="#twin">⑤ 双引擎同构</a>
+  <a href="#flow">⑥ 端到端数据流</a>
+  <a href="#rules">⑦ 依赖红线</a>
+</nav>
+
+<!-- ==================== 1 全景 ==================== -->
+<section id="overview">
+  <h2><span class="num">1</span>全景架构：五层依赖图</h2>
+  <p class="lead">自上而下单向依赖，箭头 = import 方向。任何一层都不许反向依赖上层。</p>
+
+  <div class="figure">
+  <svg viewBox="0 0 1180 995" xmlns="http://www.w3.org/2000/svg" font-family="-apple-system,'PingFang SC','Microsoft YaHei',sans-serif">
+    <defs>
+      <marker id="arA" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0,0 L10,5 L0,10 z" fill="#94a3b8"/>
+      </marker>
+    </defs>
+
+    <rect x="30" y="28" width="1120" height="122" rx="12" fill="#fff5f6" stroke="#fecdd3" stroke-width="1.4"/>
+    <rect x="42" y="40" width="56" height="24" rx="6" fill="#e11d48"/>
+    <text x="70" y="57" text-anchor="middle" fill="#fff" font-size="12" font-weight="700">L4</text>
+    <text x="110" y="57" font-size="13.5" font-weight="700" fill="#881337">应用 / 评估层</text>
+    <text x="1136" y="57" text-anchor="end" font-size="11.5" fill="#be123c">factor/v61 · 不依赖任何引擎，一对多注入</text>
+
+    <rect class="node" x="118" y="76" width="240" height="58" rx="9" fill="#fff" stroke="#fecdd3"/>
+    <text x="238" y="99" text-anchor="middle" font-size="12.5" font-weight="600" fill="#1e293b">hardware.py</text>
+    <text x="238" y="118" text-anchor="middle" font-size="11" fill="#64748b" font-family="Consolas,monospace">make_evaluator / make_fitness</text>
+
+    <rect class="node" x="378" y="76" width="240" height="58" rx="9" fill="#fff" stroke="#fecdd3"/>
+    <text x="498" y="99" text-anchor="middle" font-size="12.5" font-weight="600" fill="#1e293b">expression.py</text>
+    <text x="498" y="118" text-anchor="middle" font-size="11" fill="#64748b" font-family="Consolas,monospace">FactorExpression · evaluate_ranked</text>
+
+    <rect class="node" x="638" y="76" width="240" height="58" rx="9" fill="#fff" stroke="#fecdd3"/>
+    <text x="758" y="99" text-anchor="middle" font-size="12.5" font-weight="600" fill="#1e293b">fitness.py</text>
+    <text x="758" y="118" text-anchor="middle" font-size="11" fill="#64748b" font-family="Consolas,monospace">IndustryFitness · compute_report</text>
+
+    <rect class="node" x="898" y="76" width="240" height="58" rx="9" fill="#fff" stroke="#fecdd3"/>
+    <text x="1018" y="99" text-anchor="middle" font-size="12.5" font-weight="600" fill="#1e293b">FacEngine（回测）</text>
+    <text x="1018" y="118" text-anchor="middle" font-size="11" fill="#64748b" font-family="Consolas,monospace">backtest(panel, assets)</text>
+
+    <line x1="590" y1="150" x2="590" y2="176" stroke="#94a3b8" stroke-width="1.8" marker-end="url(#arA)"/>
+
+    <rect x="30" y="180" width="1120" height="172" rx="12" fill="#fdfaf5" stroke="#fde68a" stroke-width="1.4"/>
+    <rect x="42" y="192" width="56" height="24" rx="6" fill="#d97706"/>
+    <text x="70" y="209" text-anchor="middle" fill="#fff" font-size="12" font-weight="700">L3</text>
+    <text x="110" y="209" font-size="13.5" font-weight="700" fill="#92400e">搜索引擎层（两个并行主力，互不 import）</text>
+
+    <rect class="node" x="118" y="228" width="500" height="104" rx="10" fill="#fffbeb" stroke="#f59e0b" stroke-width="1.4"/>
+    <text x="138" y="252" font-size="13" font-weight="700" fill="#b45309">utils/gp/v53 — 15 模块 / 4,499 行</text>
+    <text x="138" y="275" font-size="11.4" fill="#78350f" font-family="Consolas,monospace">engine · tree_gen · population · operators · selection</text>
+    <text x="138" y="294" font-size="11.4" fill="#78350f" font-family="Consolas,monospace">tracking · motif · island · stagnation · aurora</text>
+    <text x="138" y="316" font-size="11" fill="#a16207">主循环：fill_population → eval → select → next_generation</text>
+
+    <rect class="node" x="638" y="228" width="500" height="104" rx="10" fill="#faf5ff" stroke="#a855f7" stroke-width="1.4"/>
+    <text x="658" y="252" font-size="13" font-weight="700" fill="#6d28d9">utils/mcts/v3 — 13 模块 / 2,786 行</text>
+    <text x="658" y="275" font-size="11.4" fill="#4c1d95" font-family="Consolas,monospace">engine · tree · actions · node · selection</text>
+    <text x="658" y="294" font-size="11.4" fill="#4c1d95" font-family="Consolas,monospace">monitor · cache · tracking · ops</text>
+    <text x="658" y="316" font-size="11" fill="#7e22ce">主循环：select → expand → evaluate → backpropagate</text>
+
+    <line x1="590" y1="352" x2="590" y2="378" stroke="#94a3b8" stroke-width="1.8" marker-end="url(#arA)"/>
+
+    <rect x="30" y="382" width="1120" height="182" rx="12" fill="#f2fdfb" stroke="#99f6e4" stroke-width="1.4"/>
+    <rect x="42" y="394" width="56" height="24" rx="6" fill="#0d9488"/>
+    <text x="70" y="411" text-anchor="middle" fill="#fff" font-size="12" font-weight="700">L2</text>
+    <text x="110" y="411" font-size="13.5" font-weight="700" fill="#115e59">搜索适配层 utils/search（只装搜索语义，不许 import 引擎）</text>
+
+    <rect class="node" x="118" y="430" width="190" height="112" rx="9" fill="#fff" stroke="#99f6e4"/>
+    <text x="213" y="453" text-anchor="middle" font-size="12.2" font-weight="600" fill="#0f172a">sampling.py</text>
+    <text x="213" y="470" text-anchor="middle" font-size="10.6" fill="#94a3b8">361 行</text>
+    <text x="213" y="491" text-anchor="middle" font-size="10.6" fill="#475569" font-family="Consolas,monospace">SampleSpace</text>
+    <text x="213" y="508" text-anchor="middle" font-size="10.6" fill="#475569" font-family="Consolas,monospace">sample_call / build_call</text>
+    <text x="213" y="525" text-anchor="middle" font-size="10.6" fill="#475569" font-family="Consolas,monospace">sample_params / resample_slot</text>
+
+    <rect class="node" x="323" y="430" width="190" height="112" rx="9" fill="#fff" stroke="#99f6e4"/>
+    <text x="418" y="453" text-anchor="middle" font-size="12.2" font-weight="600" fill="#0f172a">keys.py</text>
+    <text x="418" y="470" text-anchor="middle" font-size="10.6" fill="#94a3b8">162 行</text>
+    <text x="418" y="491" text-anchor="middle" font-size="10.6" fill="#475569" font-family="Consolas,monospace">canonical_key</text>
+    <text x="418" y="508" text-anchor="middle" font-size="10.6" fill="#475569" font-family="Consolas,monospace">subtree_keys</text>
+    <text x="418" y="525" text-anchor="middle" font-size="10.6" fill="#475569" font-family="Consolas,monospace">structural_key</text>
+
+    <rect class="node" x="528" y="430" width="190" height="112" rx="9" fill="#fff" stroke="#99f6e4"/>
+    <text x="623" y="453" text-anchor="middle" font-size="12.2" font-weight="600" fill="#0f172a">scope.py</text>
+    <text x="623" y="470" text-anchor="middle" font-size="10.6" fill="#94a3b8">808 行</text>
+    <text x="623" y="491" text-anchor="middle" font-size="10.6" fill="#475569" font-family="Consolas,monospace">ScopeSpec / resolve_scope</text>
+    <text x="623" y="508" text-anchor="middle" font-size="10.6" fill="#475569" font-family="Consolas,monospace">weights_to_scope_spec</text>
+    <text x="623" y="525" text-anchor="middle" font-size="10.6" fill="#475569" font-family="Consolas,monospace">narrow_by_variables</text>
+
+    <rect class="node" x="733" y="430" width="190" height="112" rx="9" fill="#fff" stroke="#99f6e4"/>
+    <text x="828" y="453" text-anchor="middle" font-size="12.2" font-weight="600" fill="#0f172a">scope_adapter.py</text>
+    <text x="828" y="470" text-anchor="middle" font-size="10.6" fill="#94a3b8">134 行</text>
+    <text x="828" y="491" text-anchor="middle" font-size="10.6" fill="#475569" font-family="Consolas,monospace">default_scope_spec</text>
+    <text x="828" y="508" text-anchor="middle" font-size="10.6" fill="#475569" font-family="Consolas,monospace">to_flat_pool</text>
+    <text x="828" y="525" text-anchor="middle" font-size="10.6" fill="#475569" font-family="Consolas,monospace">v4_sources / v3_sources</text>
+
+    <rect class="node" x="938" y="430" width="190" height="112" rx="9" fill="#fff" stroke="#99f6e4"/>
+    <text x="1033" y="453" text-anchor="middle" font-size="12.2" font-weight="600" fill="#0f172a">契约包 __init__</text>
+    <text x="1033" y="470" text-anchor="middle" font-size="10.6" fill="#94a3b8">+ diversity / orchestrator</text>
+    <text x="1033" y="491" text-anchor="middle" font-size="10.6" fill="#475569" font-family="Consolas,monospace">SeedSpec / SearchReport</text>
+    <text x="1033" y="508" text-anchor="middle" font-size="10.6" fill="#475569" font-family="Consolas,monospace">EvaluatorSpec / ExpressionRecord</text>
+    <text x="1033" y="525" text-anchor="middle" font-size="10.6" fill="#475569" font-family="Consolas,monospace">DiversitySpec / SearchEngine</text>
+
+    <line x1="590" y1="564" x2="590" y2="590" stroke="#94a3b8" stroke-width="1.8" marker-end="url(#arA)"/>
+
+    <rect x="30" y="594" width="1120" height="212" rx="12" fill="#f4f5ff" stroke="#c7d2fe" stroke-width="1.4"/>
+    <rect x="42" y="606" width="56" height="24" rx="6" fill="#4f46e5"/>
+    <text x="70" y="623" text-anchor="middle" fill="#fff" font-size="12" font-weight="700">L1</text>
+    <text x="110" y="623" font-size="13.5" font-weight="700" fill="#3730a3">AST v4 核（表示层）— 13 模块 / 3,626 行 / 契约面 41 名</text>
+
+    <rect class="node" x="118" y="642" width="240" height="62" rx="9" fill="#fff" stroke="#c7d2fe"/>
+    <text x="238" y="664" text-anchor="middle" font-size="12.2" font-weight="600" fill="#1e293b">parse.py · 549</text>
+    <text x="238" y="684" text-anchor="middle" font-size="10.6" fill="#475569" font-family="Consolas,monospace">parse_expression / expand_macro</text>
+
+    <rect class="node" x="378" y="642" width="240" height="62" rx="9" fill="#fff" stroke="#c7d2fe"/>
+    <text x="498" y="664" text-anchor="middle" font-size="12.2" font-weight="600" fill="#1e293b">ir.py · 265</text>
+    <text x="498" y="684" text-anchor="middle" font-size="10.6" fill="#475569" font-family="Consolas,monospace">Var / Const / Call / Hole · walk</text>
+
+    <rect class="node" x="638" y="642" width="240" height="62" rx="9" fill="#fff" stroke="#c7d2fe"/>
+    <text x="758" y="664" text-anchor="middle" font-size="12.2" font-weight="600" fill="#1e293b">surgery.py · 386</text>
+    <text x="758" y="684" text-anchor="middle" font-size="10.6" fill="#475569" font-family="Consolas,monospace">get/sites/replace/simplify</text>
+
+    <rect class="node" x="898" y="642" width="240" height="62" rx="9" fill="#fff" stroke="#c7d2fe"/>
+    <text x="1018" y="664" text-anchor="middle" font-size="12.2" font-weight="600" fill="#1e293b">facts.py · 188</text>
+    <text x="1018" y="684" text-anchor="middle" font-size="10.6" fill="#475569" font-family="Consolas,monospace">ScopeFacts · violations</text>
+
+    <rect class="node" x="118" y="716" width="240" height="62" rx="9" fill="#fff" stroke="#c7d2fe"/>
+    <text x="238" y="738" text-anchor="middle" font-size="12.2" font-weight="600" fill="#1e293b">compile.py · 412</text>
+    <text x="238" y="758" text-anchor="middle" font-size="10.6" fill="#475569" font-family="Consolas,monospace">eval_panel / compile_expr</text>
+
+    <rect class="node" x="378" y="716" width="240" height="62" rx="9" fill="#fff" stroke="#c7d2fe"/>
+    <text x="498" y="738" text-anchor="middle" font-size="12.2" font-weight="600" fill="#1e293b">panel_vm.py · 559</text>
+    <text x="498" y="758" text-anchor="middle" font-size="10.6" fill="#475569" font-family="Consolas,monospace">build_program / eval_vm</text>
+
+    <rect class="node" x="638" y="716" width="240" height="62" rx="9" fill="#fff" stroke="#c7d2fe"/>
+    <text x="758" y="738" text-anchor="middle" font-size="12.2" font-weight="600" fill="#1e293b">printer.py · 121</text>
+    <text x="758" y="758" text-anchor="middle" font-size="10.6" fill="#475569" font-family="Consolas,monospace">expr_str（唯一输出形态）</text>
+
+    <rect class="node" x="898" y="716" width="240" height="62" rx="9" fill="#fff" stroke="#c7d2fe"/>
+    <text x="1018" y="738" text-anchor="middle" font-size="12.2" font-weight="600" fill="#1e293b">registry · declarations</text>
+    <text x="1018" y="758" text-anchor="middle" font-size="10.6" fill="#475569" font-family="Consolas,monospace">FuncSpec / Slot / OPERATORS</text>
+
+    <line x1="590" y1="806" x2="590" y2="832" stroke="#94a3b8" stroke-width="1.8" marker-end="url(#arA)"/>
+
+    <rect x="30" y="836" width="1120" height="126" rx="12" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.4"/>
+    <rect x="42" y="848" width="56" height="24" rx="6" fill="#475569"/>
+    <text x="70" y="865" text-anchor="middle" fill="#fff" font-size="12" font-weight="700">L0</text>
+    <text x="110" y="865" font-size="13.5" font-weight="700" fill="#334155">版本中立底座 utils/ast/core（引擎可换代，原语不换代）</text>
+
+    <rect class="node" x="118" y="880" width="300" height="62" rx="9" fill="#fff" stroke="#cbd5e1"/>
+    <text x="268" y="902" text-anchor="middle" font-size="12.2" font-weight="600" fill="#1e293b">declarations.py</text>
+    <text x="268" y="922" text-anchor="middle" font-size="10.6" fill="#475569" font-family="Consolas,monospace">93 原语声明 + nan_policy（5 档）</text>
+
+    <rect class="node" x="448" y="880" width="300" height="62" rx="9" fill="#fff" stroke="#cbd5e1"/>
+    <text x="598" y="902" text-anchor="middle" font-size="12.2" font-weight="600" fill="#1e293b">functions.py</text>
+    <text x="598" y="922" text-anchor="middle" font-size="10.6" fill="#475569" font-family="Consolas,monospace">numba 内核 · segment_safe</text>
+
+    <rect class="node" x="778" y="880" width="300" height="62" rx="9" fill="#fff" stroke="#cbd5e1"/>
+    <text x="928" y="902" text-anchor="middle" font-size="12.2" font-weight="600" fill="#1e293b">panel_kernels.py</text>
+    <text x="928" y="922" text-anchor="middle" font-size="10.6" fill="#475569" font-family="Consolas,monospace">EXEC_CLASS · E0/E1 内核分发</text>
+  </svg>
+  </div>
+  <div class="cap">图 1：五层依赖图 — L4 应用 → L3 引擎 → L2 适配 → L1 表示层 → L0 底座</div>
+</section>
+
+<!-- ==================== 2 v4 ==================== -->
+<section id="v4">
+  <h2><span class="num">2</span>AST v4 核：函数级调用链</h2>
+  <p class="lead">字符串 → IR → 手术/求值 → 字符串，闭环；事实面（ScopeFacts）旁挂。</p>
+
+  <div class="figure">
+  <svg viewBox="0 0 1180 400" xmlns="http://www.w3.org/2000/svg" font-family="-apple-system,'PingFang SC','Microsoft YaHei',sans-serif">
+    <defs>
+      <marker id="arB" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#4f46e5"/></marker>
+      <marker id="arB2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#0d9488"/></marker>
+      <marker id="arB3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#94a3b8"/></marker>
+    </defs>
+
+    <rect x="20" y="120" width="150" height="72" rx="9" fill="#f8fafc" stroke="#cbd5e1"/>
+    <text x="95" y="148" text-anchor="middle" font-size="12" font-weight="600" fill="#334155">字符串 expr_str</text>
+    <text x="95" y="167" text-anchor="middle" font-size="10.4" fill="#94a3b8" font-family="Consolas,monospace">'cs_rank(ts_roc(…))'</text>
+    <text x="95" y="183" text-anchor="middle" font-size="10.4" fill="#94a3b8">用户输入</text>
+
+    <line x1="172" y1="156" x2="196" y2="156" stroke="#4f46e5" stroke-width="1.8" marker-end="url(#arB)"/>
+
+    <rect x="200" y="120" width="170" height="72" rx="9" fill="#eef2ff" stroke="#4f46e5" stroke-width="1.5"/>
+    <text x="285" y="146" text-anchor="middle" font-size="12.4" font-weight="700" fill="#3730a3">parse.py</text>
+    <text x="285" y="165" text-anchor="middle" font-size="10.6" fill="#4338ca" font-family="Consolas,monospace">parse_expression</text>
+    <text x="285" y="181" text-anchor="middle" font-size="10.4" fill="#6366f1">lower + 宏展开</text>
+
+    <line x1="372" y1="156" x2="396" y2="156" stroke="#4f46e5" stroke-width="1.8" marker-end="url(#arB)"/>
+
+    <rect x="400" y="112" width="180" height="88" rx="9" fill="#eef2ff" stroke="#4f46e5" stroke-width="1.8"/>
+    <text x="490" y="138" text-anchor="middle" font-size="12.6" font-weight="700" fill="#312e81">ir.py（表示层）</text>
+    <text x="490" y="158" text-anchor="middle" font-size="10.8" fill="#4338ca" font-family="Consolas,monospace">Var / Const / Call / Hole</text>
+    <text x="490" y="176" text-anchor="middle" font-size="10.6" fill="#6366f1" font-family="Consolas,monospace">walk · depth · node_count · same</text>
+    <text x="490" y="192" text-anchor="middle" font-size="10.4" fill="#818cf8">frozen · 可哈希 · 零深拷贝</text>
+
+    <path d="M490,110 L490,72 L610,72" fill="none" stroke="#4f46e5" stroke-width="1.6" marker-end="url(#arB)"/>
+    <rect x="614" y="44" width="200" height="58" rx="9" fill="#eef2ff" stroke="#c7d2fe"/>
+    <text x="714" y="67" text-anchor="middle" font-size="12.2" font-weight="700" fill="#3730a3">surgery.py</text>
+    <text x="714" y="86" text-anchor="middle" font-size="10.4" fill="#4338ca" font-family="Consolas,monospace">get / sites / param_sites / replace</text>
+
+    <path d="M490,202 L490,244 L610,244" fill="none" stroke="#0d9488" stroke-width="1.6" marker-end="url(#arB2)"/>
+    <rect x="614" y="214" width="200" height="60" rx="9" fill="#f0fdfa" stroke="#99f6e4"/>
+    <text x="714" y="237" text-anchor="middle" font-size="12.2" font-weight="700" fill="#115e59">facts.py</text>
+    <text x="714" y="256" text-anchor="middle" font-size="10.4" fill="#0f766e" font-family="Consolas,monospace">ScopeFacts · violations(tree)</text>
+
+    <line x1="582" y1="156" x2="606" y2="156" stroke="#4f46e5" stroke-width="1.8" marker-end="url(#arB)"/>
+
+    <rect x="610" y="120" width="170" height="72" rx="9" fill="#eef2ff" stroke="#4f46e5" stroke-width="1.5"/>
+    <text x="695" y="145" text-anchor="middle" font-size="12.4" font-weight="700" fill="#3730a3">compile.py</text>
+    <text x="695" y="164" text-anchor="middle" font-size="10.6" fill="#4338ca" font-family="Consolas,monospace">eval_panel</text>
+    <text x="695" y="180" text-anchor="middle" font-size="10.4" fill="#6366f1">自动分流 / colwise 回落</text>
+
+    <line x1="782" y1="156" x2="806" y2="156" stroke="#4f46e5" stroke-width="1.8" marker-end="url(#arB)"/>
+
+    <rect x="810" y="112" width="170" height="88" rx="9" fill="#eef2ff" stroke="#4f46e5" stroke-width="1.5"/>
+    <text x="895" y="137" text-anchor="middle" font-size="12.4" font-weight="700" fill="#3730a3">panel_vm.py</text>
+    <text x="895" y="156" text-anchor="middle" font-size="10.4" fill="#4338ca" font-family="Consolas,monospace">build_program → eval_vm</text>
+    <text x="895" y="174" text-anchor="middle" font-size="10.2" fill="#6366f1">N≥8 且全树适配时启用</text>
+    <text x="895" y="191" text-anchor="middle" font-size="10.2" fill="#94a3b8">与 colwise 逐位一致</text>
+
+    <line x1="982" y1="156" x2="1006" y2="156" stroke="#4f46e5" stroke-width="1.8" marker-end="url(#arB)"/>
+
+    <rect x="1010" y="112" width="150" height="88" rx="9" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.5"/>
+    <text x="1085" y="137" text-anchor="middle" font-size="12.2" font-weight="700" fill="#334155">core 内核</text>
+    <text x="1085" y="156" text-anchor="middle" font-size="10.2" fill="#475569" font-family="Consolas,monospace">functions.py</text>
+    <text x="1085" y="172" text-anchor="middle" font-size="10.2" fill="#475569" font-family="Consolas,monospace">panel_kernels.py</text>
+    <text x="1085" y="190" text-anchor="middle" font-size="10.2" fill="#94a3b8">numba · E0/E1</text>
+
+    <rect x="614" y="316" width="200" height="58" rx="9" fill="#eef2ff" stroke="#c7d2fe"/>
+    <text x="714" y="339" text-anchor="middle" font-size="12.2" font-weight="700" fill="#3730a3">printer.py</text>
+    <text x="714" y="358" text-anchor="middle" font-size="10.4" fill="#4338ca" font-family="Consolas,monospace">expr_str(node) → 字符串</text>
+    <path d="M490,204 L490,346 L608,346" fill="none" stroke="#94a3b8" stroke-width="1.4" stroke-dasharray="4,3" marker-end="url(#arB3)"/>
+    <path d="M614,346 L300,346 L240,196" fill="none" stroke="#94a3b8" stroke-width="1.4" stroke-dasharray="4,3" marker-end="url(#arB3)"/>
+    <text x="400" y="338" font-size="10.2" fill="#94a3b8">打印 → 回收（round-trip，结构无损）</text>
+
+    <rect x="1010" y="300" width="150" height="74" rx="9" fill="#fefce8" stroke="#fde68a"/>
+    <text x="1085" y="322" text-anchor="middle" font-size="11.8" font-weight="700" fill="#854d0e">values.py</text>
+    <text x="1085" y="340" text-anchor="middle" font-size="9.8" fill="#a16207" font-family="Consolas,monospace">const_kind / text</text>
+    <text x="1085" y="355" text-anchor="middle" font-size="9.8" fill="#a16207" font-family="Consolas,monospace">semantic_token / numeric</text>
+    <text x="1085" y="370" text-anchor="middle" font-size="9.6" fill="#ca8a04">6 个消费点全收口</text>
+  </svg>
+  </div>
+  <div class="cap">图 2：v4 核函数级调用链（实线 = 主路径，虚线 = 打印回收闭环）</div>
+
+  <h3>契约面构成（41 名）</h3>
+  <table>
+    <tr><th>表</th><th class="num">数量</th><th>内容</th></tr>
+    <tr><td><code>CONTRACT_CALLS</code></td><td class="num">18</td><td>parse_expression · expr_str · expand_macro · walk · depth · node_count · same · get · sites · param_sites · const_data_sites · replace · simplify · eval_panel · make_var · make_const · ScopeFacts · Expression</td></tr>
+    <tr><td><code>CONTRACT_EXTENSIONS</code></td><td class="num">6</td><td>register_function / macro / variable · unregister_function / macro / variable</td></tr>
+    <tr><td><code>CONTRACT_DECLS</code></td><td class="num">17</td><td>is_valid_variable · Node · Var · Const · Call · Slot · BINOP_NAMES · UNARY_NAMES · CMP_NAMES · BOOL_NAMES · IF_NAME · COMMUTATIVE_OPS · OPERATORS · py_scalar · const_semantic_token · DSLError · ScopeError</td></tr>
+  </table>
+</section>
+
+<!-- ==================== 3 GP ==================== -->
+<section id="gp">
+  <h2><span class="num">3</span>GP v53：<code>run()</code> 主循环</h2>
+  <p class="lead">15 模块 · 48 项回归 · AST v4 原生（frozen IR / 路径寻址 / 零深拷贝）。</p>
+
+  <div class="figure">
+  <svg viewBox="0 0 940 560" xmlns="http://www.w3.org/2000/svg" font-family="-apple-system,'PingFang SC','Microsoft YaHei',sans-serif">
+    <defs>
+      <marker id="arG" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#d97706"/></marker>
+      <marker id="arG2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#94a3b8"/></marker>
+    </defs>
+
+    <rect x="340" y="24" width="210" height="62" rx="10" fill="#fffbeb" stroke="#f59e0b" stroke-width="1.6"/>
+    <text x="445" y="47" text-anchor="middle" font-size="12.4" font-weight="700" fill="#b45309">① fill_population()</text>
+    <text x="445" y="66" text-anchor="middle" font-size="10.3" fill="#92400e" font-family="Consolas,monospace">tree_gen + SampleSpace</text>
+    <text x="445" y="80" text-anchor="middle" font-size="9.8" fill="#b45309">采样初始种群</text>
+
+    <rect x="660" y="150" width="220" height="62" rx="10" fill="#fffbeb" stroke="#f59e0b" stroke-width="1.6"/>
+    <text x="770" y="173" text-anchor="middle" font-size="12.4" font-weight="700" fill="#b45309">② evaluator.evaluate()</text>
+    <text x="770" y="192" text-anchor="middle" font-size="10.3" fill="#92400e" font-family="Consolas,monospace">factor/v61 make_evaluator</text>
+    <text x="770" y="206" text-anchor="middle" font-size="9.8" fill="#b45309">→ fitness</text>
+
+    <rect x="660" y="300" width="220" height="62" rx="10" fill="#fffbeb" stroke="#f59e0b" stroke-width="1.6"/>
+    <text x="770" y="323" text-anchor="middle" font-size="12.4" font-weight="700" fill="#b45309">③ selection.select()</text>
+    <text x="770" y="342" text-anchor="middle" font-size="10.3" fill="#92400e" font-family="Consolas,monospace">Tournament / Lexicase</text>
+    <text x="770" y="356" text-anchor="middle" font-size="9.8" fill="#b45309">选出亲本</text>
+
+    <rect x="340" y="410" width="210" height="62" rx="10" fill="#fffbeb" stroke="#f59e0b" stroke-width="1.6"/>
+    <text x="445" y="433" text-anchor="middle" font-size="12.4" font-weight="700" fill="#b45309">④ next_generation()</text>
+    <text x="445" y="452" text-anchor="middle" font-size="10.3" fill="#92400e" font-family="Consolas,monospace">operators 交叉 / 变异</text>
+    <text x="445" y="466" text-anchor="middle" font-size="9.8" fill="#b45309">经 SampleSpace 补树</text>
+
+    <rect x="30" y="150" width="220" height="62" rx="10" fill="#fffbeb" stroke="#f59e0b" stroke-width="1.6"/>
+    <text x="140" y="173" text-anchor="middle" font-size="12.4" font-weight="700" fill="#b45309">⑤ tracking.update()</text>
+    <text x="140" y="192" text-anchor="middle" font-size="10.3" fill="#92400e" font-family="Consolas,monospace">BestTracker / Direction</text>
+    <text x="140" y="206" text-anchor="middle" font-size="9.8" fill="#b45309">+ stagnation + motif</text>
+
+    <path d="M550,58 C620,70 660,100 690,146" fill="none" stroke="#d97706" stroke-width="1.9" marker-end="url(#arG)"/>
+    <line x1="770" y1="214" x2="770" y2="296" stroke="#d97706" stroke-width="1.9" marker-end="url(#arG)"/>
+    <path d="M690,364 C640,384 590,400 554,410" fill="none" stroke="#d97706" stroke-width="1.9" marker-end="url(#arG)"/>
+    <path d="M340,440 C300,420 260,400 240,340 L240,220" fill="none" stroke="#d97706" stroke-width="1.9" marker-end="url(#arG)"/>
+    <path d="M140,148 L140,90 C140,70 250,58 336,56" fill="none" stroke="#d97706" stroke-width="1.9" marker-end="url(#arG)"/>
+
+    <circle cx="445" cy="250" r="62" fill="#fff7ed" stroke="#fdba74" stroke-dasharray="5,4"/>
+    <text x="445" y="244" text-anchor="middle" font-size="12.4" font-weight="700" fill="#c2410c">每代循环</text>
+    <text x="445" y="263" text-anchor="middle" font-size="10.4" fill="#9a3412">gen = 0 … N</text>
+
+    <line x1="445" y1="474" x2="445" y2="502" stroke="#94a3b8" stroke-width="1.8" marker-end="url(#arG2)"/>
+    <rect x="330" y="506" width="230" height="44" rx="9" fill="#f8fafc" stroke="#cbd5e1"/>
+    <text x="445" y="526" text-anchor="middle" font-size="11.8" font-weight="600" fill="#334155">to_search_report() → SearchReport</text>
+    <text x="445" y="542" text-anchor="middle" font-size="9.8" fill="#94a3b8">+ archive.register(ExpressionRecord)</text>
+  </svg>
+  </div>
+  <div class="cap">图 3：GP v53 主循环（箭头为实测调用方向）</div>
+
+  <h3>模块分工</h3>
+  <table>
+    <tr><th>模块</th><th class="num">行数</th><th>职责</th><th>关键类 / 函数</th></tr>
+    <tr><td><code>engine.py</code></td><td class="num">468</td><td>主循环编排</td><td>GPEngineV53：run / best / top / to_search_report</td></tr>
+    <tr><td><code>config.py</code></td><td class="num">388</td><td>配置 + 个体</td><td>TreeGenConfig / EvolutionConfig / Individual</td></tr>
+    <tr><td><code>tree_gen.py</code></td><td class="num">379</td><td><b>造树</b>（经 SampleSpace）</td><td>_random_tree_explore / _mutate_param</td></tr>
+    <tr><td><code>population.py</code></td><td class="num">311</td><td>种群管理</td><td>PopulationManager</td></tr>
+    <tr><td><code>operators.py</code></td><td class="num">249</td><td>交叉 / 变异</td><td>CrossoverOperator / MutationOperator / MutationPipeline</td></tr>
+    <tr><td><code>selection.py</code></td><td class="num">143</td><td>选择</td><td>TournamentSelection / LexicaseSelection</td></tr>
+    <tr><td><code>tracking.py</code></td><td class="num">265</td><td>最优 / 方向追踪</td><td>BestTracker / DirectionTracker</td></tr>
+    <tr><td><code>evaluator.py</code></td><td class="num">236</td><td>评估包装</td><td>QuickFilter / Evaluator / Fitness</td></tr>
+    <tr><td><code>motif / island / stagnation</code></td><td class="num">113 / 120 / 106</td><td>种子 / 岛模型 / 停滞</td><td>MotifLibrary / IslandManager / StagnationDetector</td></tr>
+    <tr><td><code>aurora.py</code></td><td class="num">770</td><td>AURORA 扩展（可选）</td><td>AuroraConfig / FactorEncoder / AuroraArchive</td></tr>
+  </table>
+</section>
+
+<!-- ==================== 4 MCTS ==================== -->
+<section id="mcts">
+  <h2><span class="num">4</span>MCTS v3：<code>run()</code> 主循环</h2>
+  <p class="lead">13 模块 · 46 项回归 · 组件可替换架构（全 Protocol 化 + prior_fn / partial_scorer / forest_policy 三挂点）。</p>
+
+  <div class="figure">
+  <svg viewBox="0 0 940 560" xmlns="http://www.w3.org/2000/svg" font-family="-apple-system,'PingFang SC','Microsoft YaHei',sans-serif">
+    <defs>
+      <marker id="arM" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#7c3aed"/></marker>
+      <marker id="arM2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#94a3b8"/></marker>
+    </defs>
+
+    <rect x="340" y="24" width="210" height="62" rx="10" fill="#faf5ff" stroke="#a855f7" stroke-width="1.6"/>
+    <text x="445" y="47" text-anchor="middle" font-size="12.4" font-weight="700" fill="#6d28d9">① _evaluate_seeds()</text>
+    <text x="445" y="66" text-anchor="middle" font-size="10.3" fill="#5b21b6" font-family="Consolas,monospace">EvaluationPipeline</text>
+    <text x="445" y="80" text-anchor="middle" font-size="9.8" fill="#7e22ce">种子先验评估</text>
+
+    <rect x="660" y="150" width="220" height="62" rx="10" fill="#faf5ff" stroke="#a855f7" stroke-width="1.6"/>
+    <text x="770" y="173" text-anchor="middle" font-size="12.4" font-weight="700" fill="#6d28d9">② MCTSTree.select()</text>
+    <text x="770" y="192" text-anchor="middle" font-size="10.3" fill="#5b21b6" font-family="Consolas,monospace">UCB / BayesianUCB / PUCT</text>
+    <text x="770" y="206" text-anchor="middle" font-size="9.8" fill="#7e22ce">沿树下行选叶</text>
+
+    <rect x="660" y="300" width="220" height="62" rx="10" fill="#faf5ff" stroke="#a855f7" stroke-width="1.6"/>
+    <text x="770" y="323" text-anchor="middle" font-size="12.4" font-weight="700" fill="#6d28d9">③ MCTSTree.expand()</text>
+    <text x="770" y="342" text-anchor="middle" font-size="10.3" fill="#5b21b6" font-family="Consolas,monospace">ActionSpace · 7 种动作</text>
+    <text x="770" y="356" text-anchor="middle" font-size="9.8" fill="#7e22ce">生成子节点</text>
+
+    <rect x="340" y="410" width="210" height="62" rx="10" fill="#faf5ff" stroke="#a855f7" stroke-width="1.6"/>
+    <text x="445" y="433" text-anchor="middle" font-size="12.4" font-weight="700" fill="#6d28d9">④ backpropagate()</text>
+    <text x="445" y="452" text-anchor="middle" font-size="10.3" fill="#5b21b6" font-family="Consolas,monospace">q_value 沿父链回传</text>
+    <text x="445" y="466" text-anchor="middle" font-size="9.8" fill="#7e22ce">更新 visit / value</text>
+
+    <rect x="30" y="150" width="220" height="62" rx="10" fill="#faf5ff" stroke="#a855f7" stroke-width="1.6"/>
+    <text x="140" y="173" text-anchor="middle" font-size="12.4" font-weight="700" fill="#6d28d9">⑤ monitor / tracking</text>
+    <text x="140" y="192" text-anchor="middle" font-size="10.3" fill="#5b21b6" font-family="Consolas,monospace">SubtreeMonitor</text>
+    <text x="140" y="206" text-anchor="middle" font-size="9.8" fill="#7e22ce">+ BestTracker + cache</text>
+
+    <path d="M550,58 C620,70 660,100 690,146" fill="none" stroke="#7c3aed" stroke-width="1.9" marker-end="url(#arM)"/>
+    <line x1="770" y1="214" x2="770" y2="296" stroke="#7c3aed" stroke-width="1.9" marker-end="url(#arM)"/>
+    <path d="M690,364 C640,384 590,400 554,410" fill="none" stroke="#7c3aed" stroke-width="1.9" marker-end="url(#arM)"/>
+    <path d="M340,440 C300,420 260,400 240,340 L240,220" fill="none" stroke="#7c3aed" stroke-width="1.9" marker-end="url(#arM)"/>
+    <path d="M140,148 L140,90 C140,70 250,58 336,56" fill="none" stroke="#7c3aed" stroke-width="1.9" marker-end="url(#arM)"/>
+
+    <circle cx="445" cy="250" r="62" fill="#faf5ff" stroke="#d8b4fe" stroke-dasharray="5,4"/>
+    <text x="445" y="244" text-anchor="middle" font-size="12.4" font-weight="700" fill="#6d28d9">每次迭代</text>
+    <text x="445" y="263" text-anchor="middle" font-size="10.4" fill="#7e22ce">iteration = 0 … N</text>
+
+    <line x1="445" y1="474" x2="445" y2="502" stroke="#94a3b8" stroke-width="1.8" marker-end="url(#arM2)"/>
+    <rect x="320" y="506" width="250" height="44" rx="9" fill="#f8fafc" stroke="#cbd5e1"/>
+    <text x="445" y="526" text-anchor="middle" font-size="11.8" font-weight="600" fill="#334155">best_pool() / to_search_report()</text>
+    <text x="445" y="542" text-anchor="middle" font-size="9.8" fill="#94a3b8">+ archive.register(ExpressionRecord)</text>
+  </svg>
+  </div>
+  <div class="cap">图 4：MCTS v3 主循环（select → expand → evaluate → backpropagate）</div>
+
+  <h3>模块分工</h3>
+  <table>
+    <tr><th>模块</th><th class="num">行数</th><th>职责</th><th>关键类 / 函数</th></tr>
+    <tr><td><code>engine.py</code></td><td class="num">577</td><td>主循环编排</td><td>MCTSEngineV3：run / best / best_pool / report / set_prior_fn</td></tr>
+    <tr><td><code>config.py</code></td><td class="num">287</td><td>配置</td><td>EngineConfig / ActionConfig（<b>仅 weights= 组语法</b>）</td></tr>
+    <tr><td><code>tree.py</code></td><td class="num">252</td><td>树操作</td><td>MCTSTree：select / expand / backpropagate / best_path</td></tr>
+    <tr><td><code>actions.py</code></td><td class="num">457</td><td><b>7 种局部变换</b></td><td>ActionSpace / ChangeParam / ChangeVariable / ChangeFunction / WrapFunction / UnwrapFunction</td></tr>
+    <tr><td><code>selection.py</code></td><td class="num">150</td><td>选择策略</td><td>StandardUCB / BayesianUCB / PUCT</td></tr>
+    <tr><td><code>node.py</code></td><td class="num">101</td><td>节点</td><td>MCTSNode</td></tr>
+    <tr><td><code>ops.py</code></td><td class="num">155</td><td>位点工具</td><td>numeric_const_sites / var_sites / call_sites / hole_sites</td></tr>
+    <tr><td><code>evaluator.py</code></td><td class="num">149</td><td>评估管道</td><td>EvaluationPipeline</td></tr>
+    <tr><td><code>monitor.py</code> / <code>cache.py</code></td><td class="num">102 / 66</td><td>子树监控 / 缓存</td><td>FrequentSubtreeMonitor / FitnessCache</td></tr>
+    <tr><td><code>tracking.py</code></td><td class="num">204</td><td>签名 / 多样性 / 最优</td><td>structural_signature / IRStructuralDiversity / BestTracker</td></tr>
+  </table>
+</section>
+
+<!-- ==================== 5 同构 ==================== -->
+<section id="twin">
+  <h2><span class="num">5</span>双引擎同构对照：零互相 import</h2>
+  <p class="lead">两侧各自实现同类组件（Protocol 化），只共享适配层与表示层 ——「标准化 + 原子化」的落地形态。</p>
+
+  <div class="figure">
+  <svg viewBox="0 0 1040 470" xmlns="http://www.w3.org/2000/svg" font-family="-apple-system,'PingFang SC','Microsoft YaHei',sans-serif">
+    <defs>
+      <marker id="arT" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#cbd5e1"/></marker>
+    </defs>
+
+    <rect x="30" y="16" width="380" height="38" rx="8" fill="#d97706"/>
+    <text x="220" y="41" text-anchor="middle" font-size="13.4" font-weight="700" fill="#fff">GP v53（种群进化）</text>
+    <rect x="630" y="16" width="380" height="38" rx="8" fill="#7c3aed"/>
+    <text x="820" y="41" text-anchor="middle" font-size="13.4" font-weight="700" fill="#fff">MCTS v3（树搜索）</text>
+    <text x="520" y="41" text-anchor="middle" font-size="11.4" font-weight="600" fill="#94a3b8">各自实现 · 互不 import</text>
+
+    <g font-size="11.6">
+      <rect x="30" y="66" width="380" height="42" rx="8" fill="#fffbeb" stroke="#fde68a"/><text x="220" y="92" text-anchor="middle" fill="#78350f" font-family="Consolas,monospace">tree_gen.py — 造树</text>
+      <rect x="630" y="66" width="380" height="42" rx="8" fill="#faf5ff" stroke="#e9d5ff"/><text x="820" y="92" text-anchor="middle" fill="#4c1d95" font-family="Consolas,monospace">actions.py — 7 动作造树</text>
+      <line x1="414" y1="87" x2="626" y2="87" stroke="#cbd5e1" stroke-width="1.4" stroke-dasharray="4,3" marker-start="url(#arT)" marker-end="url(#arT)"/>
+
+      <rect x="30" y="120" width="380" height="42" rx="8" fill="#fffbeb" stroke="#fde68a"/><text x="220" y="146" text-anchor="middle" fill="#78350f" font-family="Consolas,monospace">operators.py — 交叉 / 变异</text>
+      <rect x="630" y="120" width="380" height="42" rx="8" fill="#faf5ff" stroke="#e9d5ff"/><text x="820" y="146" text-anchor="middle" fill="#4c1d95" font-family="Consolas,monospace">tree.py expand — 单步扩树</text>
+      <line x1="414" y1="141" x2="626" y2="141" stroke="#cbd5e1" stroke-width="1.4" stroke-dasharray="4,3" marker-start="url(#arT)" marker-end="url(#arT)"/>
+
+      <rect x="30" y="174" width="380" height="42" rx="8" fill="#fffbeb" stroke="#fde68a"/><text x="220" y="200" text-anchor="middle" fill="#78350f" font-family="Consolas,monospace">population.py — 种群</text>
+      <rect x="630" y="174" width="380" height="42" rx="8" fill="#faf5ff" stroke="#e9d5ff"/><text x="820" y="200" text-anchor="middle" fill="#4c1d95" font-family="Consolas,monospace">tree.py / node.py — 树 / 节点</text>
+      <line x1="414" y1="195" x2="626" y2="195" stroke="#cbd5e1" stroke-width="1.4" stroke-dasharray="4,3" marker-start="url(#arT)" marker-end="url(#arT)"/>
+
+      <rect x="30" y="228" width="380" height="42" rx="8" fill="#fffbeb" stroke="#fde68a"/><text x="220" y="254" text-anchor="middle" fill="#78350f" font-family="Consolas,monospace">selection.py — Tournament / Lexicase</text>
+      <rect x="630" y="228" width="380" height="42" rx="8" fill="#faf5ff" stroke="#e9d5ff"/><text x="820" y="254" text-anchor="middle" fill="#4c1d95" font-family="Consolas,monospace">selection.py — UCB / Bayesian / PUCT</text>
+      <line x1="414" y1="249" x2="626" y2="249" stroke="#cbd5e1" stroke-width="1.4" stroke-dasharray="4,3" marker-start="url(#arT)" marker-end="url(#arT)"/>
+
+      <rect x="30" y="282" width="380" height="42" rx="8" fill="#fffbeb" stroke="#fde68a"/><text x="220" y="308" text-anchor="middle" fill="#78350f" font-family="Consolas,monospace">tracking.py — BestTracker</text>
+      <rect x="630" y="282" width="380" height="42" rx="8" fill="#faf5ff" stroke="#e9d5ff"/><text x="820" y="308" text-anchor="middle" fill="#4c1d95" font-family="Consolas,monospace">tracking.py — BestTracker</text>
+      <line x1="414" y1="303" x2="626" y2="303" stroke="#cbd5e1" stroke-width="1.4" stroke-dasharray="4,3" marker-start="url(#arT)" marker-end="url(#arT)"/>
+
+      <rect x="30" y="336" width="380" height="42" rx="8" fill="#fffbeb" stroke="#fde68a"/><text x="220" y="362" text-anchor="middle" fill="#78350f" font-family="Consolas,monospace">motif / island / stagnation</text>
+      <rect x="630" y="336" width="380" height="42" rx="8" fill="#faf5ff" stroke="#e9d5ff"/><text x="820" y="362" text-anchor="middle" fill="#4c1d95" font-family="Consolas,monospace">monitor.py / cache.py</text>
+      <line x1="414" y1="357" x2="626" y2="357" stroke="#cbd5e1" stroke-width="1.4" stroke-dasharray="4,3" marker-start="url(#arT)" marker-end="url(#arT)"/>
+    </g>
+
+    <rect x="30" y="398" width="980" height="56" rx="10" fill="#f0fdfa" stroke="#99f6e4" stroke-width="1.5"/>
+    <text x="520" y="420" text-anchor="middle" font-size="12.4" font-weight="700" fill="#115e59">共享单一事实源（两侧都只 import 这些）</text>
+    <text x="520" y="441" text-anchor="middle" font-size="10.8" fill="#0f766e" font-family="Consolas,monospace">sampling.SampleSpace · keys · scope · v4 parse/ir/surgery/facts · search 契约（SeedSpec / SearchReport / EvaluatorSpec / ExpressionRecord / DiversitySpec）</text>
+  </svg>
+  </div>
+  <div class="cap">图 5：双引擎同构对照（虚线 = 同职责、不同实现）</div>
+
+  <div class="note green">
+    <b>新引擎接入只需实现 4 件事</b>：① <code>SampleSpace.from_scope(weights=..., variables=...)</code> 拿空间 → ② 用 v4 <code>parse/surgery/ir</code> 操作树 → ③ 用 <code>ScopeFacts.violations</code> 做验证闸 → ④ 产出 <code>SearchReport</code> + 注册 <code>ExpressionRecord</code>。
+  </div>
+</section>
+
+<!-- ==================== 6 数据流 ==================== -->
+<section id="flow">
+  <h2><span class="num">6</span>端到端数据流：声明 → 采样 → 求值 → 归档</h2>
+
+  <div class="figure">
+  <svg viewBox="0 0 1180 300" xmlns="http://www.w3.org/2000/svg" font-family="-apple-system,'PingFang SC','Microsoft YaHei',sans-serif">
+    <defs>
+      <marker id="arF" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#0d9488"/></marker>
+    </defs>
+
+    <text x="20" y="40" font-size="11.6" font-weight="700" fill="#94a3b8">① 声明与采样</text>
+    <text x="20" y="186" font-size="11.6" font-weight="700" fill="#94a3b8">② 求值与归档</text>
+
+    <g>
+      <rect x="20" y="56" width="200" height="86" rx="9" fill="#f0fdfa" stroke="#0d9488" stroke-width="1.4"/>
+      <text x="120" y="80" text-anchor="middle" font-size="12" font-weight="700" fill="#115e59">用户声明</text>
+      <text x="120" y="99" text-anchor="middle" font-size="10.2" fill="#0f766e" font-family="Consolas,monospace">weights={'trend': 30}</text>
+      <text x="120" y="115" text-anchor="middle" font-size="10.2" fill="#0f766e" font-family="Consolas,monospace">variables={'CLOSE'}</text>
+      <text x="120" y="132" text-anchor="middle" font-size="9.6" fill="#14b8a6">唯一声明入口（方案 B）</text>
+
+      <rect x="250" y="56" width="200" height="86" rx="9" fill="#f0fdfa" stroke="#99f6e4"/>
+      <text x="350" y="80" text-anchor="middle" font-size="12" font-weight="700" fill="#115e59">SampleSpace.from_scope</text>
+      <text x="350" y="99" text-anchor="middle" font-size="10" fill="#64748b" font-family="Consolas,monospace">sampling.py</text>
+      <text x="350" y="118" text-anchor="middle" font-size="9.8" fill="#0f766e">声明 → ScopeSpec</text>
+      <text x="350" y="133" text-anchor="middle" font-size="9.8" fill="#0f766e">（variables 先注入再解析）</text>
+
+      <rect x="480" y="56" width="200" height="86" rx="9" fill="#f0fdfa" stroke="#99f6e4"/>
+      <text x="580" y="80" text-anchor="middle" font-size="12" font-weight="700" fill="#115e59">resolve_scope</text>
+      <text x="580" y="99" text-anchor="middle" font-size="10" fill="#64748b" font-family="Consolas,monospace">scope.py</text>
+      <text x="580" y="118" text-anchor="middle" font-size="9.8" fill="#0f766e">六步解析链</text>
+      <text x="580" y="133" text-anchor="middle" font-size="9.8" fill="#0f766e">→ ResolvedScope</text>
+
+      <rect x="710" y="56" width="200" height="86" rx="9" fill="#f0fdfa" stroke="#99f6e4"/>
+      <text x="810" y="80" text-anchor="middle" font-size="12" font-weight="700" fill="#115e59">to_flat_pool</text>
+      <text x="810" y="99" text-anchor="middle" font-size="10" fill="#64748b" font-family="Consolas,monospace">scope_adapter.py</text>
+      <text x="810" y="118" text-anchor="middle" font-size="9.8" fill="#0f766e">→ {函数名: 权重}</text>
+      <text x="810" y="133" text-anchor="middle" font-size="9.8" fill="#0f766e">供 rng.choices</text>
+
+      <rect x="940" y="56" width="220" height="86" rx="9" fill="#eef2ff" stroke="#4f46e5" stroke-width="1.4"/>
+      <text x="1050" y="80" text-anchor="middle" font-size="12" font-weight="700" fill="#3730a3">SampleSpace.sample_call</text>
+      <text x="1050" y="99" text-anchor="middle" font-size="10" fill="#64748b" font-family="Consolas,monospace">→ v4 IR 树</text>
+      <text x="1050" y="118" text-anchor="middle" font-size="9.8" fill="#4338ca">ir.Var / Const / Call</text>
+      <text x="1050" y="133" text-anchor="middle" font-size="9.6" fill="#6366f1">rng 顺序 = 断代基线</text>
+    </g>
+    <line x1="222" y1="99" x2="246" y2="99" stroke="#0d9488" stroke-width="1.8" marker-end="url(#arF)"/>
+    <line x1="452" y1="99" x2="476" y2="99" stroke="#0d9488" stroke-width="1.8" marker-end="url(#arF)"/>
+    <line x1="682" y1="99" x2="706" y2="99" stroke="#0d9488" stroke-width="1.8" marker-end="url(#arF)"/>
+    <line x1="912" y1="99" x2="936" y2="99" stroke="#0d9488" stroke-width="1.8" marker-end="url(#arF)"/>
+
+    <path d="M1050,144 L1050,162 L120,162 L120,200" fill="none" stroke="#cbd5e1" stroke-width="1.6" stroke-dasharray="5,4" marker-end="url(#arF)"/>
+
+    <g>
+      <rect x="20" y="204" width="200" height="80" rx="9" fill="#fffbeb" stroke="#f3d08a"/>
+      <text x="120" y="228" text-anchor="middle" font-size="12" font-weight="700" fill="#92400e">Individual / node.tree</text>
+      <text x="120" y="247" text-anchor="middle" font-size="9.8" fill="#a16207" font-family="Consolas,monospace">GP 种群 / MCTS 节点</text>
+      <text x="120" y="264" text-anchor="middle" font-size="9.6" fill="#b45309">承载 v4 IR 树</text>
+
+      <rect x="250" y="204" width="200" height="80" rx="9" fill="#fff1f2" stroke="#fecdd3"/>
+      <text x="350" y="228" text-anchor="middle" font-size="12" font-weight="700" fill="#9f1239">factor/v61 make_evaluator</text>
+      <text x="350" y="247" text-anchor="middle" font-size="9.8" fill="#64748b" font-family="Consolas,monospace">eval_panel(tree, data)</text>
+      <text x="350" y="264" text-anchor="middle" font-size="9.6" fill="#be123c">一对多注入两个引擎</text>
+
+      <rect x="480" y="204" width="200" height="80" rx="9" fill="#eef2ff" stroke="#c7d2fe"/>
+      <text x="580" y="228" text-anchor="middle" font-size="12" font-weight="700" fill="#3730a3">compile / panel_vm</text>
+      <text x="580" y="247" text-anchor="middle" font-size="9.8" fill="#64748b" font-family="Consolas,monospace">→ 2D 面板（因子值）</text>
+      <text x="580" y="264" text-anchor="middle" font-size="9.6" fill="#4338ca">colwise / VM 逐位一致</text>
+
+      <rect x="710" y="204" width="200" height="80" rx="9" fill="#fff1f2" stroke="#fecdd3"/>
+      <text x="810" y="228" text-anchor="middle" font-size="12" font-weight="700" fill="#9f1239">IndustryFitness.compute</text>
+      <text x="810" y="247" text-anchor="middle" font-size="9.8" fill="#64748b" font-family="Consolas,monospace">fitness.py</text>
+      <text x="810" y="264" text-anchor="middle" font-size="9.6" fill="#be123c">→ float 分数（+ meta）</text>
+
+      <rect x="940" y="204" width="220" height="80" rx="9" fill="#f0fdfa" stroke="#99f6e4"/>
+      <text x="1050" y="228" text-anchor="middle" font-size="12" font-weight="700" fill="#115e59">keys / archive / report</text>
+      <text x="1050" y="247" text-anchor="middle" font-size="9.8" fill="#64748b" font-family="Consolas,monospace">canonical_key 去重</text>
+      <text x="1050" y="264" text-anchor="middle" font-size="9.6" fill="#0f766e">ExpressionRecord → SearchReport</text>
+    </g>
+    <line x1="222" y1="244" x2="246" y2="244" stroke="#0d9488" stroke-width="1.8" marker-end="url(#arF)"/>
+    <line x1="452" y1="244" x2="476" y2="244" stroke="#0d9488" stroke-width="1.8" marker-end="url(#arF)"/>
+    <line x1="682" y1="244" x2="706" y2="244" stroke="#0d9488" stroke-width="1.8" marker-end="url(#arF)"/>
+    <line x1="912" y1="244" x2="936" y2="244" stroke="#0d9488" stroke-width="1.8" marker-end="url(#arF)"/>
+  </svg>
+  </div>
+  <div class="cap">图 6：端到端数据流 — 上排「声明→采样」，下排「求值→归档」（虚线 = 交接）</div>
+</section>
+
+<!-- ==================== 7 红线 ==================== -->
+<section id="rules">
+  <h2><span class="num">7</span>依赖红线（代码守卫锁定，非口号）</h2>
+
+  <table>
+    <tr><th>约束</th><th>守卫测试</th></tr>
+    <tr><td><span class="badge b-v4">v4</span> 不 import <code>utils.search</code>（核不依赖搜索）</td><td><code>search/regression_test.py::test_v4_kernel_no_search_dependency</code></td></tr>
+    <tr><td><span class="badge b-v4">v4</span> 不 import 三个顶层旧件（surgery/signature/constraints）</td><td><code>test_v4_kernel_no_legacy_shared_dependency</code></td></tr>
+    <tr><td><span class="badge b-v4">v4</span> ↔ <span class="badge b-v4">v3</span> 双向零 import</td><td><code>test_v4_v3_mutually_independent</code></td></tr>
+    <tr><td><span class="badge b-search">search</span> 适配层不 import 任何引擎</td><td><code>test_search_adapter_no_engine_dependency</code></td></tr>
+    <tr><td><span class="badge b-v4">core</span> 不 import 任何版本包</td><td><code>test_core_layer_version_neutral</code></td></tr>
+    <tr><td>契约面三表增删皆红</td><td><code>v4/regression_test.py::test_contract_face_frozen</code></td></tr>
+    <tr><td>消费端双向登记（登记 ⊆ 契约面、实际 ⊆ 登记）</td><td><code>v4/consumer_contract_test.py</code></td></tr>
+    <tr><td><span class="badge b-gp">GP</span> 不 import <code>utils.mcts</code></td><td>静态扫描实测（本轮验证）</td></tr>
+    <tr><td><span class="badge b-mcts">MCTS</span> 不 import <code>utils.gp</code></td><td>静态扫描实测（本轮验证）</td></tr>
+  </table>
+
+  <div class="note">
+    <b>一句话记住分层</b>：v4 核只管「树是什么、怎么改、怎么算」；search 只管「怎么采样、怎么签名、范围多大」；GP/MCTS 只管「怎么搜索」；factor/v61 只管「怎么打分」。<b>任何一层都不许反向依赖上层。</b>
+  </div>
+
+  <h3>数据来源</h3>
+  <dl class="kv">
+    <dt>依赖边</dt><dd>ast.parse 扫描 utils/gp/v53、utils/mcts/v3、factor/v61 的 Import / ImportFrom</dd>
+    <dt>模块 API</dt><dd>ast.parse 提取 FunctionDef / ClassDef（非下划线开头）</dd>
+    <dt>主循环调用</dt><dd>ast.walk(FunctionDef('run')) 提取调用名</dd>
+    <dt>行数</dt><dd>Python sum(1 for _ in open(...))（避开 PowerShell 对 LF 文件少算）</dd>
+  </dl>
+</section>
+
+<footer>AST v4 / GP v53 / MCTS v3 架构链路图 · 2026-10-29 · 纯内联 SVG（无 CDN / 无外部 JS）</footer>
+
+</div>
+</body>
+</html>
