@@ -232,10 +232,14 @@ def test_const_normalizes_numpy_scalars():
 # ============================================================
 
 def test_from_scope_default():
-    """零参数 = 默认范围（87 原语 / 8 分类 / 变量不限制）。"""
+    """零参数 = 默认范围（89 原语 / 8 分类 / 变量不限制）。
+
+    [更新] 2026-10-29：87 → 89（新增 `ts_valid_count` / `is_missing`，category=stats
+    ⇒ 进默认池，这是"让缺失信息可被搜索"的落地；见 core/declarations.py）。
+    """
     from utils.search.sampling import SampleSpace
     sp = SampleSpace.from_scope()
-    assert len(sp) == 87, len(sp)
+    assert len(sp) == 89, len(sp)
     assert sp.resolved is not None
     assert len(sp.category_weights) == 8
     assert sp.facts.variables is None
@@ -289,7 +293,8 @@ def test_from_scope_default_blacklist_merges():
     assert 'ts_rank' not in sp
     assert 'linearreg' not in sp, '默认同义去重被用户 blacklist 覆盖'
     assert 'wma' not in sp
-    assert len(sp) == 86, len(sp)
+    # [更新] 2026-10-29：87 → 89（新增两原语）后，追加一条 blacklist 为 86 → 88
+    assert len(sp) == 88, len(sp)
 
 
 def test_from_scope_empty_primitive_scope_rejected():
@@ -301,11 +306,13 @@ def test_from_scope_empty_primitive_scope_rejected():
 
 
 def test_from_scope_variables_narrow_functions():
-    """variables 必须参与 resolve：default 87 → CLOSE 80（掉 9 个）。"""
+    """variables 必须参与 resolve：default 89 → CLOSE 82（掉 9 个）。"""
     from utils.search.sampling import SampleSpace
     full = SampleSpace.from_scope()
     narrow = SampleSpace.from_scope(variables={'CLOSE'})
-    assert len(narrow) == 80, len(narrow)
+    # [更新] 2026-10-29：89 − 9 = 82（掉的那 9 个仍是"需要非 CLOSE 数据位"的原语；
+    #   新增的 ts_valid_count / is_missing 都是单数据位 ⇒ 留在 CLOSE 闭集里）
+    assert len(narrow) == 82, len(narrow)
     assert len(narrow) < len(full)
 
 

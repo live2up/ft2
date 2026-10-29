@@ -72,6 +72,13 @@ EXEC_CLASS = {
     #   同为诊断类 ⇒ 同段登记 E2（理由同上一条；两者的秩分箱需逐窗 O(d log d)
     #   排序，本就不适合 VM 的列块批处理形态）。
     'mutual_info': 'E2', 'transfer_entropy': 'E2',
+    # [新增] 2026-10-29 缺失信息原语（ast修复建议.md §A.4）：登记 **E2** = 不进
+    #   面板 VM、子树走 colwise 回落（数值与 E0/E1 等价，只是慢）。
+    #   为何不登记 E0/E1：E0 需在 `v4/panel_vm.py` 的 `_E0_UNARY` 名单登记、
+    #   E1 需在下方 `E1_FN` 分发器加分支（本次改动范围不含 panel_vm 计算逻辑）；
+    #   E2 是保守默认，数值逐位一致，仅速度差异 —— 与本表文件头"未分类名字的
+    #   兜底语义 = E2"同源。后续若要提速，按 E1 流程补分发码并跑 J 组对拍即可。
+    'ts_valid_count': 'E2', 'is_missing': 'E2',
     # ── cs 截面（6；2D 内核 + hoist，不经 VM）──
     'cs_rank': 'cs', 'cs_zscore': 'cs', 'cs_scale': 'cs',
     'cs_winsorize': 'cs', 'cs_quantile': 'cs', 'cs_normalize': 'cs',

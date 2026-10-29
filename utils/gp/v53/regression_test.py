@@ -1017,16 +1017,18 @@ def test_tree_config_var_weights_closure():
 
     [新增] 2026-10-22 v3.5：TreeGenConfig 收编 `SampleSpace.from_scope` 后，
     生效变量集仍须满足「var_allowlist 优先 → scope.variables → var_weights 键」；
-    且变量闭集必须在 resolve 前进入 ScopeSpec（default 87 → CLOSE 80）。
+    且变量闭集必须在 resolve 前进入 ScopeSpec（default 89 → CLOSE 82）。
+    [更新] 2026-10-29：默认池 87 → 89（新增 `ts_valid_count` / `is_missing`，
+      两个都是单数据位原语 ⇒ CLOSE 闭集 80 → 82）。
     """
     from utils.gp.v53.config import GP_VARIABLES, TreeGenConfig
     cfg = TreeGenConfig()
     assert cfg.allowed_variables == set(GP_VARIABLES)
-    assert len(cfg.flat_pool) == 87, len(cfg.flat_pool)
+    assert len(cfg.flat_pool) == 89, len(cfg.flat_pool)
 
     cfg2 = TreeGenConfig(var_weights={'CLOSE': 1.0})
     assert cfg2.allowed_variables == {'CLOSE'}
-    assert len(cfg2.flat_pool) == 80, len(cfg2.flat_pool)
+    assert len(cfg2.flat_pool) == 82, len(cfg2.flat_pool)
 
     cfg3 = TreeGenConfig(weights={'trend': 30},
                          var_allowlist={'CLOSE', 'HIGH', 'LOW'})

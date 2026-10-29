@@ -36,7 +36,7 @@ from __future__ import annotations
 from typing import Callable, Iterator, List, Optional, Tuple
 
 from .errors import DSLError
-from .ir import Node, Var, Const, Call, Hole, BOOL_NAMES, walk, same
+from .ir import Node, Var, Const, Call, Hole, BOOL_NAMES, walk
 
 __all__ = [
     'Path', 'get', 'sites', 'param_sites', 'const_data_sites',
@@ -308,12 +308,16 @@ def mask(tree: Node, path: Path, hint: str = '') -> Node:
 
 
 def simplify(tree: Node) -> Node:
-    """结构恒等化（纯函数，返回新树；规则与 v3 node_ops.simplify 逐条同，**另加一条**）:
+    """结构恒等化（纯函数，返回新树；规则与 v3 node_ops.simplify 同源，差异见下）:
+
+    [变更] 2026-10-29：v4 这边**删除了 v3 仍有的自反规则 `x-x → 0`**（v3 不在本次
+      修复范围），故两代 simplify 规则不再逐条同 —— 这是有意的口径分歧，不是漂移。
 
       双重否定/双负号 → 操作数（neg(neg(x)) → x；not(not(x)) → x 除外——
         v3 未化 not；保持同口径，not 不参与）
       单位元: x*1 / x/1 → x；x+0 / x-0 → x
-      自反: x-x → 0
+      [删除] 2026-10-29 自反规则 `x-x → 0`（理由：x 含 NaN/inf 时 x-x ≠ 0，
+        违反本模块数值不变式；见 ast修复建议.md §A.7）
       布尔展平: and(a, and(b, c)) → and(a, b, c)（同名 and/or 嵌套展平）
       **幂等原语嵌套**: f(f(x)) → f(x)（f ∈ `_IDEMPOTENT_UNARY` = cs_rank / abs / sign）
       **负常量折叠**: neg(数值常量) → 负常量（[新增] 2026-10-09；与 parse 的带符号
@@ -366,8 +370,10 @@ def simplify(tree: Node) -> Node:
         ident = 1 if name in ('__op_mul', '__op_div') else 0
         if node.args[1].value == ident:
             return node.args[0]
-    if name == '__op_sub' and same(node.args[0], node.args[1]):
-        return Const(value=0)
+    # [删除] 2026-10-29 删除自反规则 `x - x → 0`：x 含 NaN/inf 时 x-x ≠ 0
+    #   （实测 simplify('ts_mean(CLOSE,20) - ts_mean(CLOSE,20)') 曾把 25 个 NaN
+    #   抹成 0），违反本函数"不改数值语义"的不变式。静态无法证明两操作数无非
+    #   有限值 ⇒ 只能整条删除（见 ast修复建议.md §A.7）。
     if name in BOOL_NAMES:
         flat: list = []
         for a in node.args:

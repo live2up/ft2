@@ -1176,6 +1176,57 @@ def ts_max(x, d):        return _ts_max_core(np.asarray(x, float), _validate_win
 def ts_min(x, d):        return _ts_min_core(np.asarray(x, float), _validate_window(d, 'ts_min'))
 def ts_median(x, d):     return _ts_median_core(np.asarray(x, float), _validate_window(d, 'ts_median'))
 
+# ── 缺失信息（2026-10-29 新增，ast修复建议.md §A.4）──
+# 目的：让"缺失信息可被搜索" —— 33 个 nan_policy=skip 的原语会把缺口拼成假值
+#   （D5：停牌前后被拼成"+15 的伪动量"），GP 目前被动吃假趋势。导出"窗口内有效
+#   值个数"与"某点是否缺失"后，搜索算法可以**显式学"缺了多久"**，把 D5 的隐性
+#   失真变成可表达的特征（而不是靠改 skip 的实现去砍正常缺采的可用性）。
+# [纪律] 判据一律 `isfinite`（含 ±inf）；**不得**输出 ffill/fillna 的填补值 ——
+#   本组原语只**统计**缺失，不消灭缺失。
+# [位置] 内核与包装相邻放在此处（而非模块二的 @njit 区）：本组只此两个原语，
+#   拆到两处会让"新增原语的完整语义"被切碎，收益不抵阅读成本。
+
+@njit(cache=True)
+def _ts_valid_count_core(x, d):
+    """窗口 [i-d+1, i] 内 isfinite 为真的元素个数（0..d）。"""
+    n = len(x)
+    r = np.zeros(n)
+    for i in range(n):
+        lo = i - d + 1
+        if lo < 0:
+            lo = 0
+        cnt = 0
+        for j in range(lo, i + 1):
+            if np.isfinite(x[j]):
+                cnt += 1
+        r[i] = cnt
+    return r
+
+
+def ts_valid_count(x, d):
+    """[新增] 2026-10-29 窗口内有效（isfinite）值个数 —— ast修复建议.md §A.4。
+
+    用途：让缺失信息可被搜索（GP 显式学"停牌越久越怎样"），配套 nan_policy=skip
+    的假值治理（见 core/declarations.py 的"原语 NaN 语义声明"段）。
+    输出：滚动窗口 [i-d+1, i] 内 `np.isfinite` 为真的元素数（0..d，float）。
+    **冷启动不强制 NaN**：前 d-1 根窗口未满，按"该根实际覆盖到的元素数"计数 ⇒
+    首根恒为 1.0（输入有限时）。这是刻意口径 —— 若冷启动给 NaN，GP 就无法用
+    "窗口还没攒满"与"窗口攒满但缺了 k 根"这两件事区分开。
+    """
+    return _ts_valid_count_core(np.asarray(x, float),
+                                _validate_window(d, 'ts_valid_count'))
+
+
+def is_missing(x):
+    """[新增] 2026-10-29 某点是否缺失（非有限）—— 输出 1.0/0.0（1D float）。
+
+    判据 `isfinite`：`NaN` 与 `±inf` 同为缺失（`isnan` 会漏掉 inf，见
+    ast修复建议.md §1.2/§A.8）。与 `ts_valid_count` 配对构成"缺失"维度的
+    两个可搜索特征。
+    """
+    x = np.asarray(x, float)
+    return (~np.isfinite(x)).astype(float)
+
 # ── 周期/差分 ──
 def ts_delta(x, d):
     d = _validate_window(d, 'ts_delta')
@@ -1975,8 +2026,20 @@ def _feature_rsi(close: np.ndarray, period: int = 14) -> np.ndarray:
     return (result - 50) / 50
 
 
+@segment_safe(ndata=3)
 def _feature_atr(high: np.ndarray, low: np.ndarray, close: np.ndarray, period: int = 14) -> np.ndarray:
-    """ATR - Wilder 平滑. talib 对齐. [impl] talib"""
+    """ATR - Wilder 平滑. talib 对齐. [impl] talib
+
+    [修复] 2026-10-29 D2 批次二（`ast修复建议.md` §2.1 B 档）：套 `@segment_safe(ndata=3)`
+      —— 中途缺口不再永久毒化。**这是有偏修复**（有状态原语分段重算会重新播种，
+      非精确解）。实测（缺口 5 天、缺口后第 30 根起相对残差，20 seed × GBM 正价格，
+      `tmp/batch2_residual_gbm.py`）：p50 = 0.52%(σ=1%/日 指数级) / 1.29%(2% 个股级)
+      / 2.13%(4% 高波)，max = 0.98% / 3.36% / 7.93% —— 与文档记的 1.937% 同量级
+      （文档是单次抽样，本实现的多 seed 分布更悲观些）。
+      取舍：永久 NaN（缺口起整段死，覆盖率损失被放大 ~80 倍）vs 有偏值（缺口后
+      13 根冷启动 + thereafter <1~8% 的相对偏差）—— 按 §2.1 拍板取后者，偏差上限
+      写进回归 `test_batch2_atr_natr_segment_residual_bounded`。
+    """
     h, l, c = np.asarray(high, float), np.asarray(low, float), np.asarray(close, float)
     return talib.ATR(h, l, c, timeperiod=period)
 
@@ -2242,7 +2305,18 @@ def _feature_tsf(close: np.ndarray, period: int = 20) -> np.ndarray:
 
 
 def _feature_kama(close: np.ndarray, period: int = 30) -> np.ndarray:
-    """KAMA - 卡夫曼自适应移动平均. talib 对齐. [impl] talib"""
+    """KAMA - 卡夫曼自适应移动平均. talib 对齐. [impl] talib
+
+    [挂起] 2026-10-29 批次二（`ast修复建议.md` §2.1 B 档）：**本次不加** `@segment_safe`，
+      仍留在 `KNOWN_D2_POISON`（缺口起永久 NaN）。原因 = 实测偏差**远超**文档值：
+      文档记 30 天后残差 0.054%，而多 seed × GBM 正价格实测（缺口 5 天、缺口后第 30
+      根起相对残差）p50 = 1.06%(σ=1%/日) / 2.10%(2%) / 4.09%(4%)，max = 3.39% / 6.71%
+      / 13.15%，即 **20~250 倍于文档值**，且稳定地约为 `atr` 的 2 倍。KAMA 的自适应
+      平滑系数在低效率比（横盘）时趋近 2/301，重启后的状态偏差衰减极慢 ⇒ 长段
+      "看起来正常的偏值"，正撞 §2.1 的"有偏值比永久 NaN 更危险"。
+      探针：`tmp/batch2_residual_gbm.py` / `tmp/batch2_residual_sweep.py`。
+      要收下需用户拍板（或先做"状态接续"而非分段重播种的自实现）。
+    """
     c = np.asarray(close, float)
     return talib.KAMA(c, timeperiod=period)
 
@@ -2398,8 +2472,15 @@ def _feature_hv(close: np.ndarray, period: int = 20) -> np.ndarray:
     return _hv_core(rets, int(period))
 
 
+@segment_safe(ndata=3)
 def _feature_natr(high: np.ndarray, low: np.ndarray, close: np.ndarray, period: int = 14) -> np.ndarray:
-    """NATR - 归一化 ATR. talib 对齐. [impl] talib"""
+    """NATR - 归一化 ATR. talib 对齐. [impl] talib
+
+    [修复] 2026-10-29 D2 批次二（`ast修复建议.md` §2.1 B 档）：套 `@segment_safe(ndata=3)`
+      —— 中途缺口不再永久毒化。有偏修复，偏差与 `atr` **同源同量级**（natr = ATR/close，
+      分段重播种带来的 ATR 相对偏差原样保留）：实测 p50/max 与 `_feature_atr` 逐位相同
+      （见其 docstring）；文档记的 "natr 0.011%" 复现不出（那应是用了更短周期 5 的抽样）。
+    """
     h, l, c = np.asarray(high, float), np.asarray(low, float), np.asarray(close, float)
     return talib.NATR(h, l, c, timeperiod=period)
 

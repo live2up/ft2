@@ -403,8 +403,10 @@ def test_surgery_sites_param_sites_replace_simplify():
     assert v4.simplify(v4.parse_expression('CLOSE + VOLUME')) is not None
     s2 = v4.simplify(v4.parse_expression('(CLOSE * 1) + 0'))
     assert v4.expr_str(s2) == 'CLOSE', v4.expr_str(s2)
+    # [调整] 2026-10-29 自反规则 `x-x → 0` 已删除（x 含 NaN/inf 时 x-x ≠ 0，
+    #   违反 simplify 自身数值不变式；见 test_simplify_does_not_fold_x_minus_x）
     s3 = v4.simplify(v4.parse_expression('CLOSE - CLOSE'))
-    assert v4.expr_str(s3) == '0', v4.expr_str(s3)
+    assert v4.expr_str(s3) == 'CLOSE - CLOSE', v4.expr_str(s3)
 
 
 def test_simplify_idempotent_nesting_and_log_excluded():
@@ -441,6 +443,30 @@ def test_simplify_idempotent_nesting_and_log_excluded():
               'abs(ts_mean(CLOSE, 20))', 'abs(sign(CLOSE))'):
         t = v4.parse_expression(e)
         assert v4.same(v4.simplify(t), t), e
+
+
+def test_simplify_does_not_fold_x_minus_x():
+    """`x-x → 0` 规则已删除：x 含 NaN/inf 时 x-x ≠ 0（2026-10-29，ast修复建议.md §A.7）。
+
+    原规则的动机是"两语义一个 canonical_key"（去重），但它把非有限值静默抹成 0 ——
+    实测 `simplify('ts_mean(CLOSE,20) - ts_mean(CLOSE,20)')` 曾把 25 个 NaN 变 0，
+    而 gp/v53 的逻辑变异产物**统一过 simplify** ⇒ 静默改数值语义。
+    静态无法证明两操作数无非有限值 ⇒ 只能整条删除，不是"可证时适用"。
+    """
+    src = 'ts_mean(CLOSE, 20) - ts_mean(CLOSE, 20)'
+    raw = v4.parse_expression(src)
+    t = v4.simplify(raw)
+    assert v4.expr_str(t) != '0', 'x-x 仍被折叠成 0（NaN 会被抹掉）'
+    assert v4.same(t, raw), f'结构应原样保留: {v4.expr_str(t)}'
+    # 数值不变式：化简前后逐位一致，NaN 缺口位必须仍是 NaN
+    before = v4.eval_panel(raw, DATA2D, ranked=True)
+    after = v4.eval_panel(t, DATA2D, ranked=True)
+    assert _eq_nan(before, after), 'simplify 改变了数值语义'
+    x = np.full(40, 100.0)
+    x[10:35] = np.nan                   # 25 个 NaN（对齐 §A.7 实测口径）
+    sub = v4.parse_expression('CLOSE - CLOSE')
+    out = v4.eval_panel(v4.simplify(sub), {'CLOSE': x})
+    assert np.isnan(out).sum() == 25, f'NaN 被抹掉: {np.isnan(out).sum()}'
 
 
 def test_surgery_const_data_sites():
@@ -1293,9 +1319,94 @@ def test_dema_mid_nan_recovers():
     assert np.isfinite(out[230:]).all()
 
 
+# ============================================================
+# N. 批次二（`atr` / `natr` 套 @segment_safe，2026-10-29）
+# ============================================================
+# 背景（`ast修复建议.md` §2.1 B 档）：这两个是 talib 有状态原语，中途缺口后**永久
+# NaN**（缺口起整段死）。修法 = 分段重算，**代价是有偏**（分段重启会重新播种）。
+# 本组锁三件事：① 干净数据逐位不变 ② 缺口位 NaN + 缺口后恢复 ③ 偏差有上限。
+
+def test_batch2_clean_data_bitwise_identical():
+    """干净数据必须与 talib **逐位一致**（分段重算是纯异常路径修复）。"""
+    import talib
+    from utils.ast.core.functions import _feature_atr, _feature_natr
+    rng = np.random.default_rng(3)
+    c = 100.0 * np.exp(np.cumsum(rng.normal(0, 0.01, 500)))
+    h, l = c * 1.01, c * 0.99
+    for p in (5, 14):
+        for got, ref in ((_feature_atr(h, l, c, p), talib.ATR(h, l, c, timeperiod=p)),
+                         (_feature_natr(h, l, c, p), talib.NATR(h, l, c, timeperiod=p))):
+            assert np.array_equal(np.isnan(got), np.isnan(ref))
+            m = np.isfinite(ref)
+            assert np.array_equal(got[m], ref[m]), f'period={p} 干净数据不是逐位一致'
+
+
+def test_batch2_atr_natr_segment_residual_bounded():
+    """中途 5 天缺口：缺口位 NaN、之后恢复，且偏差**有上限**（有偏修复的红线）。
+
+    实测口径（`tmp/batch2_residual_gbm.py`，20 seed × GBM 正价格）：缺口后第 30 根起
+    的相对残差 p50 = 0.52%(σ=1%/日) / 1.29%(2%) / 2.13%(4%)，max = 0.98% / 3.36% / 7.93%。
+    本用例钉 **σ=1%/日（指数级波动）下 max_rel < 2%**（实测 0.98%，2 倍余量）——
+    若将来有人把 `@segment_safe` 换成"状态接续"式实现，偏差应变小，此闸不会误红。
+    """
+    from utils.ast.core.functions import _feature_atr, _feature_natr
+    rng = np.random.default_rng(11)
+    n, g0, gl = 600, 300, 5
+    c = 100.0 * np.exp(np.cumsum(rng.normal(0, 0.01, n)))
+    h, l = c * 1.01, c * 0.99
+    for name, fn in (('atr', _feature_atr), ('natr', _feature_natr)):
+        clean = fn(h, l, c, 14)
+        c2, h2, l2 = c.copy(), h.copy(), l.copy()
+        for a in (c2, h2, l2):
+            a[g0:g0 + gl] = np.nan
+        dirty = fn(h2, l2, c2, 14)
+        assert np.isnan(dirty[g0:g0 + gl]).all(), f'{name} 缺口位必须留 NaN'
+        tail = dirty[g0 + gl:]
+        assert np.isfinite(tail).mean() > 0.95, f'{name} 缺口后未恢复: {tail.mean()}'
+        t0 = g0 + gl + 30
+        m = np.isfinite(clean[t0:]) & np.isfinite(dirty[t0:])
+        rel = np.abs(dirty[t0:][m] - clean[t0:][m]) / np.abs(clean[t0:][m])
+        assert rel.max() < 0.02, f'{name} 分段重算偏差超上限: {rel.max():.4%}'
+
+
+# ============================================================
+# M. 缺失信息原语（`ts_valid_count` / `is_missing`，2026-10-29）
+# ============================================================
+# 背景（`ast修复建议.md` §A.4 / D5）：33 个 nan_policy=skip 的原语会把缺口拼成
+# **假趋势**（停牌跳空场景实测：价格横盘 Δ5≈±1，而"20 日均值的 5 日动量"连续
+# 报 +15），且 evaluator 的全局面板覆盖率闸挡不住。治理方向不是把 skip 改成分段
+# 重算（会砍掉正常缺采的可用性），而是**让缺失信息可被搜索**：GP 显式拿到
+# "窗口内还剩几个有效值"与"某点是否缺失"，自己学"缺多久"。判据一律 isfinite。
+
+def test_ts_valid_count_and_is_missing():
+    """缺失信息两个原语的数值口径（含 ±inf 与冷启动口径）。"""
+    x = np.array([1.0, 2.0, np.nan, 4.0, 5.0, 6.0]).reshape(-1, 1)
+    out = v4.eval_panel(v4.parse_expression('ts_valid_count(CLOSE,3)'),
+                        {'CLOSE': x})[:, 0]
+    # 窗口 [i-2, i]：i=2 覆盖 {1,2,NaN} → 2；i=3 覆盖 {2,NaN,4} → 2；i=5 → 3
+    assert out[2] == 2.0 and out[3] == 2.0 and out[5] == 3.0, out
+    # 冷启动按"实际覆盖元素数"计数（不强制 NaN）：首根恒 1
+    assert out[0] == 1.0 and out[1] == 2.0, out
+    miss = v4.eval_panel(v4.parse_expression('is_missing(CLOSE)'),
+                         {'CLOSE': x})[:, 0]
+    assert miss[2] == 1.0 and miss[0] == 0.0, miss
+    # 判据是 isfinite：±inf 与 NaN 同为缺失（用 isnan 会漏掉 inf）
+    y = np.array([1.0, np.inf, -np.inf, np.nan, 5.0])
+    assert list(v4.eval_panel(v4.parse_expression('is_missing(CLOSE)'),
+                              {'CLOSE': y})) == [0.0, 1.0, 1.0, 1.0, 0.0]
+    assert list(v4.eval_panel(v4.parse_expression('ts_valid_count(CLOSE,2)'),
+                              {'CLOSE': y})) == [1.0, 1.0, 0.0, 0.0, 1.0]
+    # 两个原语都**不填补**：缺失位不留任何伪造值（is_missing 输出 0/1 是判定，不是填补）
+    assert v4.eval_panel(v4.parse_expression('is_missing(CLOSE)'),
+                         {'CLOSE': np.array([np.nan, np.nan])}).tolist() == [1.0, 1.0]
+
+
 #: D2 修复后仍无法恢复的原语（talib 黑盒有状态类）—— 白名单**只减不增**。
-#: 批次二（`kama/natr/atr` 分段重算）与批次三（`rsi/macd/adx` 自实现）落地时逐步删除。
-KNOWN_D2_POISON = frozenset({'rsi', 'macd', 'adx', 'atr', 'natr', 'kama',
+#: [更新] 2026-10-29 批次二：`atr` / `natr` 已套 `@segment_safe(ndata=3)`（有偏修复，
+#:   残差上限见 `test_batch2_atr_natr_segment_residual_bounded`）⇒ 移出白名单。
+#:   `kama` **仍在**（实测偏差 20~250 倍于文档值，未收下，待拍板）。
+#: 批次三（`rsi/macd/adx` 自实现）落地时继续删。
+KNOWN_D2_POISON = frozenset({'rsi', 'macd', 'adx', 'kama',
                              'granger_f', 'transfer_entropy'})
 
 
@@ -1352,6 +1463,77 @@ def test_all_primitives_no_permanent_poison():
     assert not bad, (
         f'以下原语中途 1 个 NaN 后未恢复（若属已知 talib 黑盒，登记进 '
         f'KNOWN_D2_POISON 并说明理由）: {bad}')
+
+
+def test_all_primitives_declare_nan_policy():
+    """每个已注册原语必须声明 `nan_policy`（新增原语不登记即红）—— ast修复建议.md A.4。
+
+    [新增] 2026-10-29：把"这个原语如何处置自己的 NaN"从**测试侧白名单**搬成
+    **声明侧事实**（`core/declarations.py` 每条声明带 `nan_policy`），v3/v4 同读。
+    完备性守卫的意义 = 新增原语必须显式表态（默认值会掩盖"忘了想"）。
+    """
+    from utils.ast.core.declarations import DECLARATIONS
+    VALID = {'elementwise', 'recursive', 'segment', 'skip', 'poison'}
+    missing = [n for n, d in DECLARATIONS.items() if 'nan_policy' not in d]
+    assert not missing, f'未声明 nan_policy: {sorted(missing)}'
+    bad = [(n, d.get('nan_policy')) for n, d in DECLARATIONS.items()
+           if d.get('nan_policy') not in VALID]
+    assert not bad, f'nan_policy 值非法: {bad}'
+    # 声明侧毒名单与测试侧白名单必须同源（防两处漂移；批次二/三收敛时一起改）
+    declared_poison = {n for n, d in DECLARATIONS.items()
+                       if d.get('nan_policy') == 'poison'}
+    assert declared_poison == set(KNOWN_D2_POISON), (
+        'nan_policy=poison 与 KNOWN_D2_POISON 不一致: '
+        f'仅在声明侧 {sorted(declared_poison - set(KNOWN_D2_POISON))} / '
+        f'仅在测试侧 {sorted(set(KNOWN_D2_POISON) - declared_poison)}')
+
+
+# ============================================================
+# O. L1 入口闸（`core/data_checks.py`，2026-10-29；**默认不启用**）
+# ============================================================
+# 背景（`ast修复建议.md` §A.5）：入口侧对"中途断一段又续上"完全静默，而这类缺口
+# 要么让原语永久死（D2）、要么被 skip 类拼成假值（D5）。本组锁纯函数口径；
+# 闸函数是 **opt-in**，不塞进 normalize_data_keys（那会打崩现有正常流程）。
+
+def test_count_interior_nonfinite_five_shapes():
+    """五种形态：无缺失 / 前导 / 尾部 / 中途（含 ±inf）/ 全缺失。"""
+    from utils.ast.core.data_checks import count_interior_nonfinite as cnt
+    ok = np.arange(10.0)
+    assert cnt(ok) == 0                                  # 无缺失
+    lead = ok.copy(); lead[:3] = np.nan
+    assert cnt(lead) == 0                                # 前导（上市前）
+    tail = ok.copy(); tail[-3:] = np.nan
+    assert cnt(tail) == 0                                # 尾部（退市）
+    mid = ok.copy(); mid[4:6] = np.nan
+    assert cnt(mid) == 2                                 # 中途缺口
+    inf = ok.copy(); inf[5] = np.inf; inf[6] = -np.inf
+    assert cnt(inf) == 2                                 # ±inf 同计（不是 isnan）
+    assert cnt(np.full(8, np.nan)) == 0                  # 全缺失：没有"中途"
+    # 首/末都有效 ⇒ 中间的全数上，包括紧邻首尾的位置
+    assert cnt(np.array([1.0, np.nan, np.nan, 4.0])) == 2
+
+
+def test_check_interior_nonfinite_is_optin_and_reports():
+    """闸函数：默认 raise 且能只取报告；2D 面板按列取最大值。"""
+    from utils.ast.core.data_checks import (InteriorGapError,
+                                            check_interior_nonfinite)
+    clean = {'CLOSE': np.linspace(1, 10, 10)}
+    assert check_interior_nonfinite(clean) == ({}, {'CLOSE': 0})
+    dirty = {'CLOSE': np.array([1.0, np.nan, 3.0]), 'VOLUME': np.ones(3)}
+    try:
+        check_interior_nonfinite(dirty)
+    except InteriorGapError as e:
+        assert 'CLOSE=1' in str(e)
+    else:
+        raise AssertionError('超过阈值未抛 InteriorGapError')
+    # 只取报告（研究/回测入口的宽容用法）：不抛、给出逐键计数
+    bad, report = check_interior_nonfinite(dirty, raise_on_gap=False)
+    assert bad == {'CLOSE': 1} and report['VOLUME'] == 0
+    # 2D 面板：某列中途缺 2 个 ⇒ 该键计 2（按列取最大）
+    panel = np.tile(np.arange(6.0), (2, 1)).T
+    panel[2:4, 1] = np.nan
+    _, rep = check_interior_nonfinite({'CLOSE': panel}, raise_on_gap=False)
+    assert rep['CLOSE'] == 2
 
 
 # ============================================================
