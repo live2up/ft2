@@ -1531,7 +1531,7 @@ def _exp_percentile_core(x, p, min_p):
 # ═══════════════════════════════════════════════════════════════
 # numpy pairwise 求和的位一致复刻 (Phase 1b)
 # ═══════════════════════════════════════════════════════════════
-# [核实] 2026-09-30 实测判定 (tmp/probe_npsum_order.py, numpy 2.5.2):
+# [核实] 2026-09-30 实测判定 (numpy 2.5.2；一次性探针，不入库):
 #   · np.mean      == pairwise_sum(x) / n            → 19/19 逐位一致
 #     (对照组 sequential 仅 7/19 巧合命中, n<8 时两者本就同序)
 #   · np.std(ddof=1) == sqrt(pairwise_sum((x-mean)^2) / (n-1))  → 18/18 逐位一致
@@ -2032,10 +2032,11 @@ def _feature_atr(high: np.ndarray, low: np.ndarray, close: np.ndarray, period: i
 
     [修复] 2026-10-29 D2 批次二（`ast修复建议.md` §2.1 B 档）：套 `@segment_safe(ndata=3)`
       —— 中途缺口不再永久毒化。**这是有偏修复**（有状态原语分段重算会重新播种，
-      非精确解）。实测（缺口 5 天、缺口后第 30 根起相对残差，20 seed × GBM 正价格，
-      `tmp/batch2_residual_gbm.py`）：p50 = 0.52%(σ=1%/日 指数级) / 1.29%(2% 个股级)
+      非精确解）。实测（缺口 5 天、缺口后第 30 根起相对残差，20 seed × GBM 正价格）：
+      p50 = 0.52%(σ=1%/日 指数级) / 1.29%(2% 个股级)
       / 2.13%(4% 高波)，max = 0.98% / 3.36% / 7.93% —— 与文档记的 1.937% 同量级
-      （文档是单次抽样，本实现的多 seed 分布更悲观些）。
+      （文档是单次抽样，本实现的多 seed 分布更悲观些）。探针为一次性脚本、不入库；
+      结论已固化为本 docstring + 回归 `test_batch2_atr_natr_segment_residual_bounded`。
       取舍：永久 NaN（缺口起整段死，覆盖率损失被放大 ~80 倍）vs 有偏值（缺口后
       13 根冷启动 + thereafter <1~8% 的相对偏差）—— 按 §2.1 拍板取后者，偏差上限
       写进回归 `test_batch2_atr_natr_segment_residual_bounded`。
@@ -2314,8 +2315,9 @@ def _feature_kama(close: np.ndarray, period: int = 30) -> np.ndarray:
       / 13.15%，即 **20~250 倍于文档值**，且稳定地约为 `atr` 的 2 倍。KAMA 的自适应
       平滑系数在低效率比（横盘）时趋近 2/301，重启后的状态偏差衰减极慢 ⇒ 长段
       "看起来正常的偏值"，正撞 §2.1 的"有偏值比永久 NaN 更危险"。
-      探针：`tmp/batch2_residual_gbm.py` / `tmp/batch2_residual_sweep.py`。
-      要收下需用户拍板（或先做"状态接续"而非分段重播种的自实现）。
+      [决定 2026-10-29] 用户拍板**不收**（维持 poison）：探针为一次性脚本、不入库，
+      结论已固化于本 docstring。根治需"状态接续"型自实现（先接续再分段，偏差可降到
+      接近 0，工作量同批次三），等真实需求再做。
     """
     c = np.asarray(close, float)
     return talib.KAMA(c, timeperiod=period)

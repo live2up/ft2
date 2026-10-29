@@ -20,7 +20,7 @@
 |:--|:--|:--|:--|
 | **D1** | 前导 NaN → 递归原语整段 NaN（含 ±inf） | 原语对自己前导缺失处置不合理 | ✅ **已修**（startIdx 前移；62/62 指标全活） |
 | **D2** | **中途 NaN → 该原语从此永久 NaN** | 原语对自己缺口处置不合理 | ✅ **批次一已修 8 个**；剩 6 个见 §0.2 |
-| **D5** | **跳过式窗口把缺口拼成假趋势**（33 个原语被"吃掉"后产假值，非"死"而是"假活"） | 原语对自己缺口处置不合理（最隐蔽） | ⚠️ **已登记、待决策**（§A.4） |
+| **D5** | **跳过式窗口把缺口拼成假趋势**（45 个原语被"吃掉"后产假值，非"死"而是"假活"；含"缺口当根 NaN 但缺口后每根用不完整窗口算假值"的 hybrid 子类） | 原语对自己缺口处置不合理（最隐蔽） | ⚠️ **已登记、待决策**（§A.4） |
 | **D3** | 缺 `expanding_sum` | 能力缺口（非 NaN） | 待办 |
 | **D4** | 22 个原语不适配面板 VM | 纯速度（数值等价） | 不修 |
 | **P1** | `simplify` 的 `x - x → 0` 抹掉 NaN，违反自身数值不变式 | 手术层缺陷（真 bug） | ⚠️ 待修（§A.7） |
@@ -34,11 +34,11 @@
 | **`elementwise`** 逐元素 | — | 输入缺 → 输出缺（含 ±d 根），其余不受影响 | ✅ 合理 | 不修 |
 | **`recursive`** 递归状态分离 | `ema dema wilder_smooth` | 缺口当根 NaN、状态冻结、下根即恢复 | ✅ 合理（D1/D2 已修） | 不修 |
 | **`segment`** 满窗 | 5 + 一批满窗族（`stddev var wma trima bb_width cci linearreg tsf ts_rank …`） | 缺口后留 `period-1` 根 NaN（信息论下界） | ✅ 合理（精确解） | 不修 |
-| **`skip`** 跳过式 ⚠️ | **33** | 用窗口内剩余有效值算完（分母=有效数）→ 停牌前后拼成假趋势 | ❌ **不合理** | 声明 `skip` + 让缺失可搜索（§A.4） |
+| **`skip`** 跳过式 ⚠️ | **45** | 用窗口内剩余有效值算完（分母=有效数）；hybrid 子类缺口当根 NaN 但缺口后每根仍出值 → 停牌前后拼成假趋势 | ❌ **不合理** | 声明 `skip` + 让缺失可搜索（§A.4） |
 | **`poison`** 永久毒 ⚠️ | **6** | 缺口起永久 NaN（talib break） | ❌ **不合理** | 批次二/三（§0.3） |
 
-**⇒ 93 个原语里，NaN 处置"不合理、该修"的仅 `skip`(33) + `poison`(6) = 39 个；其余全合理。**
-**"一味处理 NaN"会误伤 elementwise/recursive/segment 共 44 个合理原语 + `cs_*`(6) + 诊断类(4)。**
+**⇒ 93 个原语里，NaN 处置"不合理、该修"的 `skip`(45) + `poison`(6) = 51 个；其余全合理。**（现行 `nan_policy` 分布：skip 45 · elementwise 30 · segment 11 · recursive 3 · poison 6）
+**"一味处理 NaN"会误伤 `elementwise/recursive/segment` 共 44 个合理原语。**
 
 完整逐类名单见 `astv4Nan合理性分析.md`；总表复述于本文 §A.1。
 
@@ -183,21 +183,21 @@ OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 python -m pytest utils/ast/v4/regressio
 
 # 附录 A：实测证据与分档勘误
 
-## A.1 93 原语 NaN 行为全表（2026-10-29 探针实测）
+## A.1 95 条声明 NaN 行为全表（以 `core/declarations.py` 现行 `nan_policy` 为准）
 
-> 方法：合成 300 根 `N(100,1)` 随机游走；第 150 根注入 1 个 NaN；看缺口当根是否 finite + 尾部 200 根有效比例（对比干净基线）。
-> 脚本 `tmp/nan_probe.py`；明细 `astv4Nan合理性分析.md`。
+> 方法：合成 300 根 `N(100,1)` 随机游走；第 150 根注入 1 个 NaN；判据 = 缺口当根是否 finite **或** 缺口后 d 根是否有出值（hybrid 判据，见 `astv4Nan合理性分析.md` §附录）。
+> 脚本 `tmp/nan_probe.py`（旧单点版）；明细 `astv4Nan合理性分析.md`。
 
-| 类别 | 数量 | 名单（摘要） |
+| 类别 | 数量 | 名单（权威） |
 |:--|--:|:--|
-| `poison` | **6** | `adx atr kama macd natr rsi`（与 `KNOWN_D2_POISON` 完全一致） |
-| `skip` ⚠️ | **33** | `amt_ratio atr_sma expanding_* hv persist reg_* ts_argmax/argmin/autocorr/corr/cov/decay_linear/delay/hump/kurt/max/mean/median/min/product/quantile/skew/std/step/sum variance_ratio vol_ratio` |
+| `poison` | **6** | `adx granger_f kama macd rsi transfer_entropy`（`atr/natr` 已批次二移出、`kama` 因偏差挂起保留） |
+| `skip` ⚠️ | **45** | `amt_ratio atr_sma expanding_mean/median/percentile/std hurst hv mutual_info pacf persist reg_intercept/predict/resid/rsq/slope ts_argmax/argmin/autocorr/av_diff/corr/cov/decay_linear/hump/intercept/kurt/max/mean/median/min/predict/product/quantile/rank/resid/rsq/scale/skew/slope/std/step/sum/zscore variance_ratio vol_ratio` |
 | `recursive` | 3 | `ema dema wilder_smooth` |
-| `segment` | 一批 | `stddev var wma trima bb_width cci linearreg tsf` + `ts_rank ts_zscore ts_scale ts_av_diff ts_slope ts_resid ts_rsq ts_intercept ts_predict reg_resid reg_predict ts_ar_resid` |
-| `elementwise` | 一批 | `abs log exp sqrt p4 sin cos neg relu sign tanh sigmoid … ts_delta ts_roc`（缺口仅当根+±d） |
-| `cs_*`（需 2D） | 6 | `cs_rank cs_zscore cs_scale cs_normalize cs_quantile cs_winsorize`（喂 1D 报错，正常） |
-| 诊断类退化 | 4 | `granger_f hurst mutual_info transfer_entropy`（合成输入退化，非窗口 NaN） |
-| 宏（func=None） | 2 | `beta ts_var`（继承展开式） |
+| `segment` | **11** | `atr bb_width cci linearreg natr stddev trima ts_ar_resid tsf var wma` |
+| `elementwise` | **30** | `abs cos cs_* (6) exp gauss is_missing log logret max min neg p4 relu sigmoid sign signed_power sin softsign sqrt square_sigmoid tanh ts_delay ts_delta ts_roc ts_valid_count` |
+| 宏（func=None） | 2 | `beta ts_var`（继承展开式；在 `CALLABLES` 中，非 95 声明） |
+
+> **〔订正 2026-10-29〕** 旧表 `skip=33` 漏了 12 个 hybrid（缺口当根 NaN、缺口后仍出值），且把 `ts_rank/ts_zscore/ts_scale/ts_slope/ts_resid/ts_predict/ts_av_diff/ts_intercept/reg_*` 误列 segment。现按代码 5 类对齐。合计 skip45+elementwise30+segment11+recursive3+poison6 = 95。
 
 ## A.2 落地唯一正确写法：套在函数定义上（⚠ 关键勘误）
 
@@ -215,11 +215,13 @@ def _feature_bbwidth(close, period=20): ...
 # atr/natr 三数据位：@segment_safe(ndata=3)（装饰器工厂支持）
 ```
 
-## A.3 三分法勘误：实为 **6 档**，且 SKIP 是数量最大一档（35:5）
+## A.3 三分法勘误：实为 **5 档**（按 nan_policy），且 SKIP 是数量最大一档（45:5）
 
-**§2.1 的三分法（elementwise / 窗口类→segment / 递归）漏掉了 `skip` 档**，而它是数量最多的一档（33~34 个）。原"窗口类→分段重算"只覆盖 5 个 talib 窗口原语；**33+ 个自家 numba 窗口原语走的是"跳过式"（第三条约）**，在旧方案表里没有位置。**分段重算是少数派，不是窗口类的通用解。**
+**§2.1 的三分法（elementwise / 窗口类→segment / 递归）漏掉了 `skip` 档**，而它是数量最多的一档（**45 个**）。原"窗口类→分段重算"只覆盖极少数真满窗原语（segment 仅 11）；**45 个自家 numba 窗口原语走的是"跳过式"（缺口当根出值，或 hybrid：缺口后每根用不完整窗口出值）**，在旧方案表里没有位置。**分段重算是少数派，不是窗口类的通用解。**
 
-另：`cci/linearreg/tsf` 实测能恢复（tail 50/50），与同为 talib 的 `adx/atr/natr` 永久毒不同 ⇒ **"talib 黑盒 = 毒"不成立**，档位必须以实测行为定，不能按实现来源推。
+另：`cci/linearreg/tsf` 实测能恢复（tail 50/50），与同为 talib 的 `adx/natr` 永久毒不同 ⇒ **"talib 黑盒 = 毒"不成立**，档位必须以实测行为定，不能按实现来源推。
+
+> **〔二次订正 2026-10-29〕** 初版此处写"6 档"，实为 5 档 `nan_policy`（elementwise/skip/segment/recursive/poison）。旧"6 档"把 elementwise 与"满窗 leave-blank"拆算了，现统一按代码 5 类。skip 数也从 33/34 订正为 **45**（补入 hybrid）。
 
 ## A.4 D5：跳过式窗口把缺口拼成趋势（最隐蔽，该修）
 
@@ -250,7 +252,7 @@ def _feature_bbwidth(close, period=20): ...
 3. **evaluator 增加分标的覆盖率检查**（全局面板 50% 挡不住单标的整段停牌）。
 
 **明确不做**：
-- ❌ 不主张全库统一成"留空"（会砍掉 33+ 原语在正常数据缺采下的可用性；散点 NaN 下留空式恢复率仅 ~2.5%）；
+- ❌ 不主张全库统一成"留空"（会砍掉 45 个 skip 原语在正常数据缺采下的可用性；散点 NaN 下留空式恢复率仅 ~2.5%）；
 - ❌ 不改输出端 NaN（`fitness.compute` 收含 NaN 面板是正确行为，`fillna(0)` 会把"不交易"变"中性仓位"，倒退）。
 
 ## A.5 死区复测：**没有下降**，主体是"量纲下溢+散点"，不是 D2（2026-10-29）
@@ -320,9 +322,20 @@ rsi  macd  adx  atr  natr  kama     (talib 黑盒有状态，分段后有 1.9%~2
 
 ## A.10 开放问题（待用户拍板）
 
-1. **SKIP 33 个怎么处置**：走"声明 `skip` + 导出 `ts_valid_count` 让 GP 可学"（推荐，保留正常缺采可用性），还是逐个改分段重算（损可用性）？
-2. **POISON 6 个**：`atr/natr/kama` 的 ~1.9% 偏差可接受？`rsi/macd/adx` 有事件驱动需求才做？
-3. **是否立项 `nan_policy` 声明机制**（改 `core/declarations.py` + 完备性守卫，v3/v4 共享，需过兼容闸门）？
-4. **`simplify x-x→0`（P1）** 是否现在修？
+> **[已拍板 2026-10-29] 以下两项已有结论，不再挂起：**
+
+1. **`kama` 收不收 → 决定：不收，维持 `poison` 状态。**
+   理由：KAMA 自适应系数在低效率比时趋近 2/301，分段重启后状态偏差衰减极慢 ⇒ 长段"看起来正常的偏值"（实测 p50 为文档值 20 倍、max 达 250 倍，约 `atr` 的 2 倍）。按"有偏值比永久 NaN 更危险"的红线，**继续留在 `KNOWN_D2_POISON`**，`nan_policy` 保持 `poison`。
+   若要根治：改"状态接续"型自实现（先接续再分段，偏差可降到接近 0），属批次三性质的工作量，等真实需求再做。
+
+2. **`atr` 在个股波动（2%/日）下 max 4.09%（超任务书举例的 2.5%）→ 决定：接受。**
+   理由：属口径差 —— 文档 1.937% 是单次抽样、指数级波动；多 seed GBM 实测 **σ=1%/日 时 max 1.72%、0 根 >1%**（与文档同量级），随波动档位放大（σ=2%→4.09%、σ=4%→7.65%）符合预期。ATR 为波动率类原语，个股 2%/日属高波场景，4% 相对偏差对截面排名影响有限；替代方案"永久 NaN"的覆盖率损失被放大 ~80 倍，两害相权取有偏。**已接受，回归上限钉在 σ=1%/日 下 <2%。**
+
+> **以下仍待拍板：**
+
+3. **SKIP 45 个怎么处置**：走"声明 `skip` + 导出 `ts_valid_count` 让 GP 可学"（推荐，保留正常缺采可用性），还是逐个改分段重算（损可用性）？
+4. **`rsi/macd/adx`（批次三）**：是否有事件驱动需求？无则不做（性价比最差，4%~24% 持续偏差）。
+5. **是否立项 `nan_policy` 声明机制** —— ✅ **已落地**（codebuddy 2026-10-29，`core/declarations.py` 95 条全带 + 完备性守卫）。
+6. **`simplify x-x→0`（P1）** —— ✅ **已修**（2026-10-29，整条删除 + 回归锁定）。
 
 > 本文为修订稿，**未改任何代码**。涉及 `core/functions.py`、`core/declarations.py`、`v4/surgery.py` 的改动均属核心模块，按 AGENTS.md 红线须先讨论方案、过兼容闸门再动。
