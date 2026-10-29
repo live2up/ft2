@@ -8,3 +8,6 @@
 .codebuddy/*
 tmp/
 .commitmsg.txt
+
+# 对照基线的运行产物（脚本入库、产物不入库；见 tools/bench/README.md）
+tools/bench/output_*/
