@@ -1,5 +1,9 @@
 # CodeBuddy 任务提示词 — 删除 `fields_to_scope_spec`（AST v4 / search 适配层简化）
 
+> **[归档] 2026-10-29**：已归档至 `ft2/docs/archive/`（原位于 `ft2/` 根目录），归档目的 = 根目录清理。
+> 归档理由：任务书已执行完毕（删 `fields_to_scope_spec`，随后按方案 B 收尾，提交 `74ada96`）。
+> 检索提示：无代码按名引用。
+
 > **交给 CodeBuddy 的完整任务书。** 自包含，无需读其他对话。
 > 项目根：`D:\01-Doc\Quant\ft2`（Windows，pwsh）。Python：`D:\Programs\mamba\envs\py314\python.exe`。
 > 权威背景：`astv4简化思路.md`（v2 重写版）、`utils/search/规范架构.md` §8.3。

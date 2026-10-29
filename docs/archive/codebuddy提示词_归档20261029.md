@@ -1,5 +1,10 @@
 # CodeBuddy 任务提示词 — ft2 AST 原语 NaN 修复（批次 A+B+C+D+E）
 
+> **[归档] 2026-10-29**：已归档至 `ft2/docs/archive/`（原位于 `ft2/` 根目录），归档目的 = 根目录清理。
+> 归档理由：NaN 修复批次任务书（D1/D2/D5 + `nan_policy`）已执行完毕并入库。
+> 检索提示：无代码按名引用。
+> 现行口径：见 `ast修复建议_归档20261029.md` 条。
+
 > **交给 CodeBuddy 的完整任务书。** 自包含，无需读本对话。
 > 项目根：`D:\01-Doc\Quant\ft2`（Windows，pwsh）。Python：`D:\Programs\mamba\envs\py314\python.exe`。
 > 权威背景：`ast修复建议.md`（决议版）、`astv4Nan合理性分析.md`（93 原语实测）、`utils/ast/v4/AI.md`。

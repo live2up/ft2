@@ -1,5 +1,10 @@
 # CodeBuddy 任务提示词 — 方案 B：ActionConfig 删除平铺字段（收尾 + 修复半改状态）
 
+> **[归档] 2026-10-29**：已归档至 `ft2/docs/archive/`（原位于 `ft2/` 根目录），归档目的 = 根目录清理。
+> 归档理由：任务书已执行完毕（删 `_fields_to_weights` 与两个平铺字段，提交 `74ada96`），
+> 执行结果见该提交信息与 `utils/mcts/v3/regression_test.py` H 组。
+> 检索提示：无代码按名引用。
+
 > **交给 CodeBuddy 的完整任务书。** 自包含。
 > 项目根：`D:\01-Doc\Quant\ft2`（Windows，pwsh）。Python：`D:\Programs\mamba\envs\py314\python.exe`。
 > 背景文档：`astv4简化思路.md`、`utils/search/规范架构.md` §8.3。
