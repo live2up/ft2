@@ -120,9 +120,17 @@ class ActionConfig:
     seed: Optional[int] = None
 
     # ── 契约7 §8.3：范围声明（与 GP TreeGenConfig 同源；MCTS 只消费集合档）──
+    #   [删除] 2026-10-29 `category_weights` / `func_weights` 两个平铺字段：
+    #   它们是 `weights` 组语法的第二种写法（一语义两入口）。库内库外零真实消费
+    #   （grep 实测：只有本文件/测试/文档），MCTS 又只消费集合档、不消费权重 ⇒
+    #   整对删除，声明统一走 `weights=`。迁移：
+    #     category_weights={'trend':10}, func_weights={'trend':{'ema':3}}
+    #       ⇔ weights={'trend': ({'ema':3}, 10)}
+    #     func_weights={'ema':3,'dema':1}   ⇔ weights={'ema':3,'dema':1}
+    #     func_weights={'ema','dema'}       ⇔ weights={'ema':1,'dema':1}
+    #   （原"func_weights 分类必须 ⊆ category_weights"的严格校验随字段一并消失——
+    #     组语法里分类权重由 (成员, 权重) 自带，本就不存在该错误形态。）
     weights: Optional[object] = None
-    category_weights: Optional[object] = None
-    func_weights: Optional[object] = None
     var_allowlist: Optional[Set[str]] = None
 
     @classmethod
@@ -163,27 +171,33 @@ class ActionConfig:
             kw['seed'] = seed
         return cls(**kw)
 
+    # [删除] 2026-10-29 方案 B：`_fields_to_weights`（原 118 行）随
+    #   `category_weights` / `func_weights` 两个平铺字段一并删除。
+    #   理由：这两个字段是 `weights` 组语法的第二种写法（一语义两入口），
+    #   且 MCTS 只消费集合档、不消费权重 ⇒ 对 MCTS 无功能价值
+    #   （库内库外零真实使用，见字段定义处的 [删除] 注释）。
+    #   迁移：category_weights={'trend':10} + func_weights={'trend':{'ema':3}}
+    #        ⇔ weights={'trend': ({'ema':3}, 10)}；
+    #        func_weights={'ema':3,'dema':1} ⇔ weights={'ema':3,'dema':1}；
+    #        func_weights={'ema','dema'}     ⇔ weights={'ema':1,'dema':1}；
+    #        category_weights={'trend'}      ⇔ weights={'trend':1}。
+    #   详见 astv4简化思路.md 与 utils/search/规范架构.md §8.3。
+
     def __post_init__(self):
         # ── 契约7：范围声明 → 集合（MCTS 只消费集合档）──
-        #   显式之间冲突不静默：allowed_functions 与声明字段同时给 → 报错。
+        #   [调整] 2026-10-29 方案 B：`category_weights` / `func_weights` 已删除，
+        #   声明统一走 `weights=`（组语法，单入口）；"同一份声明两种写法互斥"
+        #   这条报错随之失去对象，一并删除。
         has_weights = bool(self.weights)
-        has_fields = bool(self.category_weights) or bool(self.func_weights)
-        if has_weights and has_fields:
+        if has_weights and self.allowed_functions:
             raise ValueError(
-                "同时声明了 weights 与 category_weights/func_weights——同一份声明的"
-                "两种写法互斥，请只用一个（推荐 weights，见契约7 §8.3）")
-        has_decl = has_weights or has_fields
-        if has_decl and self.allowed_functions:
-            raise ValueError(
-                "同时声明了 allowed_functions 与范围声明（weights / "
-                "category_weights / func_weights）——两套显式声明冲突，请二选一"
-                "（声明式写法会自动展平为集合）")
-        if has_decl:
+                "同时声明了 allowed_functions 与范围声明（weights）——"
+                "两套显式声明冲突，请二选一（声明式写法会自动展平为集合）")
+        if has_weights:
             # [调整] 2026-10-22 v3.5：范围解析 + 采样空间收敛到
             #   `SampleSpace.from_scope` 单入口；variables 必须在 resolve 前
             #   进入 ScopeSpec（否则只约束 facts、不裁函数池）。
             from utils.search.sampling import SampleSpace
-            from utils.search.scope import fields_to_scope_spec
             from utils.search.scope_adapter import v4_sources
             sources = v4_sources()
             eff_vars = self.var_allowlist or set(self.allowed_variables)
@@ -191,16 +205,8 @@ class ActionConfig:
                 raise ValueError(
                     "allowed_variables 不能为空（请显式指定，或用范围声明/"
                     "var_allowlist）")
-            if has_weights:
-                self._space = SampleSpace.from_scope(
-                    weights=self.weights, variables=eff_vars, sources=sources)
-            else:
-                spec = fields_to_scope_spec(
-                    category_weights=self.category_weights,
-                    func_weights=self.func_weights,
-                    variables=eff_vars, sources=sources)
-                self._space = SampleSpace.from_scope(
-                    scope=spec, variables=eff_vars, sources=sources)
+            self._space = SampleSpace.from_scope(
+                weights=self.weights, variables=eff_vars, sources=sources)
             self._facts = self._space.facts
             self._resolved = self._space.resolved   # 供报告/一致性核对（只读产物）
             self.allowed_functions = list(self._space.function_names)
@@ -224,7 +230,7 @@ class ActionConfig:
                              "var_allowlist）")
         if not self.allowed_functions:
             raise ValueError("allowed_functions 不能为空（请显式指定，或用 "
-                             "category_weights/func_weights 声明）")
+                             "weights 声明）")
         # 源头有序化（v2 2026-08-26 同修）：set 无序遍历依赖 PYTHONHASHSEED，
         # 统一 sorted list，从源头根治同 seed 不可复现。
         self.allowed_functions = sorted(self.allowed_functions)

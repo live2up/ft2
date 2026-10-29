@@ -192,8 +192,7 @@ from utils.search.keys import (canonical_key, subtree_keys,     # 键族统一�
                                structural_key, structural_subtree_keys)
 from utils.search.scope import (ScopeSpec, CategoryScope, PrimitiveScope,  # 范围链
                                 resolve_scope, weights_to_scope_spec,
-                                fields_to_scope_spec, narrow_by_variables,
-                                RegistrySources)
+                                narrow_by_variables, RegistrySources)
 from utils.search.scope_adapter import (v4_sources, v3_sources,           # 版本锚工厂
                                         default_scope_spec, to_flat_pool)
 

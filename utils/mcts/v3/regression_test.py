@@ -790,3 +790,37 @@ def test_g05_type_gate_const_in_data_slot():
     # ③ 算子豁免：__op_mul 不在注册表 ⇒ `CLOSE * 2` 放行
     children3, _ = _expand_with(lambda: parse_expression('CLOSE * 2'), ac)
     assert len(children3) >= 1
+
+
+# ============================================================
+# H 范围声明：一语义一入口（2026-10-29 方案 B：平铺字段已删除）
+# ============================================================
+
+def test_h01_weights_path_only_entry():
+    """方案 B（2026-10-29）：声明入口只有 weights 组语法；平铺字段已删除。
+
+    原 `test_h01_fields_path_equivalent_to_weights_path` 随
+    `ActionConfig.category_weights` / `func_weights` 删除而退役——不再存在两套
+    写法，也就无需等价性对照。本用例改为验证组语法本身在 MCTS ActionConfig 上
+    可用（覆盖分层 / 扁平单函数份额 / 集合档成员容器三种形态）。
+    """
+    cases = [
+        {'trend': ({'ema': 3, 'dema': 1}, 10)},   # 分层（原 category+func 组合）
+        {'ema': 3, 'dema': 1},                    # 扁平单函数份额（自动归属分类）
+        {'trend': ({'ema', 'dema'}, 1)},          # 集合档（成员容器 = 等权）
+    ]
+    for weights in cases:
+        ac = ActionConfig(weights=weights,
+                          allowed_variables=['CLOSE', 'HIGH', 'LOW'])
+        assert ac.allowed_functions, weights
+        assert 'ema' in ac.allowed_functions, weights
+
+
+def test_h02_flat_fields_removed():
+    """方案 B（2026-10-29）：`category_weights` / `func_weights` 已删除，
+    传任一旧字段应 TypeError（字段不存在），而不是被静默接受。
+    """
+    with pytest.raises(TypeError):
+        ActionConfig(allowed_variables=['CLOSE'], category_weights={'trend': 10})
+    with pytest.raises(TypeError):
+        ActionConfig(allowed_variables=['CLOSE'], func_weights={'ema': 3})

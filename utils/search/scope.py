@@ -24,7 +24,7 @@ from typing import (Any, Callable, Dict, FrozenSet, Iterable, List,
 __all__ = [
     'ScopeError', 'RegistrySources',
     'PrimitiveScope', 'CategoryScope', 'ScopeSpec', 'ResolvedScope',
-    'resolve_scope', 'fields_to_scope_spec', 'weights_to_scope_spec',
+    'resolve_scope', 'weights_to_scope_spec',
     'narrow_by_variables', 'variables_scope', 'describe_scope',
     'non_searchable_functions',
 ]
@@ -550,7 +550,10 @@ def resolve_scope(spec: ScopeSpec, *,
     )
 
 
-# ── 平铺字段声明（跨引擎公共语法，契约7 §8.3）──
+# ── 声明归一工具（组语法解析 / 变量声明共用，契约7 §8.3）──
+#   [调整] 2026-10-29：原段落标题为"平铺字段声明"——`fields_to_scope_spec` 与
+#   MCTS 的两个平铺字段已删除，本段只剩 `weights_to_scope_spec` / `variables_scope`
+#   共用的归一器（`_as_weight_map`）。
 
 def _as_weight_map(obj: Any, *, where: str, errors: List[str]) -> Dict[str, float]:
     """dict / set / list → {名字: 权重}（两档同构：dict 给权重，set/list 等权 1.0）。"""
@@ -600,119 +603,21 @@ def variables_scope(obj: Any, *,
     return out
 
 
-def fields_to_scope_spec(*, category_weights: Any = None, func_weights: Any = None,
-                         variables: Any = None,
-                         blacklist: Iterable[str] = (),
-                         sources: RegistrySources) -> ScopeSpec:
-    """平铺字段 → ScopeSpec（契约7 §8.3 公共声明语法，GP/MCTS 同构消费）。
-
-    两个字段的分工（"按分类给权重、按细分给权重"）：
-      category_weights : 分类间比例      {'volatility': 20} / {'volatility'}（集合档）
-      func_weights     : 分类内细分比例  {'volatility': {'natr': 3, 'atr': 1}}  分层
-                                        {'natr': 3, 'atr': 1}                  扁平（自动归属）
-                                        {'natr', 'atr'}                        扁平集合档
-      variables        : 变量闭集        {'HIGH', 'LOW'} / ['HIGH'] / {'HIGH': 1.0}
-
-    [分类名表] 8 个场景分类（2026-09-14 起，旧技术分类名已作废）：
-      trend / momentum / volatility / location / relation / stats / math
-      / cross_section（详见 utils/ast/v2/registry.py 顶部注释与迁移对照）
-
-    [与 weights_to_scope_spec 的关系] 本函数是"分字段"写法（历史主入口，
-      继续支持）；`weights_to_scope_spec` 是统一超集（支持自定义组与混写）。
-
-    规则（与 resolve_scope 配套，任一步失败即报错不回退）：
-      · **显式声明才使用**：未列出的分类 = 0；某分类给了细分 → 该类只用列出的原语
-      · 分类层与细分层同时给：分类间比例以 category_weights 为准（func_weights
-        的分类必须 ⊆ category_weights，否则报错——两个显式之间不静默裁决）
-      · 只给 func_weights：分类权重 = 组内权重和（扁平式语义）
-      · 全空 → 返回空 ScopeSpec（调用方决定是否回退默认池）
-    """
-    registry = sources.func_registry
-    valid_cats = frozenset(sources.valid_categories)
-    errors: List[str] = []
-
-    # ── ① 分类层 ──
-    cat_w = _as_weight_map(category_weights, where='category_weights', errors=errors)
-    for c in list(cat_w):
-        if c not in valid_cats:
-            errors.append(f"未注册分类: {c}（category_weights；合法: {sorted(valid_cats)}）")
-            del cat_w[c]
-        elif cat_w[c] < 0:
-            errors.append(f"分类权重必须为非负数: {c}={cat_w[c]}")
-
-    # ── ② 细分层（分层 + 扁平自动合并到 {分类: {原语: 权重}}）──
-    prim: Dict[str, Dict[str, float]] = {}
-    if func_weights is not None:
-        if isinstance(func_weights, Mapping):
-            items = list(func_weights.items())
-        else:                       # set/list = 扁平集合档
-            items = [(k, 1.0) for k in func_weights]
-        for key, val in items:
-            k = str(key)
-            if k in valid_cats:
-                # 分层：内层必须是 dict/set/list（类内原语）
-                if isinstance(val, (int, float)) and not isinstance(val, bool):
-                    errors.append(
-                        f"func_weights['{k}'] 是数字 {val!r}：分类权重请写进 "
-                        f"category_weights，类内原语请用 dict/set 声明")
-                    continue
-                inner = _as_weight_map(val, where=f"func_weights['{k}']", errors=errors)
-                bucket = prim.setdefault(k, {})
-                for fname, w in inner.items():
-                    fl = fname.lower()
-                    if fl in bucket:
-                        errors.append(f"原语 {fname} 在 func_weights 中重复声明（分类 {k}）")
-                    bucket[fl] = w
-            else:
-                # 扁平：值必须是数字（或集合档 1.0）
-                if isinstance(val, bool) or not isinstance(val, (int, float)):
-                    errors.append(f"未注册分类: {k}（func_weights；合法: {sorted(valid_cats)}）")
-                    continue
-                fspec = registry.get(k.lower())
-                if fspec is None:
-                    errors.append(f"未注册原语: {k}（func_weights；请检查拼写）")
-                    continue
-                cat = getattr(fspec, 'category', None) or 'math'  # 兜底同 ①a 注释
-                if cat not in valid_cats:
-                    errors.append(f"原语 {k} 的分类 {cat} 非法")
-                    continue
-                bucket = prim.setdefault(cat, {})
-                if k.lower() in bucket:
-                    errors.append(f"原语 {k} 在 func_weights 中重复声明")
-                bucket[k.lower()] = float(val)
-
-    # ── ③ 合并：分类权重来源（显式分类层优先；否则组内权重和）──
-    categories: Dict[str, CategoryScope] = {}
-    if cat_w:
-        for c in prim:
-            if c not in cat_w:
-                errors.append(
-                    f"func_weights 含分类 {c}，但 category_weights 未声明它"
-                    f"——请补上该分类权重，或把它从 func_weights 移除")
-        for c, w in cat_w.items():
-            ps = PrimitiveScope(prim[c]) if prim.get(c) else None
-            categories[c] = CategoryScope(weight=w, primitives=ps)
-    else:
-        for c, fmap in prim.items():
-            categories[c] = CategoryScope(weight=sum(fmap.values()),
-                                          primitives=PrimitiveScope(fmap))
-
-    # ── ④ 变量归一 + 注册校验（与前三步共用一轮错误汇总；唯一实现在 variables_scope）──
-    var_scope: Optional[PrimitiveScope] = None
-    if isinstance(variables, PrimitiveScope):
-        var_scope = variables
-    elif variables is not None:
-        try:
-            var_scope = variables_scope(variables,
-                                        is_valid_var=sources.is_valid_var)
-        except ScopeError as e:
-            errors.append(str(e))
-
-    if errors:
-        raise ScopeError("范围声明失败（共 %d 项）：\n  - %s"
-                         % (len(errors), "\n  - ".join(errors)))
-    return ScopeSpec(categories=categories, variables=var_scope,
-                     blacklist=frozenset(blacklist))
+# [删除] 2026-10-29 `fields_to_scope_spec`（原 603-715 行，113 行）：它与
+#   `weights_to_scope_spec` 是同一语义的两个声明入口（一语义一入口原则）；23 组用法实测
+#   解析产物 `by_category` / `primitive_weights` / `category_weights` 及最终候选集全等。
+#   唯一消费方是 MCTS 的平铺字段 `ActionConfig.category_weights` / `func_weights`——这两个
+#   字段本身已于同日（方案 B）一并删除，声明统一走 `weights=` 组语法。
+#   **迁移**：原
+#     fields_to_scope_spec(category_weights=C, func_weights=F, variables=V, blacklist=B)
+#   ⇔ 组语法
+#     weights_to_scope_spec(<组语法>, variables=V, blacklist=B)
+#   例：fields(category_weights={'trend': 10}, func_weights={'trend': {'ema': 3}})
+#     ⇔ weights({'trend': ({'ema': 3}, 10)})
+#     fields(func_weights={'natr': 3, 'atr': 1})            # 扁平（自动归属分类）
+#     ⇔ weights({'volatility': ({'natr': 3, 'atr': 1}, 4)})
+#   注意：旧函数"func_weights 的分类必须 ⊆ category_weights"的严格校验随字段删除而消解
+#   ——组语法里分类权重由 `(成员容器, 权重)` 自带，本就不存在该错误形态。
 
 
 def weights_to_scope_spec(groups: Any, *,
@@ -742,9 +647,11 @@ def weights_to_scope_spec(groups: Any, *,
       diagnostic                   任意                  **报错**（隔离标记不可搜索）
       其他形态                                            **报错**（一次列全）
 
-    [与 fields_to_scope_spec 的关系] 本函数是它的超集——额外支持"自定义组"
+    [历史] 原 `fields_to_scope_spec`（分字段写法：category_weights / func_weights）已于
+      2026-10-29 删除，本函数为唯一声明入口（一语义一入口）。它额外支持"自定义组"
       （跨分类、**组间可重叠**：同一函数属多组时概率天然相加）与"单函数份额
-      并入组"混写。两者同时使用由调用方报错（TreeGenConfig），不静默裁决。
+      并入组"混写；MCTS 侧对应的平铺字段 `ActionConfig.category_weights` /
+      `func_weights` 已于同日一并删除（方案 B），声明统一走本函数。
     """
     registry = sources.func_registry
     valid_cats = frozenset(sources.valid_categories) - _NON_SEARCHABLE_CATEGORIES
@@ -857,7 +764,7 @@ def narrow_by_variables(functions: Iterable[str],
     spec = ScopeSpec(primitives_flat=PrimitiveScope({f: 1.0 for f in funcs}),
                      variables=var_scope)
     # auto_narrow=True：候选来自"宽范围自动过滤"而非用户点名 → 变量冲突静默剔除
-    # （用户点名语义请用 fields_to_scope_spec + resolve_scope 默认档：冲突报错）
+    # （用户点名语义请用 weights_to_scope_spec + resolve_scope 默认档：冲突报错）
     resolved = resolve_scope(spec, sources=sources, auto_narrow=True)
     return resolved.flatten_functions(), dict(resolved.dropped)
 
