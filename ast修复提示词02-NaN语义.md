@@ -1,8 +1,20 @@
 # AST 修复提示词 #2 —— 冷启动 NaN 被下游当真实观测（`nan_to_num` 语义问题）
 
+> ## ✅ 第一批 P0 已完成（2026-11-12）
+>
+> **6 处 P0 已修复，验收全部通过**（`AI_zeshi_null/exp6/10-a-P0修复验收.py`）：
+> - §6.1 NaN 段不影响阈值：`nanmedian(含NaN) == median(去NaN)`，相对差 **0.000e+00** ✔
+> - §6.2 无 NaN 时新旧逐位一致 ✔（AI_tez / AI_tez2 均通过）
+> - 实际影响：TotalRet 阈值偏差 -4.7520%/翻转 21 天/ΔSR -0.024；Calmar -0.6177%/6 天/**+0.0027**
+>
+> **后续待办见** → `ast修复提示词03-第二批P0与声明修正.md`
+> （第二批 4 处残留 + `linearreg`/`tsf` 的 `nan_policy` 声明修正 + 回归白名单）
+>
+> ---
+>
 > **文档性质**：缺陷报告 + 修复规格（供 codebuddy 执行）
 > **提交日期**：2026-11-12
-> **修订日期**：**2026-11-12 v2**（按 `ast修复提示词02-NaN语义-勘误清单.md` 修订，见文末「修订记录」）
+> **修订日期**：**2026-11-12 v4**（按 `ast修复提示词02-NaN语义-勘误清单.md` 修订，见文末「修订记录」）
 > **前序**：`ast修复提示词.md`（`**` 底数钳位，已由 `433bd6d` 修复）
 > **取证脚本**：`AI_zeshi_null/exp6/07-a-NaN影响取证.py`（扩张口径）、
 >              `AI_zeshi_null/exp6/09-a-P0真实口径重测.py`（**全样本口径 = P0 代码真实口径**）
@@ -58,10 +70,14 @@ utils.ast.v4.eval_panel 输出: 总长 2775 | NaN 60
 
 | 优先级 | 位置 | 代码 | 路径 | 口径 |
 |---|---|---|---|---|
-| **P0 必改** | `AI_tez/shared/fitness_return.py:47-49` | `nan_to_num(panel,0)` → `np.median(fv)` | 1D 时序 | **全样本 median** |
-| **P0 必改** | `AI_tez2/shared/fitness_return.py:47-49` | 同上 | 1D 时序 | 全样本 median |
-| **P0 必改** | `AI_tez/exp12/03-a:66-68`、`03-b:65`、`05-a:75-76`、`05-b:45` | 同上（4 处） | 1D 时序 | 全样本 median |
-| **P0 必改** | `AI_tez2/exp6/11-c-historical-audit.py:72-73` | `nan_to_num(fv,0)` → `np.median(x)` | 1D 时序 | 全样本 median |
+| **P0 必改** ✅ | `AI_tez/shared/fitness_return.py:47-49` | `nan_to_num(panel,0)` → `np.median(fv)` | 1D 时序 | **全样本 median** |
+| **P0 必改** ✅ | `AI_tez2/shared/fitness_return.py:47-49` | 同上 | 1D 时序 | 全样本 median |
+| **P0 必改** ✅ | `AI_tez/exp12/03-a:66-68`、`03-b:65`、`05-a:75-76`、`05-b:45` | 同上（4 处） | 1D 时序 | 全样本 median |
+| **P0 必改** ✅ | `AI_tez2/exp6/11-c-historical-audit.py:72-73` | `nan_to_num(fv,0)` → `np.median(x)` | 1D 时序 | 全样本 median |
+| **P0 第二批** ⬜ | `AI_tez2/exp1/02-a:75`、`exp3/01-a:84`、`exp4/03-a:69`、`AI_tez/exp13/02-a:76` | 同上（4 处） | 1D 时序 | 全样本 median |
+
+> ✅ = 第一批已修复并验收通过（见文档头「完成状态」）；
+> ⬜ = 第二批待修，详见 `ast修复提示词03-第二批P0与声明修正.md`。
 | **P3 标注** | `ft2/signals/v5/expression.py:220` | `np.nan_to_num(result, nan=0.0, ...)` | **死代码** | — |
 | **P2 判口径** | `ft2/skills/ft2-factor/references/factor_search.py:88-90` | `fv = np.nan_to_num(fv, nan=0.0, ...)` | 2D 因子（模板） | **全样本 nanmean/nanstd** |
 | **P2 低** | `factor/v61/engine.py:119`、`factor/v6/engine.py:118` | `panel[code].reindex(...).fillna(0)` | 2D 选股 | 按单股时序 |
@@ -542,7 +558,7 @@ df['_rank'] = panel[code].reindex(df.index)      # 保持 NaN
 
 | 优先级 | 项 | 位置 | 理由 |
 |---|---|---|---|
-| **P0 必改** | 择时侧阈值 NaN 污染 | `AI_tez*/shared/fitness_return.py:47-49` 等 **6 处**（**全样本 median 口径**） | 实测阈值偏差 -4.75%/-0.62%，回测内翻转 21/6 天 |
+| **P0 必改** ✅ | 择时侧阈值 NaN 污染 | `AI_tez*/shared/fitness_return.py:47-49` 等 **6 处**（**全样本 median 口径**） | 实测阈值偏差 -4.75%/-0.62%，回测内翻转 21/6 天 —— **已完成并验收通过** |
 | **P2 判口径** | 技能模板占位 fitness | `skills/ft2-factor/references/factor_search.py:88-90` | 全样本 `nanmean/nanstd` 口径；无运行时消费者，非紧急 |
 | **P2 低** | 因子侧 `engine.py` 的 `fillna(0)` | `factor/v61:119`、`factor/v6:118` | top_n 正向选股 0/2755 天无影响；仅反向/多空需改 |
 | **P3 标注** | ~~P1~~ `signals/v5/expression.py:220` | 死代码（0 引用、未导出） | 补一句"政策锚点、勿改语义"即可 |
