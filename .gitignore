@@ -6,6 +6,9 @@
 .trae/*
 .codeartsdoer
 .codebuddy/*
+# [新增] 2026-11-13 IDE 私有配置目录（实测内容仅空 settings.json {}），
+#   与 .vscode/ .trae/ 同族，不入库
+.arts/
 tmp/
 .commitmsg.txt
 
