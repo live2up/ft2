@@ -1,13 +1,18 @@
 # AST 修复提示词 #3 —— 第二批 P0 + `nan_policy` 声明修正 + 第一批验收状态
 
-> ## ✅ END —— 全部完成（2026-11-13 第二轮审核阻塞已解除）
+> ## ✅ END —— 全部完成（2026-11-13 三轮复验 + 收尾卫生已清）
 >
 > **§2 的 8 处已全部改造完成**（`nan_aware` 开关，默认 `False`）；§3 已撤销、§4 无需施工；
 > **§1.4 闭环已收**；**§8 的 4 项审核待办已全部处理并复验通过**（见 §9.1）。
 >
-> **§9.2 的阻塞已解除**：`build_engine` 默认值**回滚为 `v52`**（未显式传参 → 明确报错，
-> 不再静默换引擎）；4 个历史脚本**显式切 `v53`** 且 tag 改 `gpv53`，
-> 历史 `gpv52` 产物**保留作对照**（`exp4/01-a` 仍读它）。
+> **§9.2 的阻塞已解除并实测复验**（§9.5）：`build_engine` 默认值**回滚为 `v52`**
+> （未显式传参 → **明确 ValueError**，不再静默换引擎）；4 个历史脚本**显式切 `v53`**
+> 且 tag 改 `gpv53`，历史 `gpv52` 产物**保留作对照**（`exp4/01-a` 仍读它，文件仍在）。
+>
+> **§9.3 收尾卫生已清**：`requirements.txt` 独立提交（`defae3f`，Python 3.15 适配，未混入 AST 线）；
+> `.arts/` 入 `.gitignore`（IDE 私有空配置）。
+>
+> > **本批无遗留项。** 三仓库（`ft2` / `AI_tez` / `AI_tez2` / `AI_zeshi_null`）工作区均已干净。
 >
 > | 审核项（§8） | 状态（第二轮复验） |
 > |---|---|
@@ -17,8 +22,8 @@
 > | §8.5 探针在 `ft2/tmp` 不可复现 | ✅ **已转正并入库**（`exp6/12-a`，实跑 8 处全 PASS） |
 > | §8.6 结论层滞后 WARN | ✅ **已补** —— AI_tez2 结论层加 2026-11-12 口径注记 |
 > | **§8 未列的第 5 缺陷**：`AI_tez2/shared` 整包不可导入 | ✅ **已修**（`355ae56`，v52 import → v53）<br>⚠️ **但引入 §9.2 的静默语义变更** |
-> | **§9.2** `build_engine` 默认 v52→v53 静默切换 | ✅ **已修** —— 默认回滚 v52（明确报错）+ 4 脚本显式 v53 + tag 改 gpv53 |
-> | **§9.3（新）** `ft2` 的 `requirements.txt` 未提交 | ⚠️ 次要 —— 建议独立提交 |
+> | **§9.2** `build_engine` 默认 v52→v53 静默切换 | ✅ **已修并实测复验通过**（§9.5）：默认回滚 v52（不传即明确 ValueError）+ 4 脚本显式 v53 + tag 改 gpv53 + 对照链未断 |
+> | **§9.3** `ft2` 的 `requirements.txt` 未提交 / `.arts/` 未忽略 | ✅ **已收尾** —— `requirements.txt` 独立提交 `defae3f`；`.arts/` 入 `.gitignore`（见 §9.3） |
 >
 > > 代码层面（8 处 `nan_aware` 实现）已通过**独立审核 4 项判据全 PASS**（§8.1），未改任何实现语义。
 > > 阻塞项不在 §2 代码，而在处理 `shared` 时**顺带的默认值变更**。
@@ -786,7 +791,7 @@ D:\01-Doc\Quant\ft2\tmp\verify_nan_aware_batch2.py
 
 ---
 
-## 9. 第二轮审核（2026-11-13 00:22，§8 四项待办处理后的复验）
+## 9. 第二/三轮审核（2026-11-13 00:22 与 06:25，§8 四项待办处理后的复验）
 
 > 审核方式同 §8：只跑代码。逐项复验 §8 的四项待办，并审查处理过程中**新增**的改动。
 
@@ -817,6 +822,8 @@ D:\01-Doc\Quant\ft2\tmp\verify_nan_aware_batch2.py
 >
 > **验证**：默认 `v52` → 明确 ValueError；显式 `v53` → `GPEngineV53` 可用；`py_compile` 全过。
 > **当日过程卡**：4 张已补（`AI_tez2/memory/2026-11-13/`），`mem_check` **FAIL 0**。
+>
+> **⬆️ 2026-11-13 06:25 第三轮独立复验：以上全部实测通过，详见 §9.5。**
 >
 > 以下为原问题描述与两个候选方案，保留作沿革。
 
@@ -866,30 +873,68 @@ def build_engine(data_dict, fitness, *, engine='v52', ...):
 > 现在 `exp1/01-a`、`exp2/01-a` 复跑会得到**标着 gpv52 的 v53 产物**，
 > 这正是提示词02 §4.5 反复强调要避免的"口径混用"。
 
-### 9.3 ⚠️ 新发现（次要）：`ft2` 仍在标 END 后留下未提交改动
+### 9.3 ✅ 已收尾：`ft2` 未提交改动已清理（2026-11-13 施工）
 
 ```
-ft2 git status:
-  M requirements.txt
-  ?? .arts/
+ft2 git status（2026-11-13 06:25 复验时）:
+  M requirements.txt      ← 未提交
+  ?? .arts/               ← 未被 .gitignore 忽略
 ```
 
-`requirements.txt` 的改动是**与 AST 修复无关**的依赖版本（scipy 分版本 + 新增 numba/llvmlite）。
-与"提示词03 收尾"混在一起会让 `a5dccbc`（标 END 的那次提交）的意图不纯。
+**两项已按建议独立处理，互不混淆**：
 
-**建议**：`requirements.txt` 单独提交，message 写清是 Python 3.15 适配，**不要**并入 AST 修复线。
-`.arts/` 若为产物，确认是否该进 `.gitignore`。
+| # | 动作 | 结果 |
+|---|---|---|
+| 1 | `requirements.txt` 独立提交（Python 3.15 适配，**未并入 AST 修复线**） | ✅ `defae3f` |
+| 2 | `.arts/` 加入 `.gitignore`（与 `.vscode/`、`.trae/`、`.qoder*` 同族 IDE 私有目录） | ✅ 见本节提交 |
 
-### 9.4 待办清单（给 IDE）
+`.arts/` 实测内容仅 `.arts/settings.json`（内容 `{}`，4 字节），纯 IDE 生成的空配置，确认应忽略。
 
-| 序 | 任务 | 依据 | 阻塞 END |
+`.gitignore` 的改动（带 `# [新增] 2026-11-13` 留痕注释）：
+
+```gitignore
+# [新增] 2026-11-13 IDE 私有配置目录（实测内容仅空 settings.json {}），
+#   与 .vscode/ .trae/ 同族，不入库
+.arts/
+```
+
+> 验证：`git check-ignore -v .arts .arts/settings.json` → 均命中 `.gitignore:11:.arts/`；
+> `git status` 中 `.arts/` 已消失。
+
+### 9.4 待办清单（给 IDE）—— 2026-11-13 全部完成
+
+| 序 | 任务 | 依据 | 最终状态 |
 |---|---|---|---|
-| 1 | 处理 `build_engine` 默认引擎 v52→v53 的静默变更（方案 A 或 B） | §9.2 | ✅ **已完成（A+B 组合）** |
-| 2 | `requirements.txt` 独立提交（Python 3.15 适配，勿并入 AST 线） | §9.3 | 否 |
-| 3 | 确认 `.arts/` 是否应入 `.gitignore` | §9.3 | 否 |
+| 1 | 处理 `build_engine` 默认引擎 v52→v53 的静默变更 | §9.2 | ✅ **已完成并实测通过**（详见 §9.5） |
+| 2 | `requirements.txt` 独立提交（Python 3.15 适配，勿并入 AST 线） | §9.3 | ✅ **已完成**（`defae3f`） |
+| 3 | `.arts/` 入 `.gitignore` | §9.3 | ✅ **已完成**（`git check-ignore` 验证通过） |
 
 > **实际采用方案 A+B 组合**：默认值回滚 v52（方案 A）+ 4 个脚本显式切 v53 并改 tag（方案 B）。
-> 阻塞已解除，本文档标 ✅ END。
+> 阻塞已解除，本文档标 ✅ END。**§9.3 的两项收尾卫生现已全部清干净。**
+
+
+### 9.5 ✅ §9.2 修复的实测复验（2026-11-13 06:25，`aafa953`）
+
+逐条跑代码验证，全部通过：
+
+| 验证项 | 命令/方式 | 实测结果 |
+|---|---|---|
+| 默认值已回滚 | `inspect.signature(build_engine).parameters['engine'].default` | **`'v52'`** ✅ |
+| 传退役引擎明确报错 | `_resolve_engine('v51')` / `('v52')` | 均 `ValueError: engine='v52' 已退役…请改用 'v53'` ✅ |
+| v53 可用 | `_resolve_engine('v53')` | `OK GPEngineV53` ✅ |
+| **默认路径真实行为** | `build_engine({}, None, population=10, generations=1)`（不传 engine） | **明确抛 ValueError**，不再静默跑 v53 ✅ |
+| 4 脚本已显式传参 | 读 `exp1/01-a`·`01-b`、`exp2/01-a`、`exp3/01-a` | 均 `engine='v53'` ✅ |
+| tag 已改 | 同上 | `exp1-01a-gpv53`、`exp1-01b-lambda08-gpv53`、`exp2-01a-gpv53`；`exp3-01a-{TARGET}`（原无 gpv52 字样，无需改）✅ |
+| **对照链未断** | `grep` 下游读取 | `exp4/01-a` 仍读 `exp1-01a-gpv52.json`，该文件**仍存在**（实测 `exp1/output/` 下）；`exp1-01a-gpv52.json`、`exp2-01a-gpv52.json` 均未覆盖 ✅ |
+| 语法 | `py_compile` 5 个文件 | 全通过 ✅ |
+| 过程卡 | `mem_check AI_tez2 --date 2026-11-13` | **FAIL 0 / WARN 0**，4 张当日卡齐全 ✅ |
+
+> **额外核查（排除误报）**：`grep build_engine(` 还命中 `exp7/13-a-价格变换基座.py:146/176`，
+> 但那是**本地函数 `_build_engine`**（直接构造 `GPEngineV53`，不走 `shared.build_engine`），
+> 非同一函数 ⇒ **不是遗漏，无需处理**。
+>
+> ⇒ **§9.2 阻塞完全解除，且未引入新问题。**
+
 
 
 ---
