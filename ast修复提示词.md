@@ -5,6 +5,26 @@
 > **缺陷等级**：**高**（静默算错，非报错；命中本仓库 `AGENTS.md`「禁用静默算错」红线）
 > **影响引擎**：`utils/ast/v3`（维护版）**与 `utils/ast/v4`（主力版）双双命中**
 > **取证脚本**：`D:\01-Doc\Quant\AI_zeshi_null\tmp\proof_pow_clamp.py`
+>
+> ## ✅ END —— 全部完成（2026-11-12，提交 `433bd6d`）
+>
+> **逐项验收（2026-11-12 复核）**：
+>
+> | 本文档要求 | 落地情况 |
+> |---|---|
+> | §4.2 新增版本中立 `safe_pow` | ✅ `utils/ast/core/numeric.py`（69 行，零引擎依赖，v3/v4 共用） |
+> | §4.3 ① `v3/compiler.py:88` | ✅ `ast.Pow: safe_pow`（现 `L92`） |
+> | §4.3 ② `v4/compile.py:77` | ✅ `'__op_pow': safe_pow`（现 `L81`） |
+> | §4.3 ③ `v4/panel_vm.py:475` `pow` 分支 | ✅ 去底数 clip；新增 `_pow_mask_overflow` 原地溢出掩码（`L361`） |
+> | §4.3 ④ `v4/panel_vm.py:483` `pow_const` 分支 | ✅ 同上，指数保持 size-1 形态不动 |
+> | §5 `test_pow_preserves_bucket_magnitude` | ✅ v4 `L902` / v3 `L166` 双处入库 |
+> | §5 `test_pow_overflow_to_nan_not_clamp` | ✅ v4 `L942` / v3 `L203` 双处入库 |
+> | §5 头注释更新（`v4/compile.py:16`、`v3/compiler.py:36`） | ✅ 已同步新口径 |
+>
+> **实测**：v4 回归 **58 passed**（2026-11-12 复核）；v3 / `search/test_sampling_keys` 全绿；
+> gp/v53 48、mcts/v3 46、factor/v61 18 全过；真实数据 `AMOUNT**2` uniq=1682 且与 `AMOUNT*AMOUNT` 逐位一致。
+>
+> **遗留（非本文档待办，属影响面告知）**：凡经 `ts_var` / `beta` / `**` 的历史结果需重估 —— 见 §6 ②。
 
 ---
 
