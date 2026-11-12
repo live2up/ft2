@@ -207,35 +207,61 @@ thr = np.median(np.nan_to_num(panel, nan=0.0))   # 60 个 0 参与 → 阈值偏
 
 ### 4.3 推荐实现（项目侧 `_panel_to_signal`）
 
+> **[R6 补充 2026-11-12] 实现核对时发现遗漏的 `quantile_06` 分支 —— 请一并修。**
+> 实际代码（`AI_tez/shared/fitness_return.py:36-53`）的 `method` 支持 **`'median'` / `'mean'` / 其它(→0)** 三种，
+> 但 **`AI_tez/exp12/03-a:67-70` 与 `03-b:66-69`** 另有一个 **`quantile_06`** 分支：
+> ```python
+> elif method == 'quantile_06':
+>     thr = np.quantile(fv, 0.6)          # ← 同为顺序统计量，同样被 0 污染
+> ```
+> `np.quantile` 与 `np.median` 一样对"底部堆积"敏感，**必须同改为 `np.nanquantile`**。
+> 这类分支若只在 `fitness_return.py` 里改而漏掉 `exp12` 两处，会出现"同名方法、两套阈值"的不一致。
+>
+> **施工前请先 grep 确认全部 `method ==` 分支**：
+> ```bash
+> grep -rn "method == '\|np.median(fv)\|np.mean(fv)\|np.quantile(fv" \
+>     AI_tez/shared/fitness_return.py AI_tez2/shared/fitness_return.py \
+>     AI_tez/exp12/03-a*.py AI_tez/exp12/03-b*.py \
+>     AI_tez/exp12/05-a*.py AI_tez/exp12/05-b*.py \
+>     AI_tez2/exp6/11-c*.py
+> ```
+
 ```python
 def _panel_to_signal(panel, method='median', causal=False, min_periods=60):
     """连续面板 → 布尔信号。
 
     [修复] 2026-11-12 不再 `nan_to_num(panel, nan=0.0)`：
-      · 0 会被 nanmedian / expanding.median 当作**真实观测**参与排序，把阈值系统性拉偏；
+      · 0 会被 nanmedian / expanding.median / nanquantile 当作**真实观测**参与排序，
+        把阈值系统性拉偏；
       · 实测（全样本 median 口径，即本函数原口径）：
           TotalRet冠军 阈值偏差 -4.75%、信号翻转 30/2775（回测内 21 天）、ΔSR -0.024；
           Calmar 冠军  阈值偏差 -0.62%、信号翻转 9/2775（回测内 6 天）、ΔSR +0.003；
       · 偏差量级**随冷启动 NaN 数成正比放大**（NaN=120 → -7.4%，NaN=250 → -14.5%），
         故会**系统性惩罚长回看窗口的表达式** ⇒ 搜索排序非中性（详见 §3.5）。
-    [调整] 改为：统计量用 NaN 感知版本（nanmedian / expanding skipna=True），
+    [调整] 改为：统计量用 NaN 感知版本（nanmedian / nanmean / nanquantile），
       仅在**输出信号**时把 NaN 映射为 0（= 不持仓）。
-    [注意] 本修复**不改阈值口径**，默认 causal=False 仍为全样本 median（保留原语义）。
-      全样本 median 本身是前视（见 §4.5），属**独立议题，不得与本修复混提交**。
+    [注意] 本修复**不改阈值口径**，默认 causal=False 仍为全样本统计量（保留原语义）。
+      全样本统计量本身是前视（见 §4.5），属**独立议题，不得与本修复混提交**。
     """
     s = pd.Series(np.asarray(panel, dtype=float))     # 保留 NaN
 
     if method == 'median':
         if causal:
-            # 因果阈值：只用 t 之前的数据。shift(1) 确保不含当日（见 §4.4）
             thr = s.expanding(min_periods=min_periods).median().shift(1)
         else:
-            thr = np.nanmedian(s.to_numpy())          # 全样本口径（保留原语义）
+            thr = np.nanmedian(s.to_numpy())          # 原 np.median(fv)
     elif method == 'mean':
-        thr = np.nanmean(s.to_numpy()) if not causal else \
-              s.expanding(min_periods=min_periods).mean().shift(1)
+        if causal:
+            thr = s.expanding(min_periods=min_periods).mean().shift(1)
+        else:
+            thr = np.nanmean(s.to_numpy())            # 原 np.mean(fv)
+    elif method == 'quantile_06':                     # ← [R6] exp12 两处有此分支
+        if causal:
+            thr = s.expanding(min_periods=min_periods).quantile(0.6).shift(1)
+        else:
+            thr = np.nanquantile(s.to_numpy(), 0.6)   # 原 np.quantile(fv, 0.6)
     else:
-        thr = 0.0
+        thr = 0.0                                     # 原语义：非以上方法 → 阈值 0
 
     sig = (s > thr).astype(float)
     return sig.fillna(0.0).to_numpy()                 # NaN → 不持仓（仅在最后）
@@ -539,6 +565,15 @@ df['_rank'] = panel[code].reindex(df.index)      # 保持 NaN
 ---
 
 ## 修订记录
+
+**v4 · 2026-11-12** —— 施工前最终核对，补 **R6**：
+
+| 编号 | 瑕疵 | 修订 |
+|---|---|---|
+| **R6** | §4.3 参考实现遗漏 `quantile_06` 分支 | `exp12/03-a:67-70`、`03-b:66-69` 有 `elif method == 'quantile_06': thr = np.quantile(fv, 0.6)` —— 同为顺序统计量、同被 0 污染。已在 §4.3 补该分支（→ `np.nanquantile`）并加 grep 核对命令 |
+
+> **施工提示**：`fitness_return.py` 的 `method` 只有 `median`/`mean`/其它→0，
+> 但 `exp12` 两处脚本**另有 `quantile_06`**。若只改前者会漏改，造成"同名方法两套阈值"。
 
 **v3 · 2026-11-12** —— 按勘误清单 §6「v2 复核记录」修 R1–R5（均经本侧独立复核属实）：
 
