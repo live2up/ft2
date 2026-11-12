@@ -13,7 +13,8 @@ ft2/docs/plans/面板原生求值方案.md；逐位一致由回归 J 组锁定�
   · 常量 → np.array([const_numeric(v)])（size-1 数组；bool → 1.0/0.0；
     str → DSLParamError，见 `values.py` 值域契约）
   · div/floordiv → |b|<=1e-10 或 NaN 分母 → NaN（P1-N2 语义）
-  · mod → errstate 抑制 + 同上；pow → clip(a,±1e6) ** clip(b,±10)
+  · mod → errstate 抑制 + 同上；pow → core.numeric.safe_pow（底数保量纲不 clip、
+    指数钳 ±10、结果溢出转 NaN；2026-11-12 修复底数钳位致 |a|>1e6 幂运算退化）
   · 比较 → 1e-10 容差形式；and → 逐值 minimum（NaN 传播）；or → maximum
   · not → x==0?1:0；ifelse → where(cond>0, a, b)（**eager**，v3 同——
     两个分支都求值，与 Python 惰性不同，parity 前提）
@@ -37,6 +38,7 @@ from .ir import (Node, Var, Const, Call, Hole, IF_NAME, BOOL_NAMES,
 from .values import const_numeric
 from .parse import get_variables
 from .registry import CALLABLES, SAFE_CONSTANTS, validate_slot
+from utils.ast.core.numeric import safe_pow
 
 __all__ = ['evaluate', 'eval_panel', 'compile_expr', 'cross_sectional_rank',
            'normalize_data_keys']
@@ -74,8 +76,9 @@ _OP_EVAL = {
     '__op_div': _safe_div,
     '__op_floordiv': lambda a, b: np.floor(_safe_div(a, b)),
     '__op_mod': _safe_mod,
-    '__op_pow': lambda a, b: np.power(np.clip(a, -1e6, 1e6),
-                                      np.clip(b, -10, 10)),
+    # [修复] 2026-11-12 底数不再 clip ±1e6（见 core/numeric.safe_pow 头注释）：
+    #   底数保量纲、指数仍钳 ±10、结果溢出转 NaN。
+    '__op_pow': safe_pow,
     # ── 前缀一元 ──
     '__op_neg': operator.neg,
     '__op_pos': operator.pos,

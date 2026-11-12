@@ -163,6 +163,51 @@ def test_eval_inf_to_nan():
     assert np.isinf(r).sum() == 0
 
 
+def test_pow_preserves_bucket_magnitude():
+    """[新增] 2026-11-12 回归：** 不得因底数超 1e6 而退化（对应底数钳位缺陷）。
+
+    DATA / DATA_1D 的 AMOUNT 约 1e6~1e8，**本来就在缺陷区间内**；此前无任何
+    用例断言 x**2 == x*x，故缺陷长期未被发现。取证：ast修复提示词.md。
+    """
+    for dd in (DATA_1D, DATA):
+        # ① 语义一致性：x**2 必须等于 x*x
+        a = np.asarray(eval_panel(parse_expression('AMOUNT ** 2'), dd), dtype=float)
+        b = np.asarray(eval_panel(parse_expression('AMOUNT * AMOUNT'), dd),
+                       dtype=float)
+        assert np.allclose(a, b, rtol=1e-12, equal_nan=True), \
+            'AMOUNT**2 与 AMOUNT*AMOUNT 不一致 —— 底数仍在被钳位'
+        # ② 不得退化为常数（旧实现在此恒为 1e12）
+        fin = a[np.isfinite(a)]
+        assert len(np.unique(fin)) > 50, 'AMOUNT**2 退化为常数'
+        # ③ 宏传播：ts_var 不得退化（1D 上直接比对）
+        if dd is DATA_1D:
+            v = np.asarray(eval_panel(parse_expression('ts_var(AMOUNT, 60)'), dd),
+                           dtype=float)
+            s = np.asarray(eval_panel(
+                parse_expression('ts_std(AMOUNT, 60) * ts_std(AMOUNT, 60)'), dd),
+                dtype=float)
+            assert np.allclose(v, s, rtol=1e-12, equal_nan=True), \
+                'ts_var 宏与显式乘法不一致'
+    # ④ 小量级不受影响（防修复引入回归）
+    c = np.asarray(eval_panel(parse_expression('CLOSE ** 2'), DATA_1D), dtype=float)
+    d = np.asarray(eval_panel(parse_expression('CLOSE * CLOSE'), DATA_1D),
+                   dtype=float)
+    assert np.allclose(c, d, rtol=1e-12, equal_nan=True)
+    # ⑤ beta 宏分母不得退化
+    y = np.asarray(eval_panel(parse_expression('beta(CLOSE, AMOUNT, 60)'),
+                              DATA_1D), dtype=float)
+    assert np.isfinite(y).sum() > 0 and np.unique(y[np.isfinite(y)]).size > 10, \
+        'beta 宏分母可能退化为常数 1e12'
+
+
+def test_pow_overflow_to_nan_not_clamp():
+    """[新增] 2026-11-12 回归：溢出转 NaN，不返回截断假值。"""
+    dd = {k: v.copy() for k, v in DATA_1D.items()}
+    dd['CLOSE'] = np.full_like(dd['CLOSE'], 1e200)
+    out = np.asarray(eval_panel(parse_expression('CLOSE ** 10'), dd), dtype=float)
+    assert np.all(~np.isfinite(out)), '溢出应转 NaN，而不是截断成有限假值'
+
+
 # ============================================================
 # B. 宏降维
 # ============================================================

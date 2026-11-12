@@ -8,10 +8,12 @@ utils/ast/core — 版本中立原语层（跨引擎版本共享的领域资产�
 `v2/functions.py`（同名同源副本，分家时代码区逐字节一致）以求自我封闭，
 不再消费本包；parity 由 v3/regression_test.py 的 v2↔v3 tobytes 比对守护。
 
-两件套:
+三件套:
   functions.py     numba 纯计算内核（模块一~八逐字节同冻结 v2）+ 组合型
                    原语（模块十二; 原 adapters.py 的 9 个具名适配器同日并入）
   declarations.py  89 原语声明 + 63 变量前缀 + beta 宏 + 分类表（纯数据）
+  numeric.py       数值保护辅助（safe_pow —— `**` 底数保量纲/结果溢出转 NaN；
+                   2026-11-12 v3/v4 共用，修复底数钳位缺陷）
 
 纪律:
   · 本包**零引擎依赖**（不 import v2/v3 的任何模块）；引擎层单向消费本包
@@ -30,10 +32,14 @@ from .declarations import (
     DECLARATIONS, VARIABLES, BETA_MACRO, TS_VAR_MACRO,
     VALID_FUNC_CATEGORIES, SYNONYM_PAIRS,
 )
+from .numeric import POW_RESULT_CAP, safe_pow
 
 __all__ = [
     'DECLARATIONS', 'VARIABLES', 'BETA_MACRO', 'TS_VAR_MACRO',
     'VALID_FUNC_CATEGORIES',
+    # [新增] 2026-11-12 版本中立数值保护（`**` 底数保量纲 / 结果溢出转 NaN；
+    #   v3/v4 求值层同读，避免两处漂移 —— 见 numeric.py 头注释）
+    'POW_RESULT_CAP', 'safe_pow',
     # [新增] 2026-10-09 同义重复原语表（默认搜索池去重依据；两个主力引擎的
     #   scope_adapter 消费，见 declarations.SYNONYM_PAIRS 处说明）
     'SYNONYM_PAIRS',

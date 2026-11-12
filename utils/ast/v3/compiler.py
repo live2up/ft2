@@ -33,7 +33,8 @@ utils/ast/v3/compiler.py — 编译管线后段：闭包编译 + cs 提升 + 面
     · 常量 → np.array([float(v)])（size-1 数组，与 v2 _eval_node 同形态）
     · Div/FloorDiv → |b|<=1e-10 或 NaN 分母 → NaN（P1-N2 语义）
     · Mod → errstate 抑制 + 同上
-    · Pow → clip(a,±1e6) ** clip(b,±10)
+    · Pow → core.numeric.safe_pow：底数保量纲（不 clip）、指数钳 ±10、
+            结果溢出转 NaN（2026-11-12 修复底数钳位致 |a|>1e6 幂运算退化）
     · Compare → NaN 位得 0.0（numpy 比较对 NaN 返回 False）
     · and → 逐值 minimum（NaN 传播）；or → maximum；not → x==0?1:0
     · IfExp → where(cond>0, a, b)
@@ -56,6 +57,7 @@ import numpy as np
 from .errors import DSLError, DSLSecurityError
 from .parse import _static_numeric, get_variables, tree_depth, tree_node_count
 from .registry import FUNC_REGISTRY, SAFE_CONSTANTS, validate_slot
+from utils.ast.core.numeric import safe_pow
 
 __all__ = ['evaluate', 'eval_panel', 'compile_expr', 'cross_sectional_rank',
            'normalize_data_keys']
@@ -85,7 +87,9 @@ _BINOP = {
     ast.Div: _safe_div,
     ast.FloorDiv: lambda a, b: np.floor(_safe_div(a, b)),
     ast.Mod: _safe_mod,
-    ast.Pow: lambda a, b: np.power(np.clip(a, -1e6, 1e6), np.clip(b, -10, 10)),
+    # [修复] 2026-11-12 底数不再 clip ±1e6（原写法使 |a|>1e6 时结果退化为常数），
+    #   改走 shared safe_pow：底数保量纲、指数仍钳 ±10、结果溢出转 NaN。
+    ast.Pow: safe_pow,
 }
 _UNARY = {
     ast.USub: operator.neg,

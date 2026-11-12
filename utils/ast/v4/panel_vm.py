@@ -27,6 +27,7 @@ from typing import Dict, List, Optional, Tuple
 import numpy as np
 
 from utils.ast.core.panel_kernels import EXEC_CLASS, E1_FN, _run_e1_block
+from utils.ast.core.numeric import POW_RESULT_CAP
 
 from .errors import DSLError
 from .ir import (Node, Var, Const, Call, Hole,
@@ -356,6 +357,18 @@ def _compact(steps: List[tuple], out_slot: int) -> Program:
 # 驱动（列块循环；E0/算子 = 2D numpy，E1 = numba 分发器）
 # ============================================================
 
+def _pow_mask_overflow(ob: np.ndarray) -> None:
+    """[新增] 2026-11-12 幂运算结果溢出守卫（原地，对齐 colwise safe_pow）。
+
+    溢出/非有限或超出 ``POW_RESULT_CAP`` 的位 → NaN（不截断成有限假值）。
+    与 ``safe_pow`` 的 ``where(bad, nan, out)`` 等价：仅"坏位"写 NaN，
+    好位保持 ``np.power`` 原值 ⇒ 与 colwise 逐位一致。
+    """
+    bad = ~np.isfinite(ob) | (np.abs(ob) > POW_RESULT_CAP)
+    if np.any(bad):
+        np.putmask(ob, bad, np.nan)
+
+
 def _np_step(op, bufs, B, out, a, b, p1):
     """E0/算子的 2D numpy 执行（与 compile 算子表/包装层逐位镜像）。
 
@@ -472,16 +485,20 @@ def _np_step(op, bufs, B, out, a, b, p1):
         with np.errstate(invalid='ignore', divide='ignore'):
             np.mod(xa, xb, out=ob, where=np.abs(xb) > 1e-10)
     elif op == 'pow':
-        np.power(np.clip(xa, -1e6, 1e6), np.clip(bufs[b][:B], -10, 10),
-                 out=ob)
+        # [修复] 2026-11-12 底数不再 clip ±1e6（原写法使 |a|>1e6 时结果退化
+        #   为常数）；指数仍钳 ±10，结果溢出/非有限 → NaN。走 out= 原地写，
+        #   掩码用 putmask 等价 colwise safe_pow 的 where 副本（数值同位）。
+        np.power(xa, np.clip(bufs[b][:B], -10, 10), out=ob)
+        _pow_mask_overflow(ob)
     elif op == 'pow_const':
         # [修复] 2026-10-10 pow 特化的执行侧（见 build_program 处说明）：
         #   指数用 **size-1 数组**形态传入，与 colwise 的 Const（np.array([v])）
         #   逐字一致 ⇒ numpy 走标量指数专用内核 ⇒ 与 colwise 逐位一致。
         #   [注意] 加 out= 不影响该特化（写出位置与计算路径无关），
         #   切忌把指数改成 Python 标量以外的形态。
-        np.power(np.clip(xa, -1e6, 1e6), np.clip(np.array([p1]), -10, 10),
-                 out=ob)
+        # [修复] 2026-11-12 只去掉底数 clip（同上），指数形态一字不动。
+        np.power(xa, np.clip(np.array([p1]), -10, 10), out=ob)
+        _pow_mask_overflow(ob)
     elif op == 'not':
         np.equal(xa, 0.0, out=ob)
     elif op == 'eq':
