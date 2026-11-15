@@ -569,15 +569,22 @@ def group_profile(factor_values: pd.DataFrame,
     prof.monotonicity = mono
     prof.warnings.extend(mono.warnings)
 
-    # ③ group_stats（有效期 ≥ 2 才能算）
-    if prof.n_periods >= 2:
+    # ③ group_stats（有效期 ≥ 2 且 index 为 DatetimeIndex 才能算）
+    #   [修复] 2026-11-16 非日期索引时，_periods_per_year 需要 (index[-1]-index[0]).days
+    #         会 AttributeError；按规范 §6.0 断言 7 的精神，失败必须可见且明确。
+    #         ⇒ 非 DatetimeIndex 时 group_stats=None + warning，yearly=None + warning。
+    is_dt_index = isinstance(prof.group_returns.index, pd.DatetimeIndex)
+    if prof.n_periods < 2:
+        prof.group_stats = None
+        prof.warnings.append(f'n_periods={prof.n_periods} < 2，group_stats=None')
+    elif not is_dt_index:
+        prof.group_stats = None
+        prof.warnings.append('index 非 DatetimeIndex，无法推断年均期数 → group_stats=None')
+    else:
         stats_warns: list = []
         prof.group_stats = _group_stats(prof.group_returns, prof.group_returns.index,
                                         warnings=stats_warns)
         prof.warnings.extend(stats_warns)
-    else:
-        prof.group_stats = None
-        prof.warnings.append(f'n_periods={prof.n_periods} < 2，group_stats=None')
 
     # ④ yearly
     yearly_warns: list = []

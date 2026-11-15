@@ -261,8 +261,11 @@ def test_case_07_random_factor():
     f = _panel(rng.randn(T, N), dates, syms)
     r = _panel(rng.randn(T, N) * 0.01, dates, syms)
     prof = group_profile(f, r, n_groups=5)
-    # 不静默 PASS：status 仅取决于 n_periods 与 min_periods，与统计量无关
-    assert prof.status in ('OK', 'UNDECIDABLE')
+    # 不静默 PASS：status 仅取决于 n_periods 与 min_periods，与统计量无关。
+    # 此处 n_periods=60 >= min_periods=30 ⇒ status 必为 'OK'，
+    # 但 'OK' 不代表因子有效，只代表「数据量足够、口径无问题」。
+    # 本模块不设「因子通过阈值」（§2.2 非目标 8），故不做单调性判定。
+    assert prof.status == 'OK'
     assert prof.n_periods == T  # 所有期有效（充足数据）
     # 字段都填齐（不静默）
     assert prof.monotonicity is not None
@@ -571,6 +574,40 @@ def test_monotonicity_standalone():
     assert mono.adjacent_nw_t is not None
     # 复用 tstat_with_nw：n_periods>=20 时 nw_t 应为有限值
     assert np.isfinite(mono.adjacent_nw_t['G1-G2'])
+
+
+# ============================================================
+# 附加：非 DatetimeIndex 时 group_stats / yearly 均为 None + warning
+# （§6.0 断言 7 + §0.2 铁律 3「失败必须可见」—— 不得 AttributeError）
+# ============================================================
+
+def test_non_datetime_index_graceful_degradation():
+    """非日期索引 → group_stats=None + yearly=None + 明确 warning（不崩）
+
+    [修复] 2026-11-16 实测：原实现 _group_stats 内部 _periods_per_year
+           会 'int' object has no attribute 'days' → AttributeError。
+           按 §0.2 铁律 3「失败必须可见」，必须显式降级 + warning。
+    """
+    rng = np.random.RandomState(37)
+    T, N = 60, 30
+    # 非 DatetimeIndex：默认 RangeIndex
+    f = pd.DataFrame(rng.randn(T, N))
+    r = pd.DataFrame(rng.randn(T, N) * 0.01)
+    prof = group_profile(f, r, n_groups=5)
+    # 不崩 + 字段降级
+    assert prof.group_stats is None, '非日期索引时 group_stats 必须为 None'
+    assert prof.yearly is None, '非日期索引时 yearly 必须为 None'
+    # warning 必须明确（不静默）
+    assert any('非 DatetimeIndex' in str(w) and 'group_stats' in str(w)
+               for w in prof.warnings), \
+        f'应含 group_stats 降级 warning，实际 {prof.warnings}'
+    assert any('非 DatetimeIndex' in str(w) and 'yearly' in str(w)
+               for w in prof.warnings), \
+        f'应含 yearly 降级 warning，实际 {prof.warnings}'
+    # 其余字段不受影响
+    assert prof.monotonicity is not None
+    assert np.isfinite(prof.monotonicity.pooled_spearman)
+    assert prof.n_periods == T
 
 
 # ============================================================
