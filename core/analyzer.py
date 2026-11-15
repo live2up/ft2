@@ -78,6 +78,17 @@ from functools import wraps
 from .account import OrderSide, PositionEffect, PositionSide
 
 
+# [修复] 2026-11-16 浮点除零判据：精确 == 0 会漏过浮点残差并产出天文比率。
+_EPS_ZERO = 1e-12
+
+
+def _is_zero(x: float) -> bool:
+    """None、非有限值或绝对值小于 1e-12 时视为不可作分母的零。"""
+    if x is None:
+        return True
+    if not np.isfinite(x):
+        return True
+    return abs(x) < _EPS_ZERO
 
 
 # ============================================================================
@@ -546,7 +557,8 @@ class AccountAnalyzer:
         annualized = self.annualized_return()
         vol = self.volatility()
         
-        if annualized is None or vol is None or vol == 0:
+        # [修复] 2026-11-16 浮点残差级波动不可作分母。
+        if annualized is None or _is_zero(vol):
             return None
         
         return (annualized - self.risk_free_rate) / vol
@@ -571,7 +583,7 @@ class AccountAnalyzer:
         max_dd_idx = np.argmax(drawdown)
         max_dd = drawdown[max_dd_idx]
         
-        if max_dd == 0:
+        if _is_zero(max_dd):
             return None
         
         peak_idx = np.argmax(cumulative[:max_dd_idx + 1])
@@ -599,7 +611,7 @@ class AccountAnalyzer:
         max_dd_idx = np.argmax(drawdown)
         max_dd = drawdown[max_dd_idx]
 
-        if max_dd == 0:
+        if _is_zero(max_dd):
             return 0
 
         peak_idx = np.argmax(cumulative[:max_dd_idx + 1])
@@ -625,7 +637,7 @@ class AccountAnalyzer:
         max_dd_idx = np.argmax(drawdown)
         max_dd = drawdown[max_dd_idx]
 
-        if max_dd == 0:
+        if _is_zero(max_dd):
             return 0
 
         peak_idx = np.argmax(cumulative[:max_dd_idx + 1])
@@ -691,7 +703,7 @@ class AccountAnalyzer:
 
     @metric(name='索提诺比率', group='风险', fmt='.2f', desc='只考虑下行风险的夏普比率改进版', order=23)
     def sortino_ratio(self) -> Optional[float]:
-        """计算索提诺比率"""
+        """计算索提诺比率；无下行波动时不可计算，返回 None。"""
         annualized_return = self.annualized_return()
         if annualized_return is None:
             return None
@@ -705,15 +717,17 @@ class AccountAnalyzer:
             return None
         
         negative_returns = returns[returns < 0]
+        # [修复] 2026-11-16 无负收益时返回 None，避免 inf 污染排序与序列化。
         if len(negative_returns) == 0:
-            return float('inf')
+            return None
         
         downside_variance = np.mean(returns ** 2 * (returns < 0))
         downside_deviation = np.sqrt(downside_variance)
         annualized_downside_deviation = downside_deviation * np.sqrt(252)
         
-        if annualized_downside_deviation == 0:
-            return float('inf')
+        # [修复] 2026-11-16 下行波动的浮点残差同样不可作分母。
+        if _is_zero(annualized_downside_deviation):
+            return None
         
         # [修复] 2026-06-16 统一使用 self.risk_free_rate 实例属性
         return (annualized_return - self.risk_free_rate) / annualized_downside_deviation
@@ -724,7 +738,7 @@ class AccountAnalyzer:
         annualized_return = self.annualized_return()
         ulcer_idx = self.ulcer_index()
         
-        if annualized_return is None or ulcer_idx is None or ulcer_idx == 0:
+        if annualized_return is None or _is_zero(ulcer_idx):
             return None
         
         # [修复] 2026-06-16 统一使用 self.risk_free_rate 实例属性
@@ -742,7 +756,7 @@ class AccountAnalyzer:
             return None
 
         max_dd_rate = dd_result[0]  # max_drawdown 返回 (rate, peak_date, trough_date)
-        if max_dd_rate == 0:
+        if _is_zero(max_dd_rate):
             return None
 
         return ann_ret / abs(max_dd_rate)

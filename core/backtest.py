@@ -585,7 +585,10 @@ def _make_rebalance_set(dates: pd.DatetimeIndex, rebalance) -> set:
         return {pd.Timestamp(dates[i].date())
                 for i in range(interval - 1, len(dates), interval)}
 
-    freq_map = {'M': 'MS', 'ME': 'ME'}
+    # [修复] 2026-11-16 pandas 3.x 废弃 Y/A/Q 别名，统一映射到 YE/QE。
+    freq_map = {'M': 'MS', 'ME': 'ME',
+                'Y': 'YE', 'A': 'YE', 'YE': 'YE',
+                'Q': 'QE', 'QE': 'QE'}
     freq = freq_map.get(rebalance, rebalance)
     rebalance_series = dates.to_series().resample(freq).last().dropna()
     return {pd.Timestamp(d.date()) for d in rebalance_series}

@@ -94,6 +94,21 @@ analyzer = engine.run_fast(FastStrategy(), start_time, end_time)
 | `fast` | `Engine.run_fast()` → `_drive_timeline` → FastAccount | 365ms | 通用策略 / 信号扫描 |
 | `vector` | `FacEngine._run_vectorized()` → 矩阵运算 | **38ms** | 因子轮动 GP / 网格初筛 |
 
+> **⚠️ vector 与 fast/full 的权重演化模型不同（[补充] 2026-11-16）**
+>
+> - `vector`：非调仓日 `current_weights` 不变 ⇒ 等价「**每日按固定权重再平衡**」
+> - `fast`/`full`：持有固定股数，权重随价格漂移 ⇒ 等价「**买入持有**」
+>
+> 同一组持仓、同一调仓日，两者**必然产生差异**（实测 30 天 3 品种：期末差 0.22%；
+> 400 天 6 品种：SR 差 0.086 / 4%）。差异大小随成分离散度增大。
+>
+> **选用建议**：
+> - **指数池**（如 801xxx.SI，不可整手交易）→ 用 `vector`（连续权重是正确近似）
+> - **股票池**（可整手交易）→ 用 `full`（买入持有 + 整手 + 资金约束）
+> - 报告年化时**必须标注**用的是哪种模式。
+>
+> 文档原文「排名相关性 r=0.9985」只保证**相对排序**一致，**不保证绝对水平**一致。
+
 - vector 仅 `factor/v61` 提供（`v5` 同构），不经过 `_drive_timeline`，用连续权重近似（无 lot_size）；
   相对排序与 fast/full 一致（排名相关性 r=0.9985），适合 1000+ 因子的快速筛选
 - fast 与 full 的偏差：SR 单品种 `<1e-6` / 多品种 `<0.001`；NAV 单品种 `0` 元 / 多品种 `<0.2%`
