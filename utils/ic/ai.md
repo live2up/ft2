@@ -125,15 +125,81 @@ prof.yearly                            # 分年度（非 DatetimeIndex → None 
 - **24 条冠军因子逐期单调性中位仅 45%** ⇒ period_positive_ratio 不设 0.55 硬闸门
 - **单调性 ≠ 有收益**：pooled_monotonicity vs ls_sr 跨因子 Spearman 仅 +0.469
 
+---
+
+## core 回测接入（v3，2026-11-16 强制）
+
+### 为什么 `group_stats` 必须走 core（不降级 pandas）
+
+pandas 自算在 5 日持有期口径下有两个结构性错误（实测 `提示词.md` §0 结论 1）：
+
+| 指标 | pandas 自算 | core vector | 差 |
+|---|---:|---:|---:|
+| G1 年化波动率 | 23.38% | **20.87%** | **−2.50 pt** ❌ |
+| G1 最大回撤 | −35.25% | **−37.62%** | **−2.37 pt** ❌ |
+| G1 年化收益率 | +12.74% | +12.29% | −0.45 pt |
+
+原因：① 用「5 日持有期收益」算波动 → 丢失日间路径；② 年化系数靠猜（48.7 期/年 → 判成 52）。
+**⇒ v3 起 `group_stats` 强制走 `ft2.core`（vector 内核），不再降级 pandas。**
+
+### 为什么用 vector 而非 fast/full
+
+`801xxx.SI` 是**行业指数**，1 手金额 7万~154万。事件驱动的 100 股整手约束在 1e6 资金下使权重严重偏离：
+
+| 内核 | 资金 | G1 年化 | SR | 备注 |
+|---|---|---:|---:|---|
+| **`vector`** | 1e6 | **+15.64%** | **+0.658** | 基准 |
+| `full` | 1e6 | +2.67% | +0.157 | **失真 6 倍**（6 只只买 1~2 只）|
+| `full` | 1e7 | +11.90% | +0.529 | 接近但偏低 |
+| `full` | 1e8 | +11.16% | +0.463 | 出现拒单 |
+
+指数池上，**时序严谨必须**（vector 与 fast/full 一致：当日收盘调仓），**整手约束是错误执念**。
+vector 不是「便宜版」—— 在可整手标的上与日频 full 的日收益相关性 0.999936、SR 差 0.0056。
+
+### `stats_source` 字段（报告必须显示）
+
+| 取值 | 含义 | 触发条件 |
+|---|---|---|
+| `'core'` | ft2.core vector 回测产出（**唯一有效值**） | 提供 assets + n_periods≥2 + 日期索引 + core 跑通 |
+| `'none'` | 未产出 | `no_assets` / `insufficient_periods` / `non_datetime_index` / `core_error:xxx` |
+
+⚠️ **v3 已移除 `'pandas'` 取值** —— 不再降级自算。`stats_reason` 给出诊断。
+
+### 用法
+
+```python
+prof = group_profile(factor_values, future_returns,
+                     n_groups=5,
+                     assets=assets,                  # {symbol: DataFrame(close)}
+                     rebalance_dates=None,            # None → 取 group_returns.index（显式列表）
+                     initial_capital=1_000_000,
+                     fee_config=None)                 # None = 无费（因子探索默认）
+
+prof.stats_source          # 'core' / 'none'
+prof.stats_reason          # 诊断信息
+prof.group_stats           # core 产出（无 assets 时为 None）
+```
+
+⚠️ **不要传 `'5D'` 字符串给 rebalance**：core 的 '5D' 是 `range(4, len, 5)`（从 dates[4] 起），
+与调用方 `dates[::5]`（从 dates[0] 起）交集为 0 ⇒ weight_fn 永不命中。
+用显式列表保证「分组日」与「调仓日」完全同源（`_ExplicitScheduler`）。
+
+### 顶层零引擎依赖
+
+`utils/ic/group.py` 顶部**只允许** numpy/pandas/scipy/dataclasses/typing/logging/utils.validate。
+`core.backtest.VectorBacktester` 的 import **必须在 `_group_stats_core` 函数内**。
+V5 测试用 subprocess 隔离验证 `import utils.ic` 时 `sys.modules` 不含 `core`。
+
 ### 与既有模块的边界
 
 | 模块 | 关系 |
 |---|---|
 | `utils/ic/validator.py` | **并列不替代**：IC 是连续相关，分组是区间形状，两者实测相关仅 0.47，应同时报 |
 | `utils/validate` | **复用不修改**：`tstat_with_nw` 用于 `adjacent_nw_t` |
+| `core.backtest` | **复用不修改**：`VectorBacktester`（vector 内核）产出 `group_stats`；导入仅在函数内 |
 | `notebook` | **只消费**：模板读 `GroupProfile`，不重复计算 |
 | `factor/v61` | **完全不动** |
-| `core` | **完全不动** |
+| `core/` 其他模块 | **完全不动** |
 
 ### 测试
 
@@ -142,8 +208,9 @@ OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 python -m pytest utils/ic/regression_te
 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 python utils/ic/regression_test.py
 ```
 
-19 个测试覆盖 §5.2 全部 13 个合成形态场景 + 自适应组数 + 年均期数推断 + G1/Gn 方向 + 独立 monotonicity。
+27 个测试覆盖 §5.2 全部 13 个合成形态场景 + 自适应组数 + 年均期数推断 + G1/Gn 方向 + 独立 monotonicity + 非日期索引降级 + **V3-V8（core 接入）7 项**。
 
 ### 规范依据
 
-《扩展实施规范.md》（项目根目录）§3 逐函数规格 + §5 验收闸门 + §6 实测依据。
+《扩展实施规范.md》（项目根目录）§3 逐函数规格 + §5 验收闸门 + §6 实测依据；
+《提示词.md》v3（项目根目录）§0 三条核心结论 + §3 实现规格 + §5 验证要求 V1-V8。

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""utils/ic/group.py — 分组剖面与单调性后检验（P1，2026-11-16）
+"""utils/ic/group.py — 分组剖面与单调性后检验（P1，2026-11-16 / v3 强制 core）
 =============================================================================
 
 定位:
@@ -16,26 +16,44 @@
     utils/ic/validator.py —— 并列不替代：IC 是连续相关，分组是区间形状。
                               两者实测相关仅 0.47，应同时报。
     utils/validate       —— 复用不修改：`tstat_with_nw` 用于 `adjacent_nw_t`。
+    core.backtest        —— **group_stats 必须由 core 产出（vector 内核）**。
+                              v3 起**不再降级 pandas 自算**（实测 pandas 波动低估 2.5pt、
+                              回撤低估 2.4pt，见 `提示词.md` §0 结论 1）。
     notebook             —— 只消费：模板读 `GroupProfile`，不重复计算。
 
-设计原则（§0.2 三条铁律）:
+设计原则（§0.2 三条铁律 + `提示词.md` §6 禁止事项）:
     1. 后检验不得进入 GP/MCTS 适应度路径 —— 本模块所有函数不得被任何 fitness 引用。
     2. UNDECIDABLE 不得当通过 —— 样本不足/口径不明必须显式 status='UNDECIDABLE'。
     3. 失败必须可见 —— 不得 `try/except: pass` 吞样本不足；不得把丢弃期静默填 0。
+    4. **`group_stats` 强制走 core**（vector 内核），无 assets → stats_source='none'。
+    5. 顶层零引擎依赖 —— `core` 相关导入**只允许在函数内**。
 
-非目标（§2.2，本模块严格不实现）:
+分层（`提示词.md` §0 结论 3）:
+    | 产出 | 走 core？ | 理由 |
+    |---|:-:|---|
+    | group_returns / group_counts | ❌ | 纯逐期等权收益，统计量 |
+    | monotonicity | ❌ | ρ / R² / 斜率 / 相邻差 |
+    | ls_series / spread_mean | ❌ | 毛收益差 |
+    | **group_stats** | ✅ **强制** | 年化/波动/回撤 = 回测结果 |
+
+非目标（§2.2 + `提示词.md` §6，严格不实现）:
     ❌ 不新增 Fitness（含 MonotonicityFitness / LongShortFitness）
     ❌ 不把任何分组指标加入 GP/MCTS
     ❌ 不自动翻转因子方向、不取绝对值美化（G1 恒为因子最高值组）
     ❌ 不默认输出年化多空 SR（重叠持有期会致虚高）
-    ❌ 不设任何「因子通过阈值」（R²/Spearman 只作描述，实测见规范 §6）
+    ❌ 不设任何「因子通过阈值」（R²/Spearman 只作描述）
+    ❌ 不用 pandas 补算 group_stats（v3 核心禁止项）
+    ❌ 不用 fast/full 做分组回测（指数池整手失真 6 倍）
+    ❌ 不在模块顶层 `import core`
+    ❌ 不用 `'5D'` 字符串传 `rebalance`（与 dates[::5] 交集为 0，见坑 1）
+    ❌ 不默认带费率（因子探索先免费率）
 
-[新增] 2026-11-16 P1 落地。依据《扩展实施规范.md》§3 逐函数规格；
-       8 项技术细节已在 2026-11-16 实测验证（规范 §6.0），实现严格遵循。
+[新增] 2026-11-16 P1 落地。依据《扩展实施规范.md》§3 +《提示词.md》v3 强制 core。
 """
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, field
 from typing import Optional
 
@@ -44,8 +62,10 @@ import pandas as pd
 from scipy import stats
 
 # [新增] 2026-11-16 复用 utils/validate 的 NW t 统计量，不重写。
-#   依据：规范 §6.0 断言 1 —— tstat_with_nw(x, lag=None) 返回含 t_nw/lag/se_nw 的 dict。
 from utils.validate import tstat_with_nw
+
+# [约束] 2026-11-16 顶层零引擎依赖：core 相关导入只允许在函数内（`提示词.md` §4.3 + §6.7）。
+logger = logging.getLogger(__name__)
 
 __all__ = [
     'GroupProfile',
@@ -125,7 +145,9 @@ class GroupProfile:
     """各组统计表（对齐研报「十分组绩效」）。
        columns: ['累积收益率','年化收益率','年化波动率','信息比率','月度胜率','最大回撤']
        ⚠️ 「信息比率」此处 = 年化收益 / 年化波动（不是 Grinold IR），docstring 注明计算式。
-       ⚠️ 「月度胜率」此处 = 逐期 (ret>0) 占比；列名沿用研报口径。"""
+       ⚠️ 「月度胜率」此处 = 逐期 (ret>0) 占比；列名沿用研报口径。
+       ⚠️ **v3 起必须由 ft2.core（vector 内核）产出**；未提供 assets 时为 None。
+       """
 
     # ── 首个/末个组（派生诊断）──
     ls_series: Optional[pd.Series] = None
@@ -143,6 +165,11 @@ class GroupProfile:
        index=年份, columns=['G1'..'Gn', 'spread', 'pooled_spearman', 'pooled_r2']
        非 DatetimeIndex → None + warning（规范 §6.0 断言 7）"""
 
+    # ── 分组明细（供 core 组装 weight_fn）──
+    group_members: dict = field(default_factory=dict)
+    """{normalize 后的期(Timestamp): {组号(0-indexed): [symbol, ...]}}。
+       仅含有效期；被丢弃期不记录。供 _group_stats_core 组装 weight_fn。"""
+
     # ── 元信息（必须暴露，用于判断可信度）──
     n_groups: int = 0
     n_periods: int = 0
@@ -158,6 +185,16 @@ class GroupProfile:
     status: str = 'OK'
     """'OK' / 'UNDECIDABLE'。UNDECIDABLE 时下游不得视为通过。"""
 
+    stats_source: str = 'none'
+    """group_stats 来源（**报告必须显示**）：
+       'core' = ft2.core 回测（**唯一有效值**）
+       'none' = 未产出（无 assets / n_periods<2 / core 失败 / 非日期索引）
+       ⚠️ v3 已移除 'pandas' 取值 —— 不再降级自算"""
+
+    stats_reason: str = ''
+    """stats_source='none' 时的具体原因（供诊断），如：
+       'no_assets' / 'insufficient_periods' / 'non_datetime_index' / 'core_error:xxx'"""
+
     warnings: list = field(default_factory=list)
     """口径警告（并列值跨组 / 组数不匹配 / 持有期重叠等）。不得静默。"""
 
@@ -167,8 +204,6 @@ class GroupProfile:
 # ============================================================
 
 # [新增] 2026-11-16 截面宽度 → 默认组数（规范 §3.4）。
-#   依据：utils/validate.check_sample_adequacy 的 min_per_layer=4 精神；
-#         N<20 时 3 组每组不足 7 个，组均值噪声淹没信号 ⇒ 返回 0。
 _GROUP_TABLE = (
     (100, 10),
     (50,   8),
@@ -194,9 +229,6 @@ def _periods_per_year(index: pd.DatetimeIndex,
 
     [已验证 2026-11-16] 三种频率的判据（规范 §6.0 断言 3）：
       月频 → 12；周频 → 52；日频 → 252（**不能用日历日**，否则 500 交易日会算成 366）
-
-    实现：用 index 的中位期数密度 + 量级归一，避免个别长假期影响。
-    落档外 → 返回实测值并在 warnings 里记一条（**不静默猜测**）。
     """
     if len(index) < 2:
         raise ValueError('index 至少需要 2 个日期')
@@ -204,11 +236,9 @@ def _periods_per_year(index: pd.DatetimeIndex,
     if span_days <= 0:
         raise ValueError('index 跨度必须为正')
     per_calendar_year = len(index) / (span_days / 365.25)
-    # 就近归一到 12 / 52 / 252 三档
     for target in (12, 52, 252):
         if abs(per_calendar_year - target) <= target * 0.25:
             return float(target)
-    # 不落在三档内 → 返回实测值并记 warning（不静默）
     if warnings is not None:
         warnings.append(
             f'年均期数推断落档外：实测 per_calendar_year={per_calendar_year:.2f}，'
@@ -238,7 +268,8 @@ def group_returns(factor_values: pd.DataFrame,
 
     Returns:
         GroupProfile（monotonicity/group_stats/yearly 为 None，由 group_profile 填充；
-                      仅含分组事实 + ls_series + spread_mean + status='OK' 或 'UNDECIDABLE'）
+                      含 group_members 供 core 组装 weight_fn；
+                      status='OK' 或 'UNDECIDABLE'）
 
     Raises:
         TypeError: 输入非 DataFrame
@@ -250,12 +281,10 @@ def group_returns(factor_values: pd.DataFrame,
         3. 并列值：稳定降序（保留原列顺序），跨组时记 warning
         4. 因子或收益为 NaN 的品种在该期剔除，并计入 group_counts
     """
-    # ── 输入校验（失败要响亮）──
     if not isinstance(factor_values, pd.DataFrame) or not isinstance(future_returns, pd.DataFrame):
         raise TypeError('factor_values / future_returns 必须是 pd.DataFrame')
     if not factor_values.index.equals(future_returns.index):
         raise ValueError('index 必须完全相等（含顺序）')
-    # [折中] columns 允许顺序不同，但集合必须相等；内部按 factor_values 顺序重排
     warnings: list = []
     if set(factor_values.columns) != set(future_returns.columns):
         raise ValueError('columns 集合必须相等')
@@ -263,26 +292,24 @@ def group_returns(factor_values: pd.DataFrame,
         warnings.append('columns 顺序不一致，已按 factor_values 顺序重排')
         future_returns = future_returns[factor_values.columns]
 
-    # ── 自适应组数 ──
-    # 有效截面宽度用 median 估计（NaN 剔除后的稳定宽度）
     eff_per_period = (factor_values.notna() & future_returns.notna()).sum(axis=1)
     effective_n = int(eff_per_period.max()) if len(eff_per_period) else 0
     if n_groups is None:
         n_groups = _adaptive_groups(effective_n)
         if n_groups == 0:
-            # N<20 → UNDECIDABLE（规范 §3.4）
             return GroupProfile(
                 n_groups=0,
                 n_periods=0,
                 dropped_periods=int(len(factor_values)),
                 drop_reasons={'cross_section_too_narrow': int(len(factor_values))},
                 status='UNDECIDABLE',
+                stats_source='none',
+                stats_reason='cross_section_too_narrow',
                 warnings=warnings + [
                     f'截面宽度 {effective_n} < 20，按规范 §3.4 不分组；'
                     f'所有 {len(factor_values)} 期均标记为不可判定'
                 ],
             )
-    # 显式 n_groups 合法性
     if n_groups < 2:
         raise ValueError(f'n_groups 必须 >= 2，当前 = {n_groups}')
 
@@ -290,10 +317,10 @@ def group_returns(factor_values: pd.DataFrame,
     index = factor_values.index
     T = len(index)
 
-    # ── 逐期分组 ──
     gr = pd.DataFrame(np.nan, index=index, columns=group_labels, dtype=float)
     gc = pd.DataFrame(0, index=index, columns=group_labels, dtype=int)
     drop_reasons: dict = {}
+    group_members: dict = {}
 
     def _bump(reason: str) -> None:
         drop_reasons[reason] = drop_reasons.get(reason, 0) + 1
@@ -312,20 +339,18 @@ def group_returns(factor_values: pd.DataFrame,
                 f'请降低 n_groups 或检查输入'
             )
 
-        # [新增] 2026-11-16 稳定降序：先按值降序，值相同保留原列顺序。
-        #   依据：规范 §6.0 断言 2 —— np.argsort(-v, kind='stable') 保留并列原序。
         fv = f[valid].values
         rv = r[valid]
+        # [新增] 2026-11-16 稳定降序：先按值降序，值相同保留原列顺序（规范 §6.0 断言 2）。
         order = np.argsort(-fv, kind='stable')
         syms = rv.index[order]
 
-        # ties 检测：相邻值相等即跨组风险
         sorted_vals = fv[order]
         if np.any(np.diff(sorted_vals) == 0):
             warnings.append(f'{t}: 存在并列值，稳定排序可能影响组归属')
 
-        # 等分（第 g 组取 [g*len/n, (g+1)*len/n)）
         period_broken = False
+        period_members: dict = {}
         for g in range(n_groups):
             lo = int(len(syms) * g / n_groups)
             hi = int(len(syms) * (g + 1) / n_groups)
@@ -336,19 +361,21 @@ def group_returns(factor_values: pd.DataFrame,
                 break
             gr.loc[t, group_labels[g]] = float(rv[sel].mean())
             gc.loc[t, group_labels[g]] = int(len(sel))
+            period_members[g] = list(sel)
         if period_broken:
-            # 整期丢弃：清空已写入的部分，避免半期数据污染统计
             gr.loc[t, :] = np.nan
             gc.loc[t, :] = 0
+        else:
+            # [新增] 2026-11-16 记录有效期分组成员（供 _group_stats_core 组装 weight_fn）。
+            #   key 用 normalize 后的 Timestamp，与 core.backtest.run_vectorized 的 dates 口径对齐。
+            group_members[pd.Timestamp(t).normalize()] = period_members
 
-    # ── 只保留有效期（任一组非 NaN 即视为有效；被丢弃的行整行 NaN）──
     valid_mask = gr.notna().all(axis=1)
     gr_valid = gr.loc[valid_mask]
     gc_valid = gc.loc[valid_mask]
     n_periods = int(valid_mask.sum())
     dropped_periods = int(T - n_periods)
 
-    # ── 派生：ls_series / spread_mean / group_mean ──
     if n_periods > 0:
         ls_series = gr_valid['G1'] - gr_valid[f'G{n_groups}']
         spread_mean = float(ls_series.mean())
@@ -367,17 +394,20 @@ def group_returns(factor_values: pd.DataFrame,
         spread_mean=spread_mean,
         monotonicity=None,
         yearly=None,
+        group_members=group_members,
         n_groups=n_groups,
         n_periods=n_periods,
         dropped_periods=dropped_periods,
         drop_reasons=drop_reasons,
         status='OK',
+        stats_source='none',
+        stats_reason='',
         warnings=warnings,
     )
 
 
 # ============================================================
-# monotonicity() —— 从分组结果算形状
+# monotonicity() —— 从分组结果算形状（纯统计，不碰 core）
 # ============================================================
 
 def monotonicity(group_df: pd.DataFrame) -> MonotonicityMetrics:
@@ -402,15 +432,11 @@ def monotonicity(group_df: pd.DataFrame) -> MonotonicityMetrics:
     n_periods = len(group_df)
     warnings: list = []
 
-    # [新增] 2026-11-16 expected_rank 方向：必须是 arange(n, 0, -1)。
-    #   已验证：组均值递减 [3,2,1,0,-1] + arange(5,0,-1) → rho=+1.0 ✅
-    #   若误写 arange(1, n+1) → rho=-1.0（方向反了）❌
+    # [新增] 2026-11-16 expected_rank 方向：必须是 arange(n, 0, -1)（规范 §6.0 断言 4）。
     expected_rank = np.arange(n_groups, 0, -1)
 
-    # ── pooled ──
     group_mean = group_df.mean(axis=0).values
     if np.std(group_mean) < 1e-12:
-        # 截面常数（U 型的对称特例也会接近）：spearman 无定义
         pooled_spearman = 0.0
         warnings.append('组均值标准差近零，pooled_spearman 记为 0.0')
     else:
@@ -419,7 +445,6 @@ def monotonicity(group_df: pd.DataFrame) -> MonotonicityMetrics:
     pooled_r2 = float(sl.rvalue ** 2)
     pooled_slope = float(sl.slope)
 
-    # ── 逐期 ──
     def _row_rho(row: pd.Series) -> float:
         v = row.values
         if np.std(v) < 1e-12:
@@ -427,12 +452,9 @@ def monotonicity(group_df: pd.DataFrame) -> MonotonicityMetrics:
         return float(stats.spearmanr(v, expected_rank).statistic)
 
     period_rho = group_df.apply(_row_rho, axis=1)
-
-    # 同方向占比（用 pooled 符号定方向，不用绝对值）
     direction = np.sign(pooled_spearman) if pooled_spearman != 0 else 0.0
     period_positive_ratio = float((np.sign(period_rho) == direction).mean())
 
-    # ── 相邻组差 ──
     adj_spreads: dict = {}
     adj_t: dict = {}
     adj_nw_t: dict = {}
@@ -445,7 +467,6 @@ def monotonicity(group_df: pd.DataFrame) -> MonotonicityMetrics:
             adj_t[label] = float(stats.ttest_1samp(s_clean, 0).statistic)
         else:
             adj_t[label] = float('nan')
-        # 复用 utils.validate.tstat_with_nw，不重写（规范 §6.0 断言 1）
         nw = tstat_with_nw(s_clean.values)
         adj_nw_t[label] = float(nw['t_nw']) if np.isfinite(nw['t_nw']) else float('nan')
 
@@ -464,49 +485,14 @@ def monotonicity(group_df: pd.DataFrame) -> MonotonicityMetrics:
 
 
 # ============================================================
-# group_stats（对齐研报「十分组绩效」表格）
-# ============================================================
-
-def _group_stats(ret: pd.DataFrame, index: pd.DatetimeIndex,
-                 warnings: list) -> pd.DataFrame:
-    """各组统计表。
-
-    列：['累积收益率','年化收益率','年化波动率','信息比率','月度胜率','最大回撤']
-
-    ⚠️ 「信息比率」此处 = 年化收益 / 年化波动（**不是 Grinold IR**）
-    ⚠️ 「月度胜率」此处 = 逐期 (ret>0) 占比（沿用研报列名）
-
-    [已验证 2026-11-16] 年均期数推断（规范 §6.0 断言 3）：
-      月频 → 12；周频 → 52；日频 → 252（**不能用日历日**，否则 500 交易日会算成 366）
-    """
-    n_per_year = _periods_per_year(index, warnings=warnings)
-    years = len(ret) / n_per_year  # 用期数推算年数，不用日历日
-    cum = (1 + ret).prod() - 1
-    ann = (1 + ret).prod() ** (1.0 / years) - 1 if years > 0 else pd.Series(np.nan, index=ret.columns)
-    vol = ret.std(ddof=1) * np.sqrt(n_per_year)
-    ir = ann / vol.replace(0, np.nan)  # 除零防护：波动为 0 → NaN
-    win = (ret > 0).mean()
-    nav = (1 + ret).cumprod()
-    mdd = (nav / nav.cummax() - 1).min()
-    return pd.DataFrame({
-        '累积收益率': cum,
-        '年化收益率': ann,
-        '年化波动率': vol,
-        '信息比率': ir,
-        '月度胜率': win,
-        '最大回撤': mdd,
-    })
-
-
-# ============================================================
-# yearly（分年度）
+# yearly（分年度）—— 纯统计，不碰 core
 # ============================================================
 
 def _yearly_table(gr: pd.DataFrame, mono: MonotonicityMetrics,
                   n_groups: int, warnings: list) -> Optional[pd.DataFrame]:
     """分年度组均值 + 首尾价差 + 单调性摘要。
 
-    [新增] 2026-11-16 非 DatetimeIndex 时返回 None + warning（规范 §6.0 断言 7）。
+    非 DatetimeIndex 时返回 None + warning（规范 §6.0 断言 7）。
     """
     if not isinstance(gr.index, pd.DatetimeIndex):
         warnings.append('index 非 DatetimeIndex，yearly=None')
@@ -538,6 +524,140 @@ def _yearly_table(gr: pd.DataFrame, mono: MonotonicityMetrics,
 
 
 # ============================================================
+# core 回测接入（group_stats 唯一来源，v3 强制）
+# ============================================================
+
+def _prepare_assets(assets: dict) -> dict:
+    """标准化 assets：DatetimeIndex + normalize + eob 列（core 需要）。
+
+    [v3 新增] 为什么不 reindex 到 rebalance_dates：
+      vector 引擎需要看到**日频完整路径**才能正确算年化波动与最大回撤
+      （pandas 自算的根本错误就是用「5 日持有期」算波动，丢日间路径）。
+      run_vectorized 内部会自己对齐 dates 并集，这里只需保证 index 干净。
+    """
+    out = {}
+    for s, df in assets.items():
+        d = df.copy()
+        if not isinstance(d.index, pd.DatetimeIndex):
+            d.index = pd.to_datetime(d.index)
+        # normalize 到日（去时间），与 run_vectorized 的 dates/rebalance_set 口径对齐
+        d.index = d.index.normalize()
+        if 'eob' not in d.columns:
+            d['eob'] = d.index
+        out[s] = d
+    return out
+
+
+class _ExplicitScheduler:
+    """显式调仓日调度器（core 的 _make_rebalance_set 认 .generate 方法）。
+
+    [v3 新增] 为什么不传 '5D' 字符串（`提示词.md` 坑 1）：
+      core 的 '5D' 是 range(4, len, 5)（从 dates[4] 起），
+      与调用方 dates[::5]（从 dates[0] 起）交集为 0 ⇒ weight_fn 永不命中。
+      用显式列表保证「分组日」与「调仓日」完全同源。
+    """
+
+    def __init__(self, dates):
+        self._dates = sorted(pd.Timestamp(d).normalize() for d in dates)
+
+    def generate(self, dates_index):
+        return self._dates
+
+
+def _group_weight_fn(per_group_members: dict):
+    """构造 weight_fn：调仓日返回该组的等权权重 dict。
+
+    Args:
+        per_group_members: {normalize 后的 Timestamp: [symbol, ...]}（某一组的逐期成员）
+
+    Returns:
+        weight_fn(date) -> {symbol: 1/N, ...}；未命中返回 {}（空仓）
+    """
+    def weight_fn(date):
+        key = pd.Timestamp(date).normalize()
+        syms = per_group_members.get(key, [])
+        if not syms:
+            return {}
+        w = 1.0 / len(syms)
+        return {s: w for s in syms}
+    return weight_fn
+
+
+def _analyzer_to_row(an, warnings: list) -> dict:
+    """从 AccountAnalyzer 取研报表指标。
+
+    ⚠️ 全部走 analyzer 方法，不重算 SR/波动（`提示词.md` 坑 4：
+       analyzer.sharpe_ratio() 已扣 risk_free_rate=0.02，手算会差 0.15）。
+    ⚠️ None 防护：样本不足时 analyzer 返回 None，转 NaN + warning。
+    """
+    nav = np.array(list(an.daily_assets.values()), dtype=float)
+    ret = np.diff(nav) / nav[:-1] if len(nav) >= 2 else np.array([])
+
+    ann = an.annualized_return()
+    vol = an.volatility()
+    mdd = an.max_drawdown()
+    if ann is None:
+        warnings.append('某组 annualized_return 为 None（样本不足）')
+    if vol is None:
+        warnings.append('某组 volatility 为 None（样本不足）')
+
+    return {
+        '累积收益率': float(nav[-1] / nav[0] - 1) if len(nav) >= 2 else np.nan,
+        '年化收益率': np.nan if ann is None else float(ann),
+        '年化波动率': np.nan if vol is None else float(vol),
+        '信息比率': np.nan if (ann is None or not vol) else float(ann / vol),
+        '月度胜率': float((ret > 0).mean()) if len(ret) else np.nan,
+        '最大回撤': np.nan if mdd is None else float(mdd[0]),
+    }
+
+
+def _group_stats_core(group_members: dict, assets: dict, rebalance_dates,
+                      initial_capital: float, fee_config, warnings: list) -> pd.DataFrame:
+    """每组独立跑 ft2.core（**vector 内核**），产出研报式统计表。
+
+    [v3 选型] vector 而非 fast/full（`提示词.md` §0 结论 2）：
+      801xxx.SI 为指数，1 手金额 7万~154万，事件驱动的 100 股整手会在
+      1e6 资金下使权重严重偏离（G1 年化 15.64% → 2.67%，失真 6 倍）。
+      vector 是 core 正式内核（core.backtest.run_vectorized），时序口径
+      与 fast/full 一致（当日收盘调仓），仅无整手约束。
+
+    Args:
+        group_members: {normalize 后的 Timestamp: {组号: [symbol,...]}}
+        assets: {symbol: DataFrame(close)}，调用方已构造
+        rebalance_dates: **显式调仓日列表**（规避 '5D' 索引差异，见坑 1）
+        initial_capital: 初始资金
+        fee_config: None = 无费（因子探索阶段默认）
+        warnings: 警告收集列表
+
+    Returns:
+        DataFrame(index=['G1'..'Gn'], columns=['累积收益率','年化收益率',...])
+    """
+    # [约束] 2026-11-16 core 相关导入只允许在函数内（`提示词.md` §4.3 + §6.7）
+    from core.backtest import VectorBacktester
+
+    if not group_members:
+        raise ValueError('group_members 为空，无法回测')
+    prepared = _prepare_assets(assets)
+    sched = _ExplicitScheduler(rebalance_dates)
+    n_groups = len(next(iter(group_members.values())))
+    all_dates = sorted(group_members.keys())
+
+    rows = []
+    for g in range(n_groups):
+        per_group = {dt: mm[g] for dt, mm in group_members.items()}
+        vbt = VectorBacktester().set_init_cash(initial_capital)
+        if fee_config is not None:
+            vbt = vbt.set_fee_config(fee_config)
+        for s, df in prepared.items():
+            vbt.add_data(s, df)
+        an = vbt.run(_group_weight_fn(per_group), rebalance=sched,
+                     start_time=str(all_dates[0].date()))
+        rows.append(_analyzer_to_row(an, warnings))
+
+    return pd.DataFrame(rows, index=[f'G{i + 1}' for i in range(n_groups)])
+
+
+# ============================================================
 # group_profile() —— 一站式
 # ============================================================
 
@@ -546,47 +666,78 @@ def group_profile(factor_values: pd.DataFrame,
                   n_groups: Optional[int] = None,
                   min_per_group: int = 2,
                   min_periods: int = 30,
+                  assets: Optional[dict] = None,
+                  rebalance_dates=None,
+                  initial_capital: float = 1_000_000,
+                  fee_config=None,
                   ) -> GroupProfile:
-    """= group_returns + monotonicity + group_stats + yearly + 状态判定。
+    """= group_returns + monotonicity + group_stats（core） + yearly + 状态判定。
 
     Args:
-        min_periods: 有效期数下限。低于此值 → status='UNDECIDABLE'
-                     （默认 30，对齐 utils/ic/validator.py 的 min_days 默认；
-                      规范 §10 决策 10 —— 与 ICValidator.min_days 一致）
+        min_periods: 有效期数下限。低于此值 → status='UNDECIDABLE'（默认 30，
+                     对齐 utils/ic/validator.py 的 min_days）
+        assets: {symbol: DataFrame(close)}，**group_stats 必需前置**。
+                None → stats_source='none'，不产出 group_stats（v3 起不再降级 pandas）。
+        rebalance_dates: 显式调仓日列表（**必传或取默认 group_returns.index**；
+                        不传 '5D' 字符串，见 `提示词.md` 坑 1）。
+        initial_capital: 初始资金（默认 1e6）
+        fee_config: 费率配置；None = 无费（因子探索默认）
 
     Returns:
-        GroupProfile（所有字段填齐；status 由 min_periods 与 N<20 规则共同决定）
+        GroupProfile（stats_source ∈ {'core','none'}；'none' 时 stats_reason 给出诊断）
+
+    ⚠️ v3 决策（`提示词.md` §3.2）：
+        - n_periods < 2 → stats_source='none'，reason='insufficient_periods'
+        - assets=None → stats_source='none'，reason='no_assets'
+        - core 失败 → stats_source='none'，reason='core_error:xxx'，**不补算**
     """
-    # ① 分组
+    # ① 分组（纯统计，永远产出）
     prof = group_returns(factor_values, future_returns,
                          n_groups=n_groups, min_per_group=min_per_group)
     if prof.status == 'UNDECIDABLE':
-        # N<20 已被 group_returns 标 UNDECIDABLE，直接返回
         return prof
 
-    # ② 单调性
+    # ② 单调性（纯统计，永远产出）
     mono = monotonicity(prof.group_returns)
     prof.monotonicity = mono
     prof.warnings.extend(mono.warnings)
 
-    # ③ group_stats（有效期 ≥ 2 且 index 为 DatetimeIndex 才能算）
-    #   [修复] 2026-11-16 非日期索引时，_periods_per_year 需要 (index[-1]-index[0]).days
-    #         会 AttributeError；按规范 §6.0 断言 7 的精神，失败必须可见且明确。
-    #         ⇒ 非 DatetimeIndex 时 group_stats=None + warning，yearly=None + warning。
+    # ③ group_stats（v3：必须由 core 产出；不再降级 pandas）
     is_dt_index = isinstance(prof.group_returns.index, pd.DatetimeIndex)
     if prof.n_periods < 2:
-        prof.group_stats = None
-        prof.warnings.append(f'n_periods={prof.n_periods} < 2，group_stats=None')
+        prof.stats_source = 'none'
+        prof.stats_reason = 'insufficient_periods'
+        prof.warnings.append(f'n_periods={prof.n_periods} < 2，group_stats 不产出')
     elif not is_dt_index:
-        prof.group_stats = None
-        prof.warnings.append('index 非 DatetimeIndex，无法推断年均期数 → group_stats=None')
+        prof.stats_source = 'none'
+        prof.stats_reason = 'non_datetime_index'
+        prof.warnings.append('index 非 DatetimeIndex ⇒ group_stats 不产出')
+    elif assets is None:
+        prof.stats_source = 'none'
+        prof.stats_reason = 'no_assets'
+        prof.warnings.append(
+            '未提供 assets ⇒ group_stats 不产出。'
+            '（v3 起不再降级 pandas 自算：pandas 无法正确计算年化波动与回撤，'
+            '实测 G1 波动低估 2.5pt、回撤低估 2.4pt，见 `提示词.md` §0 结论 1）'
+        )
     else:
-        stats_warns: list = []
-        prof.group_stats = _group_stats(prof.group_returns, prof.group_returns.index,
-                                        warnings=stats_warns)
-        prof.warnings.extend(stats_warns)
+        try:
+            rb = rebalance_dates if rebalance_dates is not None else list(prof.group_returns.index)
+            prof.group_stats = _group_stats_core(
+                prof.group_members, assets, rb,
+                initial_capital, fee_config, prof.warnings)
+            prof.stats_source = 'core'
+            prof.stats_reason = ''
+        except Exception as e:
+            prof.stats_source = 'none'
+            prof.stats_reason = f'core_error:{type(e).__name__}'
+            prof.group_stats = None
+            logger.warning('group_stats core 回测失败', exc_info=True)
+            prof.warnings.append(
+                f'core 回测失败（{type(e).__name__}: {e}）⇒ group_stats 不产出。'
+                f'**不得**用 pandas 自算替代（`提示词.md` §6.1）。')
 
-    # ④ yearly
+    # ④ yearly（纯统计，非 DatetimeIndex 时 None + warning）
     yearly_warns: list = []
     prof.yearly = _yearly_table(prof.group_returns, mono, prof.n_groups,
                                 warnings=yearly_warns)

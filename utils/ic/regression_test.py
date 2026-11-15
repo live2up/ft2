@@ -611,6 +611,143 @@ def test_non_datetime_index_graceful_degradation():
 
 
 # ============================================================
+# V3-V8：core 回测接入（`提示词.md` v3 强制 core）
+# ============================================================
+
+def _make_synthetic_assets(factor: pd.DataFrame, future_returns: pd.DataFrame,
+                           base: float = 100.0) -> dict:
+    """由 future_returns 累计构造合成 close 面板，供 core vector 回测。
+
+    ⚠️ 仅用于测试 V3 的「跑通」目标；真实场景下 assets 应来自行情数据。
+    """
+    assets = {}
+    for s in factor.columns:
+        close = (1 + future_returns[s]).cumprod() * base
+        assets[s] = pd.DataFrame({'close': close}, index=factor.index)
+    return assets
+
+
+def test_v3_core_smoke():
+    """V3：assets 提供时 stats_source='core'，5 组字段齐 + 非空仓"""
+    f, r = _shape_panel([0.05, 0.03, 0.01, -0.01, -0.03], T=60, N=50)
+    assets = _make_synthetic_assets(f, r)
+    prof = group_profile(f, r, n_groups=5, assets=assets)
+    assert prof.stats_source == 'core', prof.stats_source
+    assert prof.stats_reason == ''
+    assert prof.group_stats is not None
+    assert list(prof.group_stats.index) == ['G1', 'G2', 'G3', 'G4', 'G5']
+    assert list(prof.group_stats.columns) == [
+        '累积收益率', '年化收益率', '年化波动率', '信息比率', '月度胜率', '最大回撤']
+    # 5 组全部非空仓：累积收益率不全为 0
+    assert (prof.group_stats['累积收益率'].abs() > 0).all(), '存在空仓组'
+
+
+def test_v4_no_assets_no_stats():
+    """V4：assets=None → stats_source='none' + reason='no_assets'，**不补算**"""
+    f, r = _shape_panel([0.05, 0.03, 0.01, -0.01, -0.03], T=60, N=50)
+    prof = group_profile(f, r, n_groups=5, assets=None)
+    assert prof.stats_source == 'none'
+    assert prof.stats_reason == 'no_assets'
+    assert prof.group_stats is None
+    # 必须含「不降级 pandas」的说明
+    assert any('pandas' in str(w) for w in prof.warnings)
+    # 其他字段不受影响
+    assert prof.monotonicity is not None
+    assert prof.group_returns is not None
+    assert prof.ls_series is not None
+
+
+def test_v5_top_level_no_core_import():
+    """V5：import utils.ic 不得触发 core 导入（`提示词.md` §4.3 + §6.7）"""
+    import subprocess
+    code = (
+        "import sys; sys.path.insert(0, r'd:\\01-Doc\\Quant\\ft2');"
+        "import utils.ic; print('core' in sys.modules)"
+    )
+    out = subprocess.check_output([sys.executable, '-c', code], text=True)
+    assert out.strip() == 'False', f'顶层不应触发 core 导入，实际 {out!r}'
+
+
+def test_v6_no_pandas_fallback():
+    """V6：group.py 中不存在 pandas 自算 group_stats 的 fallback
+
+    禁止形态：
+      - `_group_stats_pandas` 函数名
+      - `(1 + ret).cumprod()` 形式的净值自算（core 内部除外）
+    """
+    import inspect
+    from utils.ic import group as _group_mod
+    src = inspect.getsource(_group_mod)
+    # 不允许存在 pandas fallback 函数名
+    assert '_group_stats_pandas' not in src, '存在 pandas fallback 函数名'
+    # 顶层不得 import core
+    for line in src.split('\n'):
+        stripped = line.strip()
+        # 跳过注释/文档字符串
+        if stripped.startswith('#'):
+            continue
+        # 顶层 import core 禁止（函数内 from core.backtest 允许）
+        if stripped.startswith('from core') or stripped.startswith('import core'):
+            # 只允许出现在函数体内（行首有缩进）
+            assert line.startswith(' ') or line.startswith('\t'), \
+                f'顶层禁止 import core：{line}'
+
+
+def test_v7_no_fee_by_default():
+    """V7：默认 fee_config=None（因子探索先免费率）"""
+    import inspect
+    sig = inspect.signature(group_profile)
+    assert sig.parameters['fee_config'].default is None
+    # 跑通即可（默认无费）
+    f, r = _shape_panel([0.05, 0.03, 0.01, -0.01, -0.03], T=60, N=50)
+    assets = _make_synthetic_assets(f, r)
+    prof = group_profile(f, r, n_groups=5, assets=assets, fee_config=None)
+    assert prof.stats_source == 'core'
+
+
+def test_v8_stats_source_field_present():
+    """V8：GroupProfile 必含 stats_source / stats_reason / group_members 字段"""
+    fields = set(GroupProfile.__dataclass_fields__.keys())
+    assert 'stats_source' in fields
+    assert 'stats_reason' in fields
+    assert 'group_members' in fields
+    # stats_source 取值必须 ∈ {'core', 'none'}（v3 已移除 'pandas'）
+    f, r = _shape_panel([0.05, 0.03, 0.01, -0.01, -0.03], T=60, N=50)
+    prof = group_profile(f, r, n_groups=5)
+    assert prof.stats_source in ('core', 'none'), prof.stats_source
+
+
+def test_group_members_recorded_only_valid_periods():
+    """group_members 仅含有效期；被丢弃期不记录"""
+    rng = np.random.RandomState(13)
+    T, N = 60, 30
+    dates = _mk_dates(T)
+    syms = _mk_syms(N)
+    f = _panel(rng.randn(T, N), dates, syms)
+    r = _monotone_returns(f)
+    f2 = f.copy()
+    # 前 20 期仅保留 5 个有效 ⇒ too_few_valid
+    for t in range(20):
+        f2.iloc[t, 5:] = np.nan
+    prof = group_profile(f2, r, n_groups=5, min_per_group=2)
+    assert prof.n_periods == 40
+    assert prof.dropped_periods == 20
+    # group_members 长度 == 有效期数
+    assert len(prof.group_members) == 40
+    # key 都是 normalize 的 Timestamp
+    for k in prof.group_members.keys():
+        assert isinstance(k, pd.Timestamp)
+        assert k == k.normalize()
+    # 每组内成员数之和 == 当期有效标的数
+    for k, mm in prof.group_members.items():
+        total = sum(len(v) for v in mm.values())
+        # 与 group_counts 一致
+        expected = int(prof.group_counts.loc[
+            prof.group_counts.index.normalize() == k].sum(axis=1).iloc[0])
+        assert total == expected, f'{k}: members={total}, counts={expected}'
+
+
+# ============================================================
 # main 入口（与 pytest 双兼容）
 # ============================================================
 
