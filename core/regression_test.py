@@ -884,6 +884,40 @@ def test_drawdown_tie_takes_first_position():
     assert unrecovered.max_dd_recovery() is None, '未回到前高不得虚构恢复天数'
 
 
+def test_drawdown_curve_lazy_cache_per_slice():
+    """P5 性能：每切片曲线只算一次；None 也缓存，重建切片后必须重算。"""
+    analyzer = _mk_analyzer([100.0, 120.0, 90.0, 110.0, 80.0, 95.0])
+    dates = sorted(analyzer.daily_assets)
+    analyzer.set_benchmark({d: 100.0 + i for i, d in enumerate(dates)}, '基准')
+    original = np.maximum.accumulate
+    calls = {'n': 0}
+
+    def counted(values):
+        calls['n'] += 1
+        return original(values)
+
+    np.maximum.accumulate = counted
+    try:
+        analyzer._build_report_data()
+        assert calls['n'] == 2, f'策略+基准应各算 1 次，实际 {calls["n"]}'
+        first = analyzer._drawdown_curve()
+        analyzer.metrics()
+        assert calls['n'] == 2, '后续指标不得重复计算同一切片曲线'
+
+        analyzer.getTimeRange(dates[2])
+        second = analyzer._drawdown_curve()
+        assert calls['n'] == 3, 'getTimeRange 重建切片后必须重算'
+        assert first is not second, '新区间不得复用旧曲线对象'
+
+        invalid = _mk_analyzer([100.0, np.nan, 90.0])
+        assert invalid._drawdown_curve() is None
+        assert 'drawdown_curve' in invalid.sliced_data
+        assert invalid.sliced_data['drawdown_curve'] is None
+        assert invalid._drawdown_curve() is None
+    finally:
+        np.maximum.accumulate = original
+
+
 def test_bench_report_partial_degradation():
     """P7：基准报告三段降级 —— 对比表不随基准失效隐藏，超额 N/A + 诊断，无警告刷屏。"""
     import warnings
@@ -1002,6 +1036,7 @@ def main():
              ('P1 自然日计息顺序', test_vector_credit_interest_natural_days),
              ('P6 净值首值与有限性守卫', test_nav_start_validity_guards),
              ('P5 并列峰谷取首个位置', test_drawdown_tie_takes_first_position),
+             ('P5 切片内回撤曲线惰性缓存', test_drawdown_curve_lazy_cache_per_slice),
              ('P7 基准报告部分降级', test_bench_report_partial_degradation),
              ('P9 指标异常留痕', test_collect_metrics_exception_leaves_trace)]
     fails = []

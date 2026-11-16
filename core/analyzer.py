@@ -635,25 +635,27 @@ class AccountAnalyzer:
         Returns:
             (cumulative, drawdown, peak_idx, trough_idx) 或 None。
             ⚠️ running_max 只用于生成 drawdown，留在 helper 内不外传。
-            不新增缓存：与旧实现一样每次调用重算（切片数据本身由
-            `_ensure_sliced_data` 的 sliced_data 缓存承担，见 P10 不重复加缓存的决定）。
+            [优化] 2026-11-16：结果按当前 sliced_data 惰性缓存，None 同样缓存；
+            getTimeRange() 重建 sliced_data 时自然失效，不使用跨切片 lru_cache。
         """
         sliced_data_info = self._ensure_sliced_data()
         if sliced_data_info is None:
             return None
+        if 'drawdown_curve' in sliced_data_info:
+            return sliced_data_info['drawdown_curve']
 
+        curve = None
         values = sliced_data_info.get('values')
-        if values is None or len(values) < 2:
-            return None
-        if not _is_finite_nav_series(values):
-            return None
+        if values is not None and len(values) >= 2 and _is_finite_nav_series(values):
+            cumulative = values / values[0]
+            running_max = np.maximum.accumulate(cumulative)
+            drawdown = (running_max - cumulative) / running_max
+            trough_idx = int(np.argmax(drawdown))
+            peak_idx = int(np.argmax(cumulative[:trough_idx + 1]))
+            curve = (cumulative, drawdown, peak_idx, trough_idx)
 
-        cumulative = values / values[0]
-        running_max = np.maximum.accumulate(cumulative)
-        drawdown = (running_max - cumulative) / running_max
-        trough_idx = int(np.argmax(drawdown))
-        peak_idx = int(np.argmax(cumulative[:trough_idx + 1]))
-        return cumulative, drawdown, peak_idx, trough_idx
+        sliced_data_info['drawdown_curve'] = curve
+        return curve
 
     @metric(name='最大回撤', group='风险', fmt='.1%', desc='历史最大亏损幅度', order=20)
     def max_drawdown(self) -> Optional[Tuple[float, date, date]]:
