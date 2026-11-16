@@ -76,6 +76,13 @@ utils/gp/v53/__init__.py — GP v53 公开 API（**ast v4 原生**；**2026-10-0
   motif           高频子结构库（`expr_str` 提子树）
   selection/island/stagnation  纯标量策略（自 v52b 原样搬入）
   evaluator       QuickFilter / Evaluator·Fitness 协议 / 两段式评估编排
+                  〔契约·2026-11-16〕**分数符号假设**：fitness 不保证为正
+                  （接费后负分占 50%，见 factor/AI.md）。本模块 parsimony 与
+                  aurora 归档门槛均已符号感知：正分走原乘法（逐位不变），
+                  负分走加法惩罚（模板 `score*(1+p)` / `w+0.05*|w|`）。
+                  零分是合法分数，仅 `None` 表示未评估
+                  （`x.fitness if x.fitness is not None else -999.0`）。
+                  新增任何乘性缩减/阈值算子前，必须先确认负分域方向正确。
   engine          GPEngineV53 薄编排器
 
 ── 可选策略件（**不进契约面**，深层导入 `from .aurora import ...`）──────────

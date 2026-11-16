@@ -131,6 +131,31 @@ utils/mcts/v3/ — MCTS 搜索引擎 v3（**ast v4 原生**；MCTS 主力）
     `_dedup_top` 仍按 expression 串去重（正确语义：字符串去重与键形无关）。
   ③ `utils/llm` 的 IR 适配（GP 侧同样未适配）——〔2026-10-21〕llm 已**暂停开发**
     （无实际对接方），本项暂缓，不随主力栈换代推进。
+  ④ **`BayesianUCB` 负 Q 区间的 prior 反转**（2026-11-16 登记，未修）
+    `selection.py:93` 的 `score = Q*prior*depth_disc*outdeg_disc + explore`，
+    在默认耦合 `prior = sigmoid(2Q)`（`tree.py:224-230`）下：
+      · `Q*σ(2Q)` 在 **Q≈−0.639 取最小值 −0.139**，之后随 Q 上升
+      · ⇒ `Q ∈ (−∞, −0.64)` 区间内「Q 越低分数越高」= 选择方向反转
+      · 未访问节点分支 `:86`（`parent.q_value * prior + C`）同样反转
+    **负分目标是常态而非边角**：零费率+rf=0.02 下 17% 个体为负，接费后 50%
+    （见 `factor/AI.md` 口径表），故该区间可达。
+    **正确修法**：Q 保持**加法**价值项，prior/depth/outdegree 只缩放**探索项**：
+      `score = Q + C*prior*sqrt(ln(N_parent)/n_child)`
+    **禁止用 `tanh(Q/τ)` 之类的值域映射绕过** —— 已实测：tanh 只改幅度、
+    不消除反转（`Q=-0.3,τ=0.3` 时 prior 1.0→−0.762、prior 0.2→−0.152，
+    低 prior 仍得高分），且必然改变正 Q 数值。
+    **代价登记**：加法价值项会改变正 Q 域数值 ⇒ 只能承诺「方向不变」，
+    不能承诺逐位复现。落地前须与用户确认（属破兼容改动）。
+    旁证：150 iter 单种子实测 `standard_ucb` best +1.145 / `bayesian_ucb` +0.827
+    / `puct` +0.851，与上述方向预测一致（但样本不足，不作定论）。
+  ⑤ **`Evaluator` 相似度折扣的哨兵越界**（2026-11-16 登记，可选路径）
+     `evaluator.py:112` 负分分支 `score - (1-discount)*|score|` 等价
+    `score*(2-discount)`，幅度放大 1~1.5 倍 ⇒ `raw < -666` 时结果越过
+    `-999` 哨兵线，会被 `node.is_evaluated`（`fitness > -999`）误判为「未评估」。
+    **实际风险低**（fitness 实测量级约 −1.5~−10），但哨兵口径无测试锁定。
+    建议修法：加夹取 `max(..., -998.0)`，把「不会静默失效」变成结构性保证。
+    该开关**默认关闭**（`enable_similarity_discount=False`），故不阻塞。
+
   relay 混跑口径：v3 与 gp/v53 同为 v4 键形可互喂；与 v52b/v51（v3 键形）
   混跑时谱系键不互通——属已知断代，登记不修。
 

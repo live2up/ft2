@@ -87,7 +87,7 @@ factor/
 │   ├── expression.py       # FactorExpression (组合 v4 Expression 门面, 面板求值)
 │   ├── fitness.py          # IndustryFitness + FitnessCalculator (面板→分数)
 │   ├── hardware.py         # make_evaluator (收 v4 IR Node, 评估硬件组装工厂)
-│   ├── regression_test.py  # 入库回归 (11 项, 合成数据自包含)
+│   ├── regression_test.py  # 入库回归 (19 项, 合成数据自包含；2026-11-16 实测；本次 +1)
 │   └── formulas/           # 公式库 (ALPHA101/191/158/BASIC/INDUSTRY)
 ├── v6/                     # 转维护 (AST v3 后端, 服务 gp/v52b + mcts/v2)
 │   ├── __init__.py         # 统一导出
@@ -126,7 +126,12 @@ evaluator = make_evaluator(data_dict)               # data 闭包，引擎零透
 evaluator_ranked = make_evaluator(data_dict, ranked=True)   # 截面排名面板
 
 # 2. 适应度硬件：fitness.compute(面板) → float（两段式第二段）
-fitness = IndustryFitness(future_returns=ret_df, returns=ret_df, top_n=3)
+#    默认口径显式写清：零费率 + rf=0.02（与历史裸构造一致，不代表含费部署口径）
+fitness = IndustryFitness(
+    future_returns=ret_df, returns=ret_df, top_n=3,
+    fee_config=None, risk_free_rate=0.02,
+)
+#    含费实验需显式传 fee_config；每次 compute_report 的 meta 都记录这两个口径参数。
 
 # 3. 回测硬件：FacEngine 三模式（与 v5/v6 接口一致）
 analyzer = FacEngine.backtest(panel, assets, mode='fast', top_n=3, rebalance='W')
@@ -139,6 +144,26 @@ from utils.mcts.v3 import MCTSEngineV3, ActionConfig, EngineConfig
 mcts = MCTSEngineV3(evaluator=evaluator, fitness=fitness,
                     action_config=ActionConfig(...), config=EngineConfig(...))
 ```
+
+> **[口径] 2026-11-16 显式化（默认值不变）**：`fee_config`（默认 `None` = 零费率）与
+> `risk_free_rate`（默认 `0.02`）已升级为构造参数，**尾部追加、默认值 = 历史口径**，
+> 故既有 `IndustryFitness(fr, ret, top_n=3)` 调用零影响、历史分数逐位不变。
+>
+> **为什么不直接改默认值**：改默认会让全部历史 SR 与既有结论作废（口径切换属破坏性变更，
+> 按 `AGENTS.md`「核心模块改动兼容性闸门」须单独立项）。**接费用请显式传参，不要改默认**。
+>
+> **实测影响**（31 行业、K=2、5D、12 条真实 `INDUSTRY_ALPHA` 因子）：
+>
+> | 口径 | 分数均值 | 负分占比 |
+> |---|---:|---:|
+> | 零费率 + rf=0.02（默认/生产现状） | +0.251 | 0.17 |
+> | 零费率 + rf=0 | +0.340 | 0.08 |
+> | 含费 + rf=0.02 | +0.012 | **0.50** |
+>
+> ⇒ 接费后负分个体占比从 17% 升到 50%，这正是 `gp/v53` 与 `mcts/v3` 负分符号修复
+> （2026-11-16）的必要性来源。`meta` 在**所有**返回路径（含 `valid=False`、IC 门控拒绝）
+> 都写入这两个键，故报告不会只记成功样本。
+
 
 > v61 只含 engine/expression/fitness/hardware 四模块 + formulas 副本 + 回归测试；
 > 不含搜索包装器（gp_engine/mcts_engine 冻结在 v5）。详见 `factor/v61/__init__.py`。

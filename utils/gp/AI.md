@@ -276,7 +276,7 @@ cfg = TreeGenConfig(
 | `elite_ratio` | 0.05 | 精英保留比例（至少 1 个） |
 | `seed_ratio` | 0.15 | 初始种群中种子表达式占比 |
 | `random_inject_ratio` | 0.15 | 每代随机注入个体占比（探索多样性） |
-| `parsimony_penalty` | 0.001 | 简洁度惩罚：`fitness *= (1 - penalty * node_count)` |
+| `parsimony_penalty` | 0.001 | 简洁度惩罚（v53 编码后**符号感知**）：正分 `fitness *= (1 - penalty*node_count)`；负分 `fitness *= (1 + penalty*node_count)`（见 §7.1） |
 | `lexicase` | True | **ε-Lexicase 选择默认开**（见 §7） |
 | `epsilon` | 0.05 | ε-Lexicase 容差：fitness 差距 ≤5% 的个体同为代表，保留方向多样性 |
 | `age_enabled` | True | **年龄机制默认开**：fitness 随个体年龄衰减，防种群老龄化（见 §7） |
@@ -313,6 +313,38 @@ cfg = TreeGenConfig(
 | **FitnessCache（SQLite）** | **开** | 默认缓存到 `output/.gp_cache.db`，按数据形状+惩罚生成指纹，跨运行复用（懒加载） |
 
 > **默认开关**：v5 当前默认 **Lexicase / 年龄机制 / Motif 库 均为开启**，EMA 自适应权重仍为关闭（需 `adaptive=True` 显式开启）。放任全部默认即可获得较稳健的多样性保护，但仍建议按任务主动设计 `TreeGenConfig` 权重。
+
+### 7.1 【契约】v53 的「分数符号」假设（2026-11-16 修订）
+
+> **背景**：`fitness` 不必恒为正。多头绝对 SR 有 17% 个体为负（零费率 + rf=0.02），
+> **接上交易费用后升到 50%**（详见 `factor/AI.md` 口径表）。故 v53 中所有「乘性缩减 /
+> 阈值比较」的算子都必须**显式处理符号**，否则负分域行为反转。
+
+**已修（2026-11-16，回归 52 项锁定）**：
+
+| 位置 | 原实现的问题 | 现实现 |
+|---|---|---|
+| `evaluator.py:236` parsimony | `score*(1-penalty)` 在负分时**奖励复杂度**（n 越大分越高） | 分支：正分走原式（**逐位不变**），负分走 `score*(1+penalty)` |
+| `aurora.py:474` 归档门槛 | `worst*1.05` 在 worst<0 时**更负** ⇒ 放行更差候选 | 分支：正分 `w*1.05` 不变；负分 `w + 0.05*|w|` |
+
+**正分域逐位不变的验证方式**：分支版**返回与原实现完全相同的表达式**（同浮点运算顺序），
+实测 2000 组随机正分 **0 次**不等。**不要**改写成 `score - abs(score)*penalty`
+—— 数学等价但浮点顺序不同，会产生 ~4.4e-16 差异并破坏"历史结论可比"。
+
+**零分是合法分数**（2026-11-16 同批修）：`Individual.fitness = 0.0` 曾被
+`x.fitness or -999.0` 当失败（`0.0` 是假值）。现已全部改为
+`x.fitness if x.fitness is not None else -999.0`（v53 共 9 处生产 + 3 处回归）。
+**只有 `None` 表示未评估**。
+
+> ⚠️ `utils/gp/v52b/` 仍有 12 处 `or -999.0` 未修 —— 维护版不接收非缺陷修复，
+> 且无生产消费。**回退到 v52b 时该缺陷会复现**，属已知口径差异。
+
+**未修（挂账）**：`utils/mcts/v3/selection.py` 的 `BayesianUCB`
+（`score = Q*prior*discounts + explore`）在默认耦合 `prior=sigmoid(2Q)` 下，
+`Q*σ(2Q)` 在 **Q≈−0.639 取最小值** ⇒ `Q<−0.64` 区间选择方向反转。
+**正确修法是「Q 保持加法价值项，prior 只缩放探索项」，不得用 `tanh` 映射绕过**
+（tanh 只改幅度不改反转，已实测否定，见 `mcts/v3/__init__.py` 挂账清单）。
+
 
 **v5 的设计主线是「权重聚焦 + 多样性保障」**：`TreeGenConfig` 的权重/白名单把先验有效方向「点亮」，
 上述多样性机制（ε-greedy / AW-MEP / 年龄机制 / Motif 库 / ε-Lexicase）协同防止过早收敛与过拟合，
