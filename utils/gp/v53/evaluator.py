@@ -233,4 +233,7 @@ def evaluate_individual(evaluator, fitness, individual,
         #   ⇒ parsimony 惩罚的绝对力度随表示变化（断代口径，已在 v4/AI.md 记）。
         n_nodes = node_count(individual.tree)
     penalty = parsimony_penalty * n_nodes
-    return float(score * (1.0 - penalty))
+    # [修复] 2026-11-16 负分乘法缩减会奖励复杂度；正分保留原表达式逐位不变。
+    if score >= 0:
+        return float(score * (1.0 - penalty))
+    return float(score * (1.0 + penalty))

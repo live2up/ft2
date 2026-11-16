@@ -109,7 +109,12 @@ class EvaluationPipeline:
                 and score > -999
                 and len(best_pool) >= 10
                 and node.depth >= 3):
-            score = score * self._discount(node, best_pool)
+            discount = self._discount(node, best_pool)
+            # [修复] 2026-11-16 负分折扣应降低分数；正分保留原乘法逐位不变。
+            if score >= 0:
+                score = score * discount
+            else:
+                score = score - (1.0 - discount) * abs(score)
 
         node.fitness = float(score)
         node.train_fitness = float(score)

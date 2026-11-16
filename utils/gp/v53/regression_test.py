@@ -590,7 +590,7 @@ class _SpyBestTracker:
 
     def top(self, k=5):
         self.calls.append('top')
-        return sorted(self._pool, key=lambda x: x.fitness or -999.0,
+        return sorted(self._pool, key=lambda x: x.fitness if x.fitness is not None else -999.0,
                       reverse=True)[:k]
 
 
@@ -634,8 +634,8 @@ class _SpyPopulation:
                         op_probs=None, target_size=None):
         self.calls.append('next_generation')
         n = target_size if target_size else config.population_size
-        farr = np.array([i.fitness or -999.0 for i in population])
-        sorted_pop = sorted(population, key=lambda x: x.fitness or -999.0,
+        farr = np.array([i.fitness if i.fitness is not None else -999.0 for i in population])
+        sorted_pop = sorted(population, key=lambda x: x.fitness if x.fitness is not None else -999.0,
                             reverse=True)
         out = [Individual(tree=i.tree) for i in
                sorted_pop[:max(1, int(n * elite_ratio))]]
@@ -1054,6 +1054,158 @@ def test_tree_config_empty_scope_variables_falls_back():
     cfg = TreeGenConfig(scope=spec, var_weights={'CLOSE': 1.0})
     assert cfg.facts.variables == frozenset({'CLOSE'}), cfg.facts.variables
     assert len(cfg.flat_pool) == 12, len(cfg.flat_pool)
+
+
+# ============================================================
+# I. 确定性缺陷：负分惩罚与合法零分（2026-11-16）
+# ============================================================
+
+
+def test_parsimony_positive_bitwise_and_negative_monotonic():
+    """正分保留原乘法；负分复杂度越高得分越低，不再奖励复杂树。"""
+    class FixedFitness:
+        def __init__(self, score):
+            self.score = score
+
+        def compute(self, factor_values):
+            return self.score
+
+    evaluator = lambda tree: np.array([0.0, 1.0, 2.0, 3.0])
+    tree = parse_expression('ts_mean(CLOSE, 20)')
+    rate = 0.01
+
+    positive = Individual(tree=tree, node_count=10)
+    positive_score = 2.0
+    positive_penalty = rate * positive.node_count
+    expected_positive = float(positive_score * (1.0 - positive_penalty))
+    actual_positive = evaluate_individual(
+        evaluator, FixedFitness(positive_score), positive, rate)
+    assert actual_positive == expected_positive, (actual_positive, expected_positive)
+
+    shallow = Individual(tree=tree, node_count=5)
+    deep = Individual(tree=tree, node_count=20)
+    negative_shallow = evaluate_individual(
+        evaluator, FixedFitness(-2.0), shallow, rate)
+    negative_deep = evaluate_individual(
+        evaluator, FixedFitness(-2.0), deep, rate)
+    assert negative_shallow == float(-2.0 * (1.0 + 0.05))
+    assert negative_deep == float(-2.0 * (1.0 + 0.20))
+    assert negative_deep < negative_shallow < -2.0
+
+    zero = evaluate_individual(
+        evaluator, FixedFitness(0.0), deep, rate)
+    assert zero == 0.0
+
+
+def test_zero_fitness_survives_tracker_and_fitness_array():
+    """0 是合法分数：必须排在负分之前，且不能被后续负分替换。"""
+    zero = Individual.from_expr('ts_mean(CLOSE, 5)')
+    negative = Individual.from_expr('ts_std(CLOSE, 5)')
+    unevaluated = Individual.from_expr('ts_rank(CLOSE, 5)')
+    zero.fitness, negative.fitness, unevaluated.fitness = 0.0, -0.1, None
+    np.testing.assert_array_equal(
+        PopulationManager._fitness_array([zero, negative, unevaluated]),
+        np.array([0.0, -0.1, -999.0]))
+
+    tracker = BestTracker(max_pool_size=10)
+    tracker.update([zero, negative])
+    assert tracker.best_fitness == 0.0
+    assert [ind.fitness for ind in tracker.top(2)] == [0.0, -0.1]
+
+    # 同签名更差候选也不得覆盖合法零分代表。
+    worse_same = Individual.from_expr('ts_mean(CLOSE, 5)')
+    worse_same.fitness = -0.2
+    tracker.update([worse_same])
+    representative = next(ind for ind in tracker.best_pool
+                          if ind.signature == zero.signature)
+    assert representative.fitness == 0.0
+    assert tracker.best_fitness == 0.0
+
+    # 可选 diversity 去重路径同样只允许更优候选替换。
+    class ZeroDistance:
+        def distance(self, a, b):
+            return 0.0
+
+    diverse = BestTracker(diversity=ZeroDistance())
+    diverse.update([zero, negative])
+    assert len(diverse.best_pool) == 1
+    assert diverse.best_pool[0].fitness == 0.0
+    assert diverse.best_fitness == 0.0
+
+
+def test_zero_fitness_is_elite_and_migrates_above_negative():
+    """种群精英与岛屿迁移均按 0 > 负分处理；None 才是失败哨兵。"""
+    zero = Individual.from_expr('ts_mean(CLOSE, 5)')
+    negative = Individual.from_expr('ts_std(CLOSE, 5)')
+    zero.fitness, negative.fitness = 0.0, -1.0
+
+    class SelectBest:
+        name = 'select-best'
+
+        def select(self, population, fitnesses, rng):
+            idx = int(np.argmax(fitnesses))
+            return idx, population[idx]
+
+    class CloneMutation:
+        name = 'clone'
+
+        def mutate(self, individual, config, rng, gen):
+            return Individual(tree=individual.tree)
+
+    manager = PopulationManager(
+        tree_config=_cfg(31), rng=np.random.default_rng(31),
+        evaluator=lambda tree: np.array([0.0, 1.0]),
+        fitness=None, quick_filter=None, max_depth=3)
+    # 隔离本用例：只验父代精英排序，子代与随机注入不进入真实评估。
+    manager._constraint_check = lambda individual: False
+    config = EvolutionConfig(population_size=2, crossover_prob=0.0,
+                             mutation_prob=1.0)
+    next_pop = manager.next_generation(
+        [zero, negative], config, SelectBest(), None, CloneMutation(),
+        elite_ratio=0.5, random_inject_ratio=0.0, target_size=2)
+    assert next_pop[0].fitness == 0.0
+    assert next_pop[0].expression_str == zero.expression_str
+
+    other_zero = Individual.from_expr('ts_rank(CLOSE, 5)')
+    other_negative = Individual.from_expr('ts_delta(CLOSE, 5)')
+    other_zero.fitness, other_negative.fitness = 0.0, -2.0
+    islands = [[zero, negative], [other_zero, other_negative]]
+    migrated = IslandManager(
+        num_islands=2, migrate_every=1, migrate_count=1,
+        rng=np.random.default_rng(3)).migrate(1, islands)
+    assert all(ind.fitness == 0.0 for island in migrated for ind in island), [
+        [ind.fitness for ind in island] for island in migrated]
+
+
+def test_aurora_negative_replacement_requires_real_improvement():
+    """同签名超额时：更差候选拒绝，改善不足 5% 拒绝，足够改善才替换。"""
+    from utils.gp.v53.aurora import AuroraArchive, AuroraConfig
+
+    def replace_result(worst, candidate):
+        archive = AuroraArchive(
+            AuroraConfig(archive_size=1, dns_k_neighbors=1, sig_quota=1,
+                         mix_alpha_schedule=(1.0,)),
+            rng=np.random.default_rng(0))
+        incumbent = Individual.from_expr('ts_mean(CLOSE, 5)')
+        incumbent.fitness = worst
+        assert archive.try_add(incumbent, stats=np.zeros(8), phi=np.zeros(2))
+        challenger = Individual.from_expr('ts_mean(CLOSE, 5)')
+        challenger.fitness = candidate
+        accepted = archive.try_add(
+            challenger, stats=np.zeros(8), phi=np.zeros(2))
+        return accepted, archive.get_best().fitness
+
+    cases = [
+        (-0.50, -0.52, False),   # 原 w*1.05 会错误放行更差候选
+        (-0.50, -0.49, False),   # 改善 2%，不足 5%
+        (-0.50, -0.40, True),
+        (0.50, 0.52, False),     # 正分原阈值 0.525 不变
+        (0.50, 0.60, True),
+    ]
+    for worst, candidate, expected_accepted in cases:
+        accepted, best = replace_result(worst, candidate)
+        assert accepted is expected_accepted, (worst, candidate, accepted)
+        assert best == (candidate if expected_accepted else worst), (best, worst)
 
 
 # ============================================================

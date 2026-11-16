@@ -165,8 +165,11 @@ class PopulationManager:
             'crossover_prob', config.crossover_prob)
         _mp = config.mutation_prob if op_probs is None else op_probs.get(
             'mutation_prob', config.mutation_prob)
-        sorted_pop = sorted(population,
-                            key=lambda x: x.fitness or -999.0, reverse=True)
+        # [修复] 2026-11-16 本文件排序/比较只把 None 映射失败哨兵，0 分不再误判失败。
+        sorted_pop = sorted(
+            population,
+            key=lambda x: (x.fitness if x.fitness is not None else -999.0),
+            reverse=True)
         elite_count = max(1, int(pop_size * elite_ratio))
 
         # ── 精英（含方向配额）──
@@ -249,7 +252,10 @@ class PopulationManager:
                 ind.fitness = self._evaluate(ind)
                 if len(new_pop) > elite_count:
                     tail = new_pop[elite_count:]
-                    worst_idx = int(np.argmin([x.fitness or -999.0 for x in tail]))
+                    worst_idx = int(np.argmin([
+                        x.fitness if x.fitness is not None else -999.0
+                        for x in tail
+                    ]))
                     new_pop[elite_count + worst_idx] = ind
 
         # 年龄语义（与 v52b 同）：精英 age+1；交叉/变异/克隆/注入子代默认 age=1
@@ -259,7 +265,8 @@ class PopulationManager:
 
     @staticmethod
     def _fitness_array(population):
-        return np.array([ind.fitness or -999.0 for ind in population])
+        return np.array([ind.fitness if ind.fitness is not None else -999.0
+                         for ind in population])
 
     def _record_scope_outside(self, ind) -> None:
         """记录种子/motif 的范围越界（契约7 §8.8：豁免必须可见）。

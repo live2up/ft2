@@ -114,12 +114,15 @@ class BestTracker:
             return str(ind.expression_str)[:60]      # 非法树兜底
 
     def _add_to_pool(self, ind: Individual):
+        # [修复] 2026-11-16 本类所有 fitness 比较仅将 None 视为未评估，保留合法 0 分。
         if self._diversity is not None and self.best_pool:
             for existing in self.best_pool:
                 try:
                     if self._diversity.distance(ind.tree, existing.tree) \
                             < self._diversity_threshold:
-                        if ind.fitness > (existing.fitness or -999.0):
+                        existing_fitness = (existing.fitness
+                                            if existing.fitness is not None else -999.0)
+                        if ind.fitness > existing_fitness:
                             existing.fitness = ind.fitness
                             existing.expression_str = ind.expression_str
                             existing.tree = ind.tree
@@ -132,7 +135,9 @@ class BestTracker:
             sig = self._sig_of(ind)
             existing = self._by_sig.get(sig)
             if existing is not None:
-                if ind.fitness > (existing.fitness or -999.0):
+                existing_fitness = (existing.fitness
+                                    if existing.fitness is not None else -999.0)
+                if ind.fitness > existing_fitness:
                     existing.fitness = ind.fitness
                     existing.expression_str = ind.expression_str
                     existing.tree = ind.tree
@@ -141,7 +146,9 @@ class BestTracker:
             self._by_sig[sig] = dataclasses.replace(ind)
             self.best_pool.append(self._by_sig[sig])
 
-        self.best_pool.sort(key=lambda x: x.fitness or -999.0, reverse=True)
+        self.best_pool.sort(
+            key=lambda x: (x.fitness if x.fitness is not None else -999.0),
+            reverse=True)
         if len(self.best_pool) > self.max_pool_size:
             self.best_pool = self.best_pool[:self.max_pool_size]
             self._by_sig = {self._sig_of(i): i for i in self.best_pool}
@@ -149,7 +156,8 @@ class BestTracker:
 
     def _touch_global(self, ind: Individual) -> None:
         if self.global_best is None or \
-                ind.fitness > (self.global_best.fitness or -999.0):
+                ind.fitness > (self.global_best.fitness
+                               if self.global_best.fitness is not None else -999.0):
             self.global_best = dataclasses.replace(ind)
 
     def top(self, k: int = 5) -> List[Individual]:

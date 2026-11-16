@@ -355,6 +355,62 @@ def test_formulas_expr_str_roundtrip():
 
 
 # ============================================================
+# F. 评估口径显式化（2026-11-16）
+# ============================================================
+
+
+def test_industry_fitness_caliber_defaults_and_forwarding():
+    """默认仍为零费率+rf=0.02；自定义费用/rf 必须真正进入回测与报告。"""
+    from unittest.mock import patch
+
+    class FakeAnalyzer:
+        def __init__(self):
+            self.risk_free_rate = 0.02
+
+        def sharpe_ratio(self):
+            return 1.25 + self.risk_free_rate
+
+    panel = make_evaluator(DATA)(parse_expression('ts_roc(CLOSE, 5)'))
+    fee_config = {'commission_rate': 0.0003, 'min_commission': 5.0}
+    fitness = IndustryFitness(future_returns=RETURNS, returns=RETURNS,
+                              top_n=2, fee_config=fee_config,
+                              risk_free_rate=0.0)
+    fee_config['commission_rate'] = 0.009  # 构造后改原 dict 不得污染评估口径
+
+    with patch.object(FacEngine, 'backtest', return_value=FakeAnalyzer()) as backtest:
+        report = fitness.compute_report(panel)
+    assert report.score == 1.25, report.score
+    assert backtest.call_count == 1
+    kwargs = backtest.call_args.kwargs
+    assert kwargs['fee_config'] == {
+        'commission_rate': 0.0003, 'min_commission': 5.0}
+    assert kwargs['mode'] == 'fast' and kwargs['top_n'] == 2
+    assert report.meta['fee_config'] == kwargs['fee_config']
+    assert report.meta['risk_free_rate'] == 0.0
+
+    # 显式默认与历史裸构造同分；不得借"口径收口"暗切为含费或 rf=0。
+    with patch.object(FacEngine, 'backtest', return_value=FakeAnalyzer()) as backtest:
+        implicit = IndustryFitness(future_returns=RETURNS, returns=RETURNS,
+                                   top_n=2).compute_report(panel)
+        explicit = IndustryFitness(future_returns=RETURNS, returns=RETURNS,
+                                   top_n=2, fee_config=None,
+                                   risk_free_rate=0.02).compute_report(panel)
+    assert implicit.score == explicit.score == 1.27
+    assert implicit.meta['fee_config'] is explicit.meta['fee_config'] is None
+    assert implicit.meta['risk_free_rate'] == explicit.meta['risk_free_rate'] == 0.02
+    assert all(call.kwargs['fee_config'] is None
+               for call in backtest.call_args_list)
+
+    # 无效面板不调用回测，但失败报告仍保留完整口径，避免诊断信息断档。
+    with patch.object(FacEngine, 'backtest') as backtest:
+        invalid = fitness.compute_report(np.full((_T, _N), np.nan))
+    backtest.assert_not_called()
+    assert invalid.score == -999.0 and invalid.meta['valid'] is False
+    assert invalid.meta['fee_config'] == kwargs['fee_config']
+    assert invalid.meta['risk_free_rate'] == 0.0
+
+
+# ============================================================
 # main 入口（与 pytest 双兼容）
 # ============================================================
 

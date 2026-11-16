@@ -97,12 +97,19 @@ class IslandManager:
             src_island = islands[i]
             dst_island = islands[(i + 1) % self.num_islands]
 
+            # [修复] 2026-11-16 0 分是合法 fitness，仅 None 映射失败哨兵。
             # 选出源岛最优 k 个
-            sorted_src = sorted(src_island, key=lambda x: x.fitness or -999.0, reverse=True)
+            sorted_src = sorted(
+                src_island,
+                key=lambda x: (x.fitness if x.fitness is not None else -999.0),
+                reverse=True)
             emigrants = [_copy.deepcopy(ind) for ind in sorted_src[:self.migrate_count]]
 
             # 替换目标岛最差的 k 个
-            sorted_dst = sorted(dst_island, key=lambda x: x.fitness or -999.0, reverse=True)
+            sorted_dst = sorted(
+                dst_island,
+                key=lambda x: (x.fitness if x.fitness is not None else -999.0),
+                reverse=True)
             for k in range(len(emigrants)):
                 if k < len(sorted_dst):
                     worst_idx = dst_island.index(sorted_dst[-(k + 1)])

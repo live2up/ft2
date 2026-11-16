@@ -824,3 +824,42 @@ def test_h02_flat_fields_removed():
         ActionConfig(allowed_variables=['CLOSE'], category_weights={'trend': 10})
     with pytest.raises(TypeError):
         ActionConfig(allowed_variables=['CLOSE'], func_weights={'ema': 3})
+
+# ============================================================
+# I. 确定性缺陷：相似度折扣的符号方向（2026-11-16）
+# ============================================================
+
+
+def test_i01_similarity_discount_penalizes_negative_score():
+    """相似度=1 ⇒ discount=0.5：正分减半，负分按幅度加重，零分不变。"""
+    class FixedFitness:
+        def __init__(self, score):
+            self.score = score
+
+        def compute(self, panel):
+            return self.score
+
+    class IdenticalDiversity:
+        def similarity(self, a, b):
+            return 1.0
+
+    pool = [_node('ts_mean(CLOSE, 20)', depth=3) for _ in range(10)]
+    expected = {1.0: 0.5, 0.0: 0.0, -1.0: -1.5}
+    for raw_score, adjusted_score in expected.items():
+        pipe = EvaluationPipeline(
+            _evaluator, FixedFitness(raw_score), SimpleFitnessCache(),
+            enable_similarity_discount=True, diversity=IdenticalDiversity())
+        node = _node('ts_delta(OPEN, 10)', depth=3)
+        result = pipe.evaluate(node, pool)
+        assert result == pytest.approx(adjusted_score), (raw_score, result)
+        assert node.fitness == pytest.approx(adjusted_score)
+        assert node.train_fitness == pytest.approx(adjusted_score)
+        assert node.valid_fitness == -999.0
+
+    # 默认关闭折扣：原始正负分均不调整，锁住可选开关的默认路径。
+    for raw_score in (1.0, -1.0):
+        pipe = EvaluationPipeline(
+            _evaluator, FixedFitness(raw_score), SimpleFitnessCache(),
+            diversity=IdenticalDiversity())
+        node = _node('ts_delta(OPEN, 10)', depth=3)
+        assert pipe.evaluate(node, pool) == pytest.approx(raw_score)

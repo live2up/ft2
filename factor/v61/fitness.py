@@ -141,6 +141,8 @@ class IndustryFitness(FitnessCalculator):
       min_hr:         IC门控HR阈值(N≥50时生效), 默认 0.5
       min_yearly:     IC门控分年度稳定性(N≥50时生效), 默认 0.5
       icir_threshold: IC门控绝对阈值(N≥100时生效), 默认 0.15
+      fee_config:   交易费用配置, 默认 None(零费率，保持历史口径)
+      risk_free_rate: Sharpe 无风险利率, 默认 0.02(保持历史口径)
     """
 
     def __init__(self, future_returns: pd.DataFrame,
@@ -150,12 +152,17 @@ class IndustryFitness(FitnessCalculator):
                  top_n: int = 3,
                  min_hr: float = 0.5,
                  min_yearly: float = 0.5,
-                 icir_threshold: float = 0.15):
+                 icir_threshold: float = 0.15,
+                 fee_config: dict = None,
+                 risk_free_rate: float = 0.02):
         super().__init__(future_returns, returns, rebalance, allocator)
         self.top_n = top_n
         self.min_hr = min_hr
         self.min_yearly = min_yearly
         self.icir_threshold = icir_threshold
+        # [新增] 2026-11-16 口径显式化：尾部可选参数保持旧默认，不切换生产语义。
+        self.fee_config = dict(fee_config) if fee_config is not None else None
+        self.risk_free_rate = risk_free_rate
 
     def _pipeline_sharpe(self, factor_values: np.ndarray) -> float:
         """FacEngine fast Sharpe"""
@@ -176,7 +183,10 @@ class IndustryFitness(FitnessCalculator):
             rebalance = self.rebalance if self.rebalance is not None else 'ME'
             _top_n = getattr(self.allocator, 'top_n', self.top_n) if self.allocator is not None else self.top_n
             analyzer = FacEngine.backtest(fv_df, returns=self.returns,
-                                           top_n=_top_n, rebalance=rebalance, mode='fast')
+                                           top_n=_top_n, rebalance=rebalance, mode='fast',
+                                           fee_config=self.fee_config)
+            # [新增] 2026-11-16 仅改 analyzer 实例；core 全局默认 rf 不动。
+            analyzer.risk_free_rate = self.risk_free_rate
             return float(analyzer.sharpe_ratio())
         except Exception as e:
             logger.debug(f"IndustryFitness FacEngine Sharpe失败: {e}")
@@ -245,6 +255,7 @@ class IndustryFitness(FitnessCalculator):
 
         meta 约定键:
           N / valid / icir / hr / yearly_stability / ic_gate_passed / sharpe
+          fee_config / risk_free_rate（所有返回路径均记录评估口径）
 
         N < 50:   废因子过滤 → 快速Sharpe
         N 50~100: IC门控(宽松) → 快速Sharpe
@@ -254,11 +265,18 @@ class IndustryFitness(FitnessCalculator):
         """
         self._assert_aligned(factor_values)
 
+        # [新增] 2026-11-16 失败与门控拒绝路径同样保留口径，避免报告只记成功样本。
+        caliber_meta = {
+            'fee_config': (dict(self.fee_config)
+                           if self.fee_config is not None else None),
+            'risk_free_rate': self.risk_free_rate,
+        }
         if not self._validate(factor_values):
-            return FitnessReport(score=-999.0, meta={'valid': False})
+            return FitnessReport(score=-999.0,
+                                 meta={**caliber_meta, 'valid': False})
 
         N = factor_values.shape[1]
-        meta = {'N': N, 'valid': True}
+        meta = {**caliber_meta, 'N': N, 'valid': True}
 
         # IC门控(N ≥ 50时)
         if N >= 50:

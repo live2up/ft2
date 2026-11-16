@@ -471,7 +471,12 @@ class AuroraArchive:
             if same_sig_neighbors:
                 worst_same = min(same_sig_neighbors,
                                  key=lambda i: self._entries[i].fitness)
-                if cand.fitness > self._entries[worst_same].fitness * 1.05:
+                worst_fitness = self._entries[worst_same].fitness
+                # [修复] 2026-11-16 负分按幅度改善 5%：-0.5 的门槛为 -0.475；
+                #   原 w*1.05=-0.525 会放行更差的 -0.52。正分原式不变。
+                threshold = (worst_fitness * 1.05 if worst_fitness >= 0
+                             else worst_fitness + 0.05 * abs(worst_fitness))
+                if cand.fitness > threshold:
                     self._do_replace(worst_same, cand)
                     return True
             return False
