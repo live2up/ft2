@@ -369,29 +369,11 @@ class FacEngine:
     @staticmethod
     def _make_rebalance_set(dates: pd.DatetimeIndex,
                             rebalance: Union[str, object]) -> set:
-        """生成调仓日集合，兼容字符串和 RebalanceScheduler 对象
+        """[兼容] 2026-11-16 P8：实现已收口到 core.backtest.make_rebalance_set。
 
-        字符串: 使用 pd.resample
-        Scheduler: 调用 generate()
+        四端共用唯一实现（本端此前与 core 逐字相同，委托后逐日期不变，
+        parity 由 core/regression_test.py 的全频率用例锁定）。
+        保留本 staticmethod 仅为不破坏既有调用面；新代码请用公开函数。
         """
-        # Scheduler 对象 → 调用 generate
-        if hasattr(rebalance, 'generate'):
-            rb_dates = rebalance.generate(dates)
-            return {pd.Timestamp(d.date()) for d in rb_dates}
-
-        # 字符串
-        rebalance = str(rebalance)
-        if rebalance.endswith('D') and rebalance[:-1].isdigit():
-            # 固定间隔: '5D' → 每5个交易日
-            interval = int(rebalance[:-1])
-            rb_dates = [dates[i] for i in range(interval - 1, len(dates), interval)]
-            return {pd.Timestamp(d.date()) for d in rb_dates}
-
-        # 标准频率: 'D' / 'W' / 'M' / 'ME'
-        # [修复] 2026-11-16 pandas 3.x 废弃 Y/A/Q 别名，统一映射到 YE/QE。
-        freq_map = {'M': 'MS', 'ME': 'ME',
-                    'Y': 'YE', 'A': 'YE', 'YE': 'YE',
-                    'Q': 'QE', 'QE': 'QE'}
-        freq = freq_map.get(rebalance, rebalance)
-        rebalance_series = dates.to_series().resample(freq).last().dropna()
-        return {pd.Timestamp(d.date()) for d in rebalance_series}
+        from core.backtest import make_rebalance_set
+        return make_rebalance_set(dates, rebalance)

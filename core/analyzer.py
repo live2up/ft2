@@ -68,6 +68,7 @@ Path 2 — 净值模式（fast 回测 / 外部数据）:
 """
 from collections import defaultdict
 from dateutil.relativedelta import relativedelta
+import logging
 import math
 import numpy as np
 import os
@@ -77,6 +78,9 @@ from functools import wraps
 # [修复] 2026-05-30 _calculate_profit 需要用 OrderSide 枚举做比较
 from .account import OrderSide, PositionEffect, PositionSide
 
+
+# [新增] 2026-11-16 P9：指标计算异常留痕（_collect_metrics 不再静默吞噬）。
+logger = logging.getLogger(__name__)
 
 # [修复] 2026-11-16 浮点除零判据：精确 == 0 会漏过浮点残差并产出天文比率。
 _EPS_ZERO = 1e-12
@@ -89,6 +93,39 @@ def _is_zero(x: float) -> bool:
     if not np.isfinite(x):
         return True
     return abs(x) < _EPS_ZERO
+
+
+def _is_valid_nav_start(x) -> bool:
+    """净值首值有效性（[新增] 2026-11-16 P6）。
+
+    ⚠️ 不能复用 _is_zero（1e-12 **残差**阈值）：净值是**绝对值**不是残差。
+    实测 [1e-16, 1.2e-16, 0.9e-16] 是合法序列（-10% / MDD -25%，尺度不变），
+    若套 _is_zero 会被误判为零 → 指标全部返回 None（过度拒绝）。
+    判据只需「有限且为正」：首值是除法基准，0 / 负值 / NaN / ±inf 都不可作基准。
+    """
+    if x is None:
+        return False
+    if not np.isfinite(x):
+        return False
+    return x > 0
+
+
+def _is_finite_nav_series(values) -> bool:
+    """净值序列是否可用于收益/回撤计算（[新增] 2026-11-16 P6）。
+
+    两条硬要求：
+      ① 首值有限且为正（除法基准，见 _is_valid_nav_start）；
+      ② 全序列有限 —— 含 NaN/±inf 时不得产出"看似正常"的指标。
+         此前含 NaN 时 max_dd_duration / max_dd_recovery 会返回**虚假的 0**，
+         return_rate 则无视中间 NaN 给出确定数值（静默算错）。
+    注意：序列**后续**出现 0 是合法的（真实 -100% 回撤），不在此拦截；
+    极小正首值（如 1e-16）同样合法，比率类指标对其尺度不变。
+    """
+    if values is None or len(values) == 0:
+        return False
+    if not _is_valid_nav_start(values[0]):
+        return False
+    return bool(np.isfinite(values).all())
 
 
 # ============================================================================
@@ -477,7 +514,16 @@ class AccountAnalyzer:
         # 公式：(values[1:] - values[:-1]) / values[:-1]
         # 等价于：[values[i]/values[i-1] - 1 for i in range(1, len(values))]
         # 但 NumPy 向量化版本快 20-50 倍
-        daily_returns = (values[1:] - values[:-1]) / values[:-1] if len(values) > 1 else np.array([])
+        # [修复] 2026-11-16 P6/P7：无效净值（0/NaN）触发的逐元素 RuntimeWarning
+        #   在此屏蔽（实测零首值单日 9 条、坏基准报告 18 条）。
+        #   ⚠️ 这不是"掩盖计算错误"：序列是否可用由上层指标守卫
+        #   `_is_finite_nav_series` 统一判定并返回 None + 诊断，警告只是噪声；
+        #   正常有限序列走同一公式，数值逐位不变。
+        if len(values) > 1:
+            with np.errstate(divide='ignore', invalid='ignore'):
+                daily_returns = (values[1:] - values[:-1]) / values[:-1]
+        else:
+            daily_returns = np.array([])
         
         self.sliced_data = {
             'startDate': start_date,
@@ -507,12 +553,16 @@ class AccountAnalyzer:
             return None
         
         dates = sorted(sliced_data.keys())
-        benchmark_value = sliced_data[dates[0]]
-        end_value = sliced_data[dates[-1]]
-        
-        if benchmark_value == 0:
+        values = np.array([sliced_data[d] for d in dates], dtype=float)
+        # [修复] 2026-11-16 P6：首值须有限且为正、全序列须有限。
+        #   原判据 `benchmark_value == 0` 漏掉 NaN/±inf/负首值，也无视中间 NaN
+        #   （含 NaN 时曾给出确定的 -10%，属静默算错）。
+        #   极小正首值（1e-16）是合法净值，不能用 _is_zero 拦截。
+        if not _is_finite_nav_series(values):
             return None
-        
+
+        benchmark_value = values[0]
+        end_value = values[-1]
         return (end_value - benchmark_value) / benchmark_value
 
     @metric(name='年化收益率', group='收益', fmt='.1%', desc='将收益率换算为年化基准', order=11)
@@ -548,6 +598,13 @@ class AccountAnalyzer:
         returns = sliced_data_info.get('returns')
         if returns is None or len(returns) < 2:
             return None
+
+        # [修复] 2026-11-16 P6/P7：净值序列无效时不产风险指标。
+        #   首值非正 / 含 NaN、±inf 的序列，其 returns 带 inf/NaN，
+        #   np.std / np.mean 会刷 RuntimeWarning（实测坏基准报告 2 条）并产出 NaN 指标。
+        #   与回撤族同一判据：正常有限序列逐位不变。
+        if not _is_finite_nav_series(sliced_data_info.get('values')):
+            return None
         
         return np.std(returns, ddof=1) * np.sqrt(252)  # [修改] 2026-06-14 统一ddof=1(金融行业标准)
 
@@ -563,33 +620,62 @@ class AccountAnalyzer:
         
         return (annualized - self.risk_free_rate) / vol
 
+    def _drawdown_curve(self):
+        """回撤曲线唯一实现（[重构] 2026-11-16 P5，纯重构零行为变更）。
+
+        此前 4 个方法各算一遍 `np.maximum.accumulate`：
+          max_drawdown / max_dd_duration / max_dd_recovery / ulcer_index
+        口径漂移风险：改一处不会同步其余三处（P6 的异常输入守卫就是例证 ——
+        同一判据曾在四个方法里各写一遍）。现收敛为单点：
+          · 切片缺失 / values 不足两点 → None；
+          · 首值非正或含 NaN、±inf → None（P6 判据的唯一落点）；
+          · peak_idx / trough_idx 用 np.argmax，**并列时取首个位置**（与旧实现一致，
+            特征测试 test_drawdown_tie_takes_first_position 锁定）。
+
+        Returns:
+            (cumulative, drawdown, peak_idx, trough_idx) 或 None。
+            ⚠️ running_max 只用于生成 drawdown，留在 helper 内不外传。
+            不新增缓存：与旧实现一样每次调用重算（切片数据本身由
+            `_ensure_sliced_data` 的 sliced_data 缓存承担，见 P10 不重复加缓存的决定）。
+        """
+        sliced_data_info = self._ensure_sliced_data()
+        if sliced_data_info is None:
+            return None
+
+        values = sliced_data_info.get('values')
+        if values is None or len(values) < 2:
+            return None
+        if not _is_finite_nav_series(values):
+            return None
+
+        cumulative = values / values[0]
+        running_max = np.maximum.accumulate(cumulative)
+        drawdown = (running_max - cumulative) / running_max
+        trough_idx = int(np.argmax(drawdown))
+        peak_idx = int(np.argmax(cumulative[:trough_idx + 1]))
+        return cumulative, drawdown, peak_idx, trough_idx
+
     @metric(name='最大回撤', group='风险', fmt='.1%', desc='历史最大亏损幅度', order=20)
     def max_drawdown(self) -> Optional[Tuple[float, date, date]]:
-        """计算最大回撤"""
+        """计算最大回撤（[重构] 2026-11-16 P5：曲线与峰谷定位统一走 _drawdown_curve）"""
         sliced_data_info = self._ensure_sliced_data()
         if sliced_data_info is None:
             return None
         
-        values = sliced_data_info.get('values')
         dates = sliced_data_info.get('dates')
-        
-        if values is None or len(values) < 2:
+        # [重构] 2026-11-16 P5：曲线/峰谷定位/异常守卫统一在 _drawdown_curve，
+        #   本方法只保留"零回撤折叠为 None"的自身口径（负数输出不变）。
+        curve = self._drawdown_curve()
+        if curve is None:
             return None
-        
-        cumulative = values / values[0]
-        running_max = np.maximum.accumulate(cumulative)
-        drawdown = (running_max - cumulative) / running_max
-        
-        max_dd_idx = np.argmax(drawdown)
-        max_dd = drawdown[max_dd_idx]
-        
+
+        _, drawdown, peak_idx, trough_idx = curve
+        max_dd = drawdown[trough_idx]
         if _is_zero(max_dd):
             return None
-        
-        peak_idx = np.argmax(cumulative[:max_dd_idx + 1])
-        
+
         # [调整] 2026-06-16 最大回撤改为负数输出，与收益符号一致（正=好，负=坏）
-        return -max_dd, dates[peak_idx], dates[max_dd_idx]
+        return -max_dd, dates[peak_idx], dates[trough_idx]
 
     # [新增] 2026-06-16 最大回撤持续天数 — 从波峰到波谷的交易日数
     #   回撤深度需结合持续时间才有意义，同样幅度、持续越短越好
@@ -600,22 +686,15 @@ class AccountAnalyzer:
         if sliced_data_info is None:
             return None
 
-        values = sliced_data_info.get('values')
-        if values is None or len(values) < 2:
+        # [重构] 2026-11-16 P5：统一走 _drawdown_curve（含 P6 异常守卫）。
+        curve = self._drawdown_curve()
+        if curve is None:
             return None
 
-        cumulative = values / values[0]
-        running_max = np.maximum.accumulate(cumulative)
-        drawdown = (running_max - cumulative) / running_max
-
-        max_dd_idx = np.argmax(drawdown)
-        max_dd = drawdown[max_dd_idx]
-
-        if _is_zero(max_dd):
+        _, drawdown, peak_idx, trough_idx = curve
+        if _is_zero(drawdown[trough_idx]):
             return 0
-
-        peak_idx = np.argmax(cumulative[:max_dd_idx + 1])
-        return int(max_dd_idx - peak_idx)
+        return int(trough_idx - peak_idx)
 
     # [新增] 2026-06-16 最大回撤恢复天数 — 从波谷回到前高所需的交易日数
     #   若尚未恢复则返回 None，反映策略的"回本能力"
@@ -626,27 +705,20 @@ class AccountAnalyzer:
         if sliced_data_info is None:
             return None
 
-        values = sliced_data_info.get('values')
-        if values is None or len(values) < 2:
+        # [重构] 2026-11-16 P5：统一走 _drawdown_curve（含 P6 异常守卫）。
+        curve = self._drawdown_curve()
+        if curve is None:
             return None
 
-        cumulative = values / values[0]
-        running_max = np.maximum.accumulate(cumulative)
-        drawdown = (running_max - cumulative) / running_max
-
-        max_dd_idx = np.argmax(drawdown)
-        max_dd = drawdown[max_dd_idx]
-
-        if _is_zero(max_dd):
+        cumulative, drawdown, peak_idx, trough_idx = curve
+        if _is_zero(drawdown[trough_idx]):
             return 0
 
-        peak_idx = np.argmax(cumulative[:max_dd_idx + 1])
         peak_value = cumulative[peak_idx]
-
         # 在波谷之后查找恢复到前高的日期
-        for j in range(max_dd_idx + 1, len(cumulative)):
+        for j in range(trough_idx + 1, len(cumulative)):
             if cumulative[j] >= peak_value:
-                return int(j - max_dd_idx)
+                return int(j - trough_idx)
 
         return None  # 尚未恢复
 
@@ -659,6 +731,13 @@ class AccountAnalyzer:
         
         returns = sliced_data_info.get('returns')
         if returns is None or len(returns) < 2:
+            return None
+
+        # [修复] 2026-11-16 P6/P7：净值序列无效时不产风险指标。
+        #   首值非正 / 含 NaN、±inf 的序列，其 returns 带 inf/NaN，
+        #   np.std / np.mean 会刷 RuntimeWarning（实测坏基准报告 2 条）并产出 NaN 指标。
+        #   与回撤族同一判据：正常有限序列逐位不变。
+        if not _is_finite_nav_series(sliced_data_info.get('values')):
             return None
         
         # [修复] 2026-06-16 统一使用 self.confidence 实例属性
@@ -673,6 +752,13 @@ class AccountAnalyzer:
         
         returns = sliced_data_info.get('returns')
         if returns is None or len(returns) < 2:
+            return None
+
+        # [修复] 2026-11-16 P6/P7：净值序列无效时不产风险指标。
+        #   首值非正 / 含 NaN、±inf 的序列，其 returns 带 inf/NaN，
+        #   np.std / np.mean 会刷 RuntimeWarning（实测坏基准报告 2 条）并产出 NaN 指标。
+        #   与回撤族同一判据：正常有限序列逐位不变。
+        if not _is_finite_nav_series(sliced_data_info.get('values')):
             return None
         
         # [修复] 2026-06-16 统一使用 self.confidence 实例属性
@@ -690,16 +776,14 @@ class AccountAnalyzer:
         if sliced_data_info is None:
             return None
         
-        values = sliced_data_info.get('values')
-        
-        if values is None or len(values) < 2:
+        # [重构] 2026-11-16 P5：统一走 _drawdown_curve（含 P6 异常守卫）；
+        #   drawdown_pct ≡ drawdown × 100，数值与原实现逐位一致。
+        curve = self._drawdown_curve()
+        if curve is None:
             return None
-        
-        cumulative = values / values[0]
-        running_max = np.maximum.accumulate(cumulative)
-        drawdown_pct = ((running_max - cumulative) / running_max) * 100
-        
-        return np.sqrt(np.mean(drawdown_pct ** 2))
+
+        _, drawdown, _, _ = curve
+        return np.sqrt(np.mean((drawdown * 100) ** 2))
 
     @metric(name='索提诺比率', group='风险', fmt='.2f', desc='只考虑下行风险的夏普比率改进版', order=23)
     def sortino_ratio(self) -> Optional[float]:
@@ -714,6 +798,13 @@ class AccountAnalyzer:
         
         returns = sliced_data_info.get('returns')
         if returns is None or len(returns) < 2:
+            return None
+
+        # [修复] 2026-11-16 P6/P7：净值序列无效时不产风险指标。
+        #   首值非正 / 含 NaN、±inf 的序列，其 returns 带 inf/NaN，
+        #   np.std / np.mean 会刷 RuntimeWarning（实测坏基准报告 2 条）并产出 NaN 指标。
+        #   与回撤族同一判据：正常有限序列逐位不变。
+        if not _is_finite_nav_series(sliced_data_info.get('values')):
             return None
         
         negative_returns = returns[returns < 0]
@@ -937,9 +1028,23 @@ class AccountAnalyzer:
                         'order': attr._metric_order,
                         'method': name
                     }
-                except Exception:
-                    pass  # [规范] 2026-08-04 指标异常静默跳过（避免单指标拖垮报告），
-                         # 不捕获 KeyboardInterrupt/SystemExit
+                except Exception as exc:
+                    # [修复] 2026-11-16 P9：保留"单指标异常不拖垮报告"的健壮性，
+                    #   但不再静默吞噬 —— 原实现使异常指标无声消失（既不在结果里，
+                    #   也没有任何痕迹）。现记录异常类型与消息，并在结果中留痕，
+                    #   供报告消费方与回归测试诊断；仍不捕获 KeyboardInterrupt/SystemExit。
+                    logger.warning('指标 %s 计算失败: %s: %s',
+                                   name, type(exc).__name__, exc, exc_info=True)
+                    metrics[attr._metric_name] = {
+                        'name': attr._metric_name,
+                        'value': None,
+                        'group': getattr(attr, '_metric_group', ''),
+                        'desc': attr._metric_desc,
+                        'fmt': getattr(attr, '_metric_fmt', '.1%'),
+                        'order': getattr(attr, '_metric_order', 99),
+                        'method': name,
+                        'error': f'{type(exc).__name__}: {exc}',
+                    }
         return metrics
 
     def metrics(self) -> Dict:
@@ -960,10 +1065,11 @@ class AccountAnalyzer:
                 sliced_data = timeRange['daily_assets']
                 if len(sliced_data) >= 2:
                     dates = sorted(sliced_data.keys())
-                    benchmark_value = sliced_data[dates[0]]
-                    end_value = sliced_data[dates[-1]]
-                    if benchmark_value != 0:
-                        result[p] = (end_value - benchmark_value) / benchmark_value
+                    # [修复] 2026-11-16 P6：与 return_rate 同一首值/有限性判据，
+                    #   多区间不得出现"主区间拒绝、子区间却产出数值"的口径分叉。
+                    values = np.array([sliced_data[d] for d in dates], dtype=float)
+                    if _is_finite_nav_series(values):
+                        result[p] = (values[-1] - values[0]) / values[0]
                     else:
                         result[p] = None
                 else:
@@ -1052,6 +1158,9 @@ class AccountAnalyzer:
         """格式化指标值，Python format 规范 ('.1%', '.2%', '.2f')"""
         if val is None: return 'N/A'
         if isinstance(val, tuple): val = val[0]
+        # [修复] 2026-11-16 P7：展示层最后防线；中间计算仍由各指标守卫负责。
+        if isinstance(val, (int, float, np.number)) and not np.isfinite(val):
+            return 'N/A'
         if t.endswith('%'):
             d = int(t[1:-1])
             return f"{val*100:.{d}f}%"
@@ -1076,6 +1185,10 @@ class AccountAnalyzer:
         dates = sorted(self._daily_assets.keys())
         assets = self._daily_assets
         nav_values = [assets[d] for d in dates] if len(dates) >= 2 else []
+        can_render_strategy = bool(
+            len(nav_values) >= 2
+            and _is_valid_nav_start(nav_values[0])
+            and np.isfinite(np.asarray(nav_values, dtype=float)).all())
         all_metrics = self.metrics()
 
         # 基础信息
@@ -1132,8 +1245,16 @@ class AccountAnalyzer:
                         break
 
         # 基准对比
+        # [修复] 2026-11-16 P7：三段独立判断，取代单一 has_bench_data 开关。
+        #   旧实现中该开关同时决定"对比表是否显示"与"图是否画基准"，导致：
+        #   基准首值坏时整表被隐藏，且超额计算前的除法先刷出一屏 RuntimeWarning。
+        #   ① has_bench_data   → 有可对齐的原始基准数据（决定**对比表**是否显示）；
+        #   ② can_compute_excess → 可算超额（首值/有限性/分母正性，缺一即 N/A + 诊断）；
+        #   ③ can_render_bench → 可安全渲染基准曲线（决定 has_bench，仅供图表与净值列）。
         cmp_rows = []
+        diagnostics = []
         has_bench_data = False
+        can_render_bench = False
         common_dates = []
         strat_vals = np.array([])
         bench_vals = np.array([])
@@ -1150,6 +1271,12 @@ class AccountAnalyzer:
                 has_bench_data = True
                 strat_vals = np.array([self._daily_assets[d] for d in common_dates])
                 bench_vals = np.array([bench_all[d] for d in common_dates])
+                # [新增] 2026-11-16 P7：首值与有限性判定（图与超额分别消费）。
+                bench_start_ok = _is_valid_nav_start(bench_vals[0])
+                strat_start_ok = _is_valid_nav_start(strat_vals[0])
+                finite_pair = bool(np.isfinite(strat_vals).all()
+                                   and np.isfinite(bench_vals).all())
+                can_render_bench = bench_start_ok and strat_start_ok and finite_pair
                 bench_aligned = {d: bench_all[d] for d in common_dates}
                 bench_temp = AccountAnalyzer(daily_assets=bench_aligned)
                 bench_all_m = bench_temp.metrics()
@@ -1179,11 +1306,37 @@ class AccountAnalyzer:
                 #      （注：算术差不可复合，故不能对区间超额本身做开方年化）
                 #   ③ IR 分子用 Grinold 主动收益年化 mean(excess_daily)×252，与分母 TE 同源；
                 #      TE 的 ddof 与 volatility() 统一为 1（金融行业标准）
-                s_total = strat_vals[-1] / strat_vals[0] - 1
-                b_total = bench_vals[-1] / bench_vals[0] - 1
                 days_n = len(common_dates) - 1
-                cmp_rows.append({'指标': '超额收益', '策略': self._fmt(s_total - b_total, '.1%'), bench_label: '—'})
-                if days_n > 0:
+                # [新增] 2026-11-16 P7：可算性**前置**判断（先判断再除法，不刷警告）。
+                positive_denoms = bool(days_n > 0
+                                       and (strat_vals[:-1] > 0).all()
+                                       and (bench_vals[:-1] > 0).all())
+                can_compute_excess = (bench_start_ok and strat_start_ok
+                                      and finite_pair and positive_denoms)
+                if not can_compute_excess:
+                    # [新增] 2026-11-16 P7：部分降级 —— 对比表与各自指标保留，
+                    #   超额标 N/A 并附一条诊断。**不剔除坏日期强行计算**：
+                    #   静默删日期会让"用有效日期算出的超额"看似正常，属静默算错。
+                    bad = []
+                    if not bench_start_ok:
+                        bad.append(f'基准首值无效（{bench_vals[0]}）')
+                    if not strat_start_ok:
+                        bad.append(f'策略首值无效（{strat_vals[0]}）')
+                    if not finite_pair:
+                        bad.append('对齐序列含 NaN/±inf')
+                    elif not positive_denoms:
+                        bad.append('存在非正净值，日收益无法定义')
+                    if days_n <= 0:
+                        bad.append('对齐交易日不足')
+                    reason = ('超额指标不可算：' + '；'.join(bad) +
+                              '。策略与基准各自指标仍列出，未剔除日期强行计算。')
+                    diagnostics.append(reason)
+                    cmp_rows.append({'指标': '超额收益', '策略': 'N/A', bench_label: '—'})
+                    cmp_rows.append({'指标': '数据诊断', '策略': reason, bench_label: '—'})
+                else:
+                    s_total = strat_vals[-1] / strat_vals[0] - 1
+                    b_total = bench_vals[-1] / bench_vals[0] - 1
+                    cmp_rows.append({'指标': '超额收益', '策略': self._fmt(s_total - b_total, '.1%'), bench_label: '—'})
                     s_rets = (strat_vals[1:] - strat_vals[:-1]) / strat_vals[:-1]
                     b_rets = (bench_vals[1:] - bench_vals[:-1]) / bench_vals[:-1]
                     excess_daily = s_rets - b_rets
@@ -1192,14 +1345,19 @@ class AccountAnalyzer:
                     if s_total > -1 and b_total > -1:
                         ann_excess = (1 + s_total) ** (252 / days_n) - (1 + b_total) ** (252 / days_n)
                         cmp_rows.append({'指标': '年化超额', '策略': self._fmt(ann_excess, '.1%'), bench_label: '—'})
-                    ir = ann_active / te if te > 0 else None
+                    # [修复] 2026-11-16 P7：跟踪误差的浮点残差不可作 IR 分母。
+                    ir = ann_active / te if not _is_zero(te) else None
                     if ir is not None:
                         cmp_rows.append({'指标': '信息比率', '策略': f'{ir:.2f}', bench_label: '—'})
                     cmp_rows.append({'指标': '跟踪误差', '策略': self._fmt(te, '.1%'), bench_label: '—'})
                     day_win = np.mean(excess_daily > 0)
                     cmp_rows.append({'指标': '日超额胜率', '策略': self._fmt(day_win, '.1%'), bench_label: '—'})
 
-        has_bench = bool(self._bench_assets and has_bench_data)
+        # [修复] 2026-11-16 P7：has_bench 只决定"图 / 基准净值列"是否渲染基准，
+        #   对比表改由 has_bench_table 决定 —— 基准坏时仍要能看到各自指标与诊断，
+        #   不能像旧实现那样连整表一起隐藏。
+        has_bench = bool(self._bench_assets and can_render_bench)
+        has_bench_table = bool(self._bench_assets and has_bench_data)
 
         # [重构] 2026-06-23 has_notes/has_names 统一计算，消除 to_notebook/to_excel 重复
         #   has_names 直接检查 account._symbol_names 名称表是否空白（权威来源），
@@ -1213,6 +1371,8 @@ class AccountAnalyzer:
             'nav_values': nav_values, 'dates': dates, 'info_m': info_m,
             'grouped': grouped, 'base_items': base_items, 'has_records': has_records,
             'has_bench': has_bench, 'cmp_rows': cmp_rows, 'bench_label': bench_label,
+            'has_bench_table': has_bench_table, 'diagnostics': diagnostics,
+            'can_render_strategy': can_render_strategy,
             'common_dates': common_dates, 'strat_vals': strat_vals, 'bench_vals': bench_vals,
             'has_notes': has_notes, 'has_names': has_names, 'symbol_names': symbol_names,
         }
@@ -1240,8 +1400,10 @@ class AccountAnalyzer:
             info_rows = [{'指标': k, '数值': v} for k, v in d['info_m'].items()]
             if info_rows:
                 nb.table(info_rows, title="基础信息", columns=['指标', '数值'])
-            if d['has_bench']:
+            if d['has_bench_table']:
                 # 有基准：收益/风险指标已含在对比表中（多一列基准值），不再单列，避免同指标出现两次
+                # [修复] 2026-11-16 P7：改用 has_bench_table —— 基准首值坏时对比表
+                #   仍要展示（超额 N/A + 诊断），只有图表退回只画策略。
                 nb.table(d['cmp_rows'], title=f"策略 vs {d['bench_label']} 指标对比",
                          columns=['指标', '策略', d['bench_label']])
             else:
@@ -1266,7 +1428,7 @@ class AccountAnalyzer:
                 }, height='500px',
                     series_opts={'is_smooth': True},
                     datazoom_opts=[{'type_': 'slider', 'range_start': 0, 'range_end': 100}])
-            elif d['nav_values']:
+            elif d['nav_values'] and d['can_render_strategy']:
                 nb.chart('perf', {
                     'xAxis': [dt.strftime('%Y-%m-%d') for dt in d['dates']],
                     'series': [{'name': '策略', 'data': d['nav_values']}],
@@ -1410,8 +1572,11 @@ class AccountAnalyzer:
         cmp_rows = []
         bench_label = d['bench_label']
         has_bench = d['has_bench']
+        # [新增] 2026-11-16 P7：对比表/对比块用 has_bench_table（基准坏仍展示+诊断），
+        #   基准净值列与图表继续用 has_bench（基准坏不画，避免全 0% 假曲线）。
+        has_bench_table = d['has_bench_table']
         has_records = d['has_records']
-        if has_bench:
+        if has_bench_table:
             for row in d['cmp_rows']:
                 excel_row = {'指标名称': row['指标'], '策略': row['策略']}
                 excel_row[d['bench_label']] = row[d['bench_label']]
@@ -1622,14 +1787,14 @@ class AccountAnalyzer:
         if base_rows:
             row = write_block(ws1, '基础信息', m_headers, base_rows, row, col_widths=W1)
         # 基准对比
-        if has_bench:
+        if has_bench_table:
             row = write_block(ws1, f'策略 vs {bench_label}',
                               ['指标名称', '策略', bench_label], cmp_rows, row, col_widths=W1)
         # 收益 / 风险 / 交易：块顺序与 to_notebook 完全一致
         # [调整] 2026-09-11 有基准时「收益/风险」已在对比块中出现（且多一列基准值），不再单列，
         #   消除「对比块 vs 明细块」同一指标输出两次的问题（与 notebook 行为对齐）。
         blocks = [('交易指标', groups.get('交易', []))]
-        if not has_bench:
+        if not has_bench_table:
             blocks = [('收益指标', groups.get('收益', [])),
                       ('风险指标', groups.get('风险', [])),
                       ('交易指标', groups.get('交易', []))]

@@ -109,6 +109,25 @@ analyzer = engine.run_fast(FastStrategy(), start_time, end_time)
 >
 > 文档原文「排名相关性 r=0.9985」只保证**相对排序**一致，**不保证绝对水平**一致。
 
+> **费用与融券口径（[新增] 2026-11-16 P1/P2/P3/P8）**
+>
+> - **vector 计费**：调仓按"旧/新权重增量"分解买卖两侧，固定调仓前 `trade_nav`
+>   汇总扣费（与品种遍历顺序无关）；空仓建仓、空头平仓、空翻多/多翻空均计费。
+>   最低佣金仍按"汇总卖/买各一次"（逐品种粒度未启用）。
+> - **vector 融券 = 研究代理**：`interest = Σ(-w for w<0) × nav_after_return × sec_rate × days/360`，
+>   按**自然日**计提（周五→周一 = 3 天），开仓当日 0、当日平仓先计息再平仓。
+>   **不等于** AccountManager 的融券**本金台账**（`core/account.py` 的 CreditLedger：
+>   `principal × rate × days/360`，本金固定在卖出时点，不随市值漂移）；
+>   分红、部分还券无对应 ⇒ **不得宣称与 fast/full 融券结果逐值一致**。
+> - **负权重必须显式声明**：`run_vectorized(..., credit_config=...)` 或
+>   `VectorBacktester().set_credit_config(...)`。`None`（默认）遇负权重 → `ValueError`；
+>   `{}` → 默认 `sec_rate=0.086`；`{'sec_rate': 0.0}` → 显式零融券成本（研究用）。
+>   纯多头组合不受影响；`factor/v61`、`factor/v6`、`pms` 未扩散该参数（只产正权重）。
+> - **调仓日唯一实现**：`core.backtest.make_rebalance_set`（core / factor v61 /
+>   factor v6 / pms 四端共用），字符串频率返回值恒为输入内真实交易日；
+>   Scheduler 返回值经午夜归一后也须属于输入，否则 `ValueError`。
+>   四端旧私有名 `_make_rebalance_set` 保留为兼容委托，新代码用公开名。
+
 - vector 仅 `factor/v61` 提供（`v5` 同构），不经过 `_drive_timeline`，用连续权重近似（无 lot_size）；
   相对排序与 fast/full 一致（排名相关性 r=0.9985），适合 1000+ 因子的快速筛选
 - fast 与 full 的偏差：SR 单品种 `<1e-6` / 多品种 `<0.001`；NAV 单品种 `0` 元 / 多品种 `<0.2%`

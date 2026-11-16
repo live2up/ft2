@@ -280,7 +280,9 @@ class StyleBacktest:
         if start_date:
             dates = dates[dates >= pd.Timestamp(start_date)]
         symbols = manager.symbols
-        rb_dates = _make_rebalance_set(dates, rebalance)
+        # [修复] 2026-11-16 P8：直接消费公开契约（模块级 _make_rebalance_set 留作兼容委托）
+        from core.backtest import make_rebalance_set
+        rb_dates = make_rebalance_set(dates, rebalance)
         
         engine = Engine(init_cash=capital, fee_config=fee_config)
         context.mode = 'backtest'
@@ -365,30 +367,19 @@ class StyleBacktest:
 # ============================================================
 
 def _make_rebalance_set(dates: pd.DatetimeIndex, rb: str) -> Set[pd.Timestamp]:
-    """生成调仓日集合 (对齐 FacEngine 逻辑)"""
-    rb = str(rb)
-    if rb.endswith('D') and rb[:-1].isdigit():
-        interval = int(rb[:-1])
-        return {pd.Timestamp(dates[i].date())
-                for i in range(interval - 1, len(dates), interval)}
-    
-    if rb == 'W':
-        # 每ISO周最后一个交易日 (避免 resample('W') 兼容问题)
-        iso = dates.isocalendar()
-        seen = set()
-        result = set()
-        for i in range(len(dates)):
-            key = (iso['year'].iloc[i], iso['week'].iloc[i])
-            seen.add(key)
-        # 找每周最后出现的位置
-        last_positions = {}
-        for i in range(len(dates)):
-            key = (iso['year'].iloc[i], iso['week'].iloc[i])
-            last_positions[key] = i
-        return {pd.Timestamp(dates[i].date()) for i in last_positions.values()}
-    
-    freq_map = {'M': 'MS', 'ME': 'ME'}
-    freq = freq_map.get(rb, rb)
-    # [修复] 用非 NaN 值避免 dropna 清空全部
-    s = pd.Series(1, index=dates)
-    return {pd.Timestamp(d.date()) for d in s.resample(freq).last().index}
+    """[修复] 2026-11-16 P8：委托 core.backtest.make_rebalance_set（四端唯一实现）。
+
+    ⚠️ 本端是**行为修复**，不是纯重构。原实现取 `resample(...).index`
+    （**周期标签**）而非真实交易日，实测 500 个工作日输入下：
+      · D  频率：产出 700 个日期（多 200 个周末）
+      · M  频率：23 个标签中 6 个非交易日；ME：7 个非交易日
+      · Y/A/Q：直接 ValueError（pandas 3.x 别名未映射）
+      · W/5D：走独立分支，与 core 逐日一致（实测差集为 0）
+    fast/full 模式用 `if current_date not in rb_dates` 判调仓，
+    非交易日标签永不命中 ⇒ 这些月份**整月静默不调仓**。
+
+    改造前日期集已存档 tmp/output/_baseline_pms_dates.csv；
+    前后对照与端到端举证见 pms/v1/regression_test.py。
+    """
+    from core.backtest import make_rebalance_set
+    return make_rebalance_set(dates, rb)

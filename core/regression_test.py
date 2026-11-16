@@ -19,6 +19,25 @@ utils/ast、utils/gp、utils/search）。随"sizing nav 口径统一"修复（P1
 
 运行：python core/regression_test.py（纯 assert，无 pytest 依赖；全绿打印 PASS）
 """
+
+# ────────────────────────────────────────────────────────────────────────
+# [订正] 2026-11-16 施工前基线核验（详见 kimi修复提示词.md §1；复现脚本
+#   tmp/_baseline_before_fix.py，基线存档 tmp/output/_baseline_*.csv）
+#   ① 纯多头加仓（非空 0.5→1.0）旧逻辑**已计费**（buy 分支，实测费 150），
+#      真正漏费 = 空仓建仓 + 空头平仓；
+#   ② 空翻多应收 600（买平空 300 + 买开多 300），非 2600；旧逻辑实测已对；
+#   ③ 调仓调度实为四份（core/v61/v6/pms），pms 返回 resample **周期标签**
+#      而非交易日 —— 根因是 pms 取 `.index`，core 取 Series **值**
+#      （`for d in rebalance_series`），不是"pandas .last() 返回位置"；
+#      实测 core 的 W 与 pms 的 ISO 周 W 逐日一致（差集 0）；
+#   ④ utils/ic 只产正权重，当前分组统计不受融券成本影响；
+#   ⑤ account 融券利息按本金台账（principal×rate×days/360），非持仓市值；
+#   ⑥ 净值首值不可套 _is_zero（1e-16 是合法净值，[1e-16,1.2e-16,0.9e-16]
+#      实测正确算出 -10% / MDD -25%）。
+#   ⑦ 补充实测：零首值时 ulcer_index 产出 NaN 且单日触发 9 条 RuntimeWarning；
+#      含 NaN 序列的 return_rate 仍给出确定数值（静默算错），一并纳入 P6。
+# ────────────────────────────────────────────────────────────────────────
+
 import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -295,7 +314,11 @@ def test_vector_basic_nav():
 
 
 def test_vector_fee_deduction():
-    """T1：平价平仓扣费 1300；换仓另扣买入佣金 300，覆盖买卖两分支。"""
+    """T1：建仓佣金 + 平价平仓扣费；换仓再扣买入佣金，覆盖买卖两分支。
+
+    [修复] 2026-11-16 P3：旧期望（首日建仓免费、平仓恰好 1300）本身是缺陷
+    行为 —— 空仓建仓此前完全不计费。现期望按费用时间线独立推导。
+    """
     from core.backtest import VectorBacktester
     dates = _mk_dates(3)
     flat = pd.DataFrame({'close': [100.0] * 3}, index=dates)
@@ -305,11 +328,13 @@ def test_vector_fee_deduction():
                 .run(lambda date: targets.get(date, {}),
                      rebalance=_TestScheduler([dates[0], dates[1]])))
     nav = list(analyzer.daily_assets.values())
-    # 卖出 1e6：佣金 max(1e6*0.0003, 5)=300，印花税 1e6*0.001=1000。
-    assert nav == [1_000_000.0, 998_700.0, 998_700.0], nav
-    assert 1e6 - nav[-1] == 1300.0, '平仓费用必须等于理论值 1300'
+    # t0 买 1e6 → 佣金 300 ⇒ 999700；
+    # t1 卖 999700 → 佣金 max(999700*0.0003,5)=299.91 + 印花 999.70 = 1299.61
+    # ⇒ 998400.39。
+    assert nav == [999_700.0, 998_400.39, 998_400.39], nav
+    assert round(1e6 - nav[-1], 2) == 1599.61, '建仓佣金 300 + 平仓费用 1299.61'
 
-    # 同一测试覆盖 current_weights 非空时的买入佣金分支：TEST → OTHER。
+    # 同一测试覆盖买入佣金分支：TEST → OTHER。
     other = pd.DataFrame({'close': [100.0] * 3}, index=dates)
     switches = {dates[0]: {'TEST': 1.0}, dates[1]: {'OTHER': 1.0}}
     switched = (VectorBacktester().set_init_cash(1e6).set_fee_config(FEE)
@@ -317,8 +342,9 @@ def test_vector_fee_deduction():
                 .run(lambda date: switches.get(date, {}),
                      rebalance=_TestScheduler([dates[0], dates[1]])))
     switched_nav = list(switched.daily_assets.values())
-    # 换仓总费用 = 卖出佣金 300 + 印花税 1000 + 买入佣金 300。
-    assert switched_nav[-1] == 998_400.0, switched_nav
+    # t1 卖 TEST 999700（299.91 + 999.70）+ 买 OTHER 999700（299.91）= 1599.52
+    # ⇒ 999700 - 1599.52 = 998100.48。
+    assert switched_nav[-1] == 998_100.48, switched_nav
 
 
 def test_vector_rebalance_dates_explicit():
@@ -489,11 +515,18 @@ def test_zero_vol_returns_none():
 
 
 def test_all_frequencies_supported():
-    """T3：三份实现均支持十种频率；旧别名与 pandas 3.x 新别名结果一致。"""
-    from core.backtest import _make_rebalance_set as core_make
+    """T3+P8：四端实现均支持十种频率；旧别名等价；所有日期都是真实交易日。
+
+    [修复] 2026-11-16 P8：makers 由三端扩为四端（纳入 pms），并新增
+    「结果 ⊆ 输入交易日」与「具体日期真值」断言 —— 只比数量无法发现
+    pms 旧实现返回 resample 周期标签（D 曾产出 700 个日期、M/ME 含周末）。
+    """
+    from core.backtest import make_rebalance_set as core_make
     from factor.v61 import FacEngine as FacEngineV61
     from factor.v6 import FacEngine as FacEngineV6
+    from pms.v1.style_composer import _make_rebalance_set as pms_make
     dates = pd.bdate_range('2020-01-01', periods=500)
+    valid = {pd.Timestamp(d.date()) for d in dates}
     expected_counts = {
         'D': 500, 'W': 101, 'M': 23, 'ME': 23,
         'Y': 2, 'YE': 2, 'A': 2, 'Q': 8, 'QE': 8,
@@ -504,23 +537,443 @@ def test_all_frequencies_supported():
         'core': core_make,
         'factor/v61': FacEngineV61._make_rebalance_set,
         'factor/v6': FacEngineV6._make_rebalance_set,
+        'pms': pms_make,
     }
     for owner, make in makers.items():
         result = {freq: make(dates, freq) for freq in expected_counts}
         for freq, expected in expected_counts.items():
             assert len(result[freq]) == expected, (
                 f'{owner} {freq}: {len(result[freq])} != {expected}')
+            assert result[freq] <= valid, (
+                f'{owner} {freq}: 含非交易日 {sorted(result[freq] - valid)[:3]}')
         assert result['Y'] == result['YE'] == result['A'], owner
         assert result['Q'] == result['QE'], owner
         assert min(result['5D']) == pd.Timestamp(dates[4].date()), owner
+        # 真值（不比数量）：ME 必须是每月最后一个真实交易日。
+        me = sorted(result['ME'])
+        assert me[0] == pd.Timestamp('2020-01-31'), (owner, me[0])
+        assert me[1] == pd.Timestamp('2020-02-28'), (
+            f'{owner}: 2020-02-29 为周六，须回退到 2/28，实际 {me[1]}')
 
-        # 三份实现都必须消费 Scheduler.generate，而非只验证字符串频率路径。
+        # 四端实现都必须消费 Scheduler.generate，而非只验证字符串频率路径。
         scheduler = _TestScheduler([dates[0], dates[4]])
         scheduled = make(dates, scheduler)
         assert scheduled == {
             pd.Timestamp(dates[0].date()), pd.Timestamp(dates[4].date()),
         }, owner
         assert scheduler.received.equals(dates), owner
+
+
+def test_make_rebalance_set_contract():
+    """P8：公开契约唯一实现 + 四端私有名逐日一致 + 非法输入响亮报错。"""
+    from core.backtest import make_rebalance_set, _make_rebalance_set
+    from factor.v61 import FacEngine as FacEngineV61
+    from factor.v6 import FacEngine as FacEngineV6
+    from pms.v1.style_composer import _make_rebalance_set as pms_make
+    dates = pd.bdate_range('2020-01-01', periods=500)
+    delegates = {'core 私有委托': _make_rebalance_set,
+                 'factor/v61': FacEngineV61._make_rebalance_set,
+                 'factor/v6': FacEngineV6._make_rebalance_set,
+                 'pms': pms_make}
+    for freq in ('D', 'W', 'M', 'ME', 'Y', 'A', 'YE', 'Q', 'QE', '5D'):
+        ref = make_rebalance_set(dates, freq)
+        for owner, make in delegates.items():
+            assert make(dates, freq) == ref, f'{owner} {freq} 与公开实现不一致'
+
+    for label, fn in [('空 dates', lambda: make_rebalance_set(dates[:0], 'M')),
+                      ('0D 间隔', lambda: make_rebalance_set(dates, '0D')),
+                      ('非法频率', lambda: make_rebalance_set(dates, 'NOT_A_FREQ'))]:
+        try:
+            fn()
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f'{label} 未抛出 ValueError（非法输入不得静默通过）')
+
+    # Scheduler 返回日期经午夜归一后必须属于输入；输入外日期不得静默过滤或保留。
+    scheduler = _TestScheduler([dates[0], dates[-1]])
+    assert make_rebalance_set(dates, scheduler) == {
+        pd.Timestamp(dates[0].date()), pd.Timestamp(dates[-1].date())}
+
+    class _InvalidScheduler:
+        def generate(self, _idx):
+            return [dates[-1] + pd.Timedelta(days=1)]
+
+    try:
+        make_rebalance_set(dates, _InvalidScheduler())
+    except ValueError as exc:
+        assert '输入外调仓日' in str(exc)
+    else:
+        raise AssertionError('Scheduler 输入外日期未抛出 ValueError')
+
+
+def _run_weight_plan(plan, symbols=('A',), fee=FEE, closes=None, credit='auto', dates=None):
+    """按"每日目标权重计划"跑 vector（每日都是调仓日、价格默认恒定 100）。
+
+    [新增] 2026-11-16 P2/P3 场景脚手架：显式 Scheduler 保证每天都调仓，
+    恒定价格使 NAV 变化只可能来自费用 —— 费用断言不被价格噪声稀释。
+    dates 可显式传入（P1 需要跨周末的自然日间隔用例）。
+    """
+    from core.backtest import run_vectorized
+    n = len(plan)
+    dates = _mk_dates(n) if dates is None else pd.DatetimeIndex(dates)
+    assets = {}
+    for k, s in enumerate(symbols):
+        series = [100.0] * n if closes is None else closes[s]
+        assets[s] = pd.DataFrame({'close': series}, index=dates)
+    table = {dates[i]: plan[i] for i in range(n)}
+
+    class _Daily:
+        def generate(self, _idx):
+            return list(dates)
+
+    # [新增] 2026-11-16 P1：含负权重的计划必须显式声明融券口径（否则响亮报错）。
+    #   本脚手架对负权重场景统一选"零融券成本"研究口径，使费用断言只反映
+    #   佣金/印花、不被利息污染；P1 的计息用例自行显式传 credit。
+    if credit == 'auto':
+        has_short = any(w < 0 for target in plan for w in target.values())
+        credit = {'sec_rate': 0.0} if has_short else None
+    analyzer = run_vectorized(assets, dates, list(symbols),
+                              lambda d: table.get(d, {}), rebalance=_Daily(),
+                              initial_capital=1e6, fee_config=fee, credit_config=credit)
+    return list(analyzer.daily_assets.values())
+
+
+def test_vector_fee_turnover_scenarios():
+    """P2/P3：10 个换手场景的费用必须等于独立推导的时间线（含多空/开平/翻向）。
+
+    [新增] 2026-11-16 依据 kimi修复提示词.md §3.4/§3.5。
+    每个期望都是手工费用时间线的字面量（平价 100、1e6、佣金万三、印花千一、
+    最低佣金 5 不触发），**不是**用旧期末值倒凑。修复前场景 1/2/4 费为 0。
+    """
+    L, S, F = {'A': 1.0}, {'A': -1.0}, {}
+    cases = [
+        # t1 买 1e6 → 佣金 300
+        ('空仓→多头', [F, L, L], [1000000.0, 999700.0, 999700.0]),
+        # t1 卖开 1e6 → 佣金 300 + 印花 1000
+        ('空仓→空头', [F, S, S], [1000000.0, 998700.0, 998700.0]),
+        # t0 买 1e6→300；t1 卖 999700 → 299.91+999.70=1299.61
+        ('多头→空仓', [L, F, F], [999700.0, 998400.39, 998400.39]),
+        # t0 卖开 1e6→1300；t1 买平 998700 → 299.61
+        ('空头→空仓', [S, F, F], [998700.0, 998400.39, 998400.39]),
+        # t0→300；t1 卖 2×999700=1999400 → 599.82+1999.40=2599.22
+        ('多翻空', [L, S, S], [999700.0, 997100.78, 997100.78]),
+        # t0→1300；t1 买 2×998700=1997400 → 599.22（全买入，无印花）
+        ('空翻多', [S, L, L], [998700.0, 998100.78, 998100.78]),
+        # t0→300；t1→1299.61；t2 重建 998400.39 → 299.520117
+        ('全平后再建仓', [L, F, L], [999700.0, 998400.39, 998100.87]),
+        # t0 买 A→300；t1 卖 A 999700(1299.61) + 买 B 999700(299.91) = 1599.52
+        ('多品种同时买卖', [{'A': 1.0}, {'B': 1.0}, {'B': 1.0}],
+         [999700.0, 998100.48, 998100.48]),
+        # 全程空仓 → 零费
+        ('空仓→空仓', [F, F, F], [1000000.0, 1000000.0, 1000000.0]),
+        # t0 买 500000→150；t1 买 0.5×999850=499925 → 149.9775（非空加仓本就计费）
+        ('多头加仓0.5→1.0', [{'A': 0.5}, {'A': 1.0}, {'A': 1.0}],
+         [999850.0, 999700.02, 999700.02]),
+    ]
+    for name, plan, expected in cases:
+        symbols = tuple(sorted({c for w in plan for c in w})) or ('A',)
+        actual = _run_weight_plan(plan, symbols=symbols)
+        assert actual == expected, f'{name}\n  实际={actual}\n  理论={expected}'
+
+
+def test_vector_fee_order_independence():
+    """P2/P3：品种输入顺序不得影响 NAV（固定 trade_nav 消除 set 哈希顺序噪声）。"""
+    import itertools
+    plans = [
+        [{'A': 0.5, 'B': -0.3, 'C': 0.2}, {'A': -0.2, 'B': 0.4, 'C': 0.1}],
+        [{'A': 1.0, 'B': 0.5}, {'C': 0.3, 'A': -0.4}],
+        [{'A': -1.0}, {'A': 1.0}],
+        [{'A': 0.6, 'B': 0.4}, {'A': 0.2, 'B': 0.2, 'C': 0.6}],
+    ]
+    for plan in plans:
+        symbols = sorted({c for w in plan for c in w})
+        base = None
+        for perm in itertools.permutations(symbols):
+            nav = _run_weight_plan(plan, symbols=perm)
+            if base is None:
+                base = nav
+            assert nav == base, f'品种顺序 {perm} 影响 NAV：{nav} vs {base}'
+
+
+def test_vector_free_fee_path_unaffected():
+    """P2/P3：fee_config=None 时 NAV 只由价格与权重决定（费用代码零影响）。
+
+    免费路径的独立推导：t0 满仓 A；t1 涨 10% ⇒ 1.1e6，再把权重降为 0.5；
+    t2 A 跌 10% ⇒ ret=0.5×(-0.1)=-0.05 ⇒ 1.1e6×0.95=1045000。
+    """
+    nav = _run_weight_plan([{'A': 1.0}, {'A': 0.5}, {'A': 0.5}], fee=None,
+                           closes={'A': [100.0, 110.0, 99.0]})
+    assert nav == [1000000.0, 1100000.0, 1045000.0], nav
+    # 同一计划在含费下必须不同，证明该用例确实能区分"是否计费"（非空洞通过）。
+    charged = _run_weight_plan([{'A': 1.0}, {'A': 0.5}, {'A': 0.5}], fee=FEE,
+                               closes={'A': [100.0, 110.0, 99.0]})
+    assert charged[-1] < nav[-1]
+
+
+def test_vector_credit_config_semantics():
+    """P1：credit_config 三态语义 —— 未声明响亮报错 / {} 用默认 / 显式零成本。
+
+    [新增] 2026-11-16 依据 kimi修复提示词.md §5.1/§5.6。
+    """
+    from core.account import DEFAULT_CREDIT_CONFIG
+    from core.backtest import VectorBacktester
+    plan = [{'A': -1.0}, {'A': -1.0}]
+    dates = pd.DatetimeIndex(['2024-01-04', '2024-01-05'])
+
+    # ① None（未声明）+ 负权重 → 响亮报错，消息给出两种迁移方式。
+    try:
+        _run_weight_plan(plan, fee=None, credit=None, dates=dates)
+    except ValueError as exc:
+        msg = str(exc)
+        assert 'credit_config={}' in msg and 'sec_rate' in msg, msg
+        assert str(DEFAULT_CREDIT_CONFIG['sec_rate']) in msg, msg
+    else:
+        raise AssertionError('负权重 + credit_config=None 必须 ValueError（不得静默免息）')
+
+    # ② 显式零融券成本：零费零息 ⇒ NAV 恒定。
+    free = _run_weight_plan(plan, fee=None, credit={'sec_rate': 0.0}, dates=dates)
+    assert free == [1000000.0, 1000000.0], free
+
+    # ③ {} 走默认利率：interest = 1e6 × 0.086 × 1 / 360。
+    rate = DEFAULT_CREDIT_CONFIG['sec_rate']
+    charged = _run_weight_plan(plan, fee=None, credit={}, dates=dates)
+    assert charged == [1000000.0, round(1e6 - 1e6 * rate / 360, 2)], charged
+    assert charged[-1] < free[-1], '默认口径必须真的计息（否则三态区分是空洞的）'
+
+    # ④ 稀疏覆盖：{'sec_rate': 0.36} → 1e6 × 0.36 / 360 = 1000。
+    custom = _run_weight_plan(plan, fee=None, credit={'sec_rate': 0.36}, dates=dates)
+    assert custom == [1000000.0, 999000.0], custom
+
+    # ⑤ 纯多头 + None 完全不受影响（不得误伤多头路径）。
+    long_only = _run_weight_plan([{'A': 1.0}, {'A': 1.0}], fee=None,
+                                 credit=None, dates=dates)
+    assert long_only == [1000000.0, 1000000.0], long_only
+
+    # ⑥ VectorBacktester 链式 setter：未设置时同样报错，设置零口径后放行。
+    data = pd.DataFrame({'close': [100.0, 100.0]}, index=dates)
+    try:
+        (VectorBacktester().add_data('A', data)
+         .run(lambda d: {'A': -1.0}, rebalance=_TestScheduler([dates[0]])))
+    except ValueError as exc:
+        assert 'credit_config' in str(exc)
+    else:
+        raise AssertionError('VectorBacktester 未透传 credit_config=None 的负权重护栏')
+    analyzer = (VectorBacktester().set_credit_config({'sec_rate': 0.0})
+                .add_data('A', data)
+                .run(lambda d: {'A': -1.0}, rebalance=_TestScheduler([dates[0]])))
+    assert list(analyzer.daily_assets.values()) == [1000000.0, 1000000.0]
+
+
+def test_vector_credit_interest_natural_days():
+    """P1：自然日计息顺序 —— 周五→周一 3 天、开仓日 0、当日平仓先计息、收益后基准。
+
+    期望值由 interest = short_val × sec_rate × days / 360 的定义式直接写出，
+    不调用被测实现；days 取自然日差（2024-01-05 → 2024-01-08 跨周末 = 3）。
+    """
+    from core.account import DEFAULT_CREDIT_CONFIG
+    rate = DEFAULT_CREDIT_CONFIG['sec_rate']
+    S, F = {'A': -1.0}, {}
+    dates = pd.DatetimeIndex(['2024-01-04', '2024-01-05', '2024-01-08'])  # 四/五/一
+
+    # ① 持有空头跨周末：t1 计 1 天、t2 计 3 天（不是 1 个交易日）。
+    nav1 = 1e6 - 1e6 * rate * 1 / 360
+    expected = [1000000.0, round(nav1, 2), round(nav1 - nav1 * rate * 3 / 360, 2)]
+    actual = _run_weight_plan([S, S, S], fee=None, credit={}, dates=dates)
+    assert actual == expected, (actual, expected)
+    # 反证：若误按交易日间隔（1 天）计息，末值必然不同 → 用例非空洞。
+    assert actual[-1] != round(nav1 - nav1 * rate * 1 / 360, 2)
+
+    # ② 当日平仓 = 先计息再平仓；之后无空头不再计息。
+    closed = _run_weight_plan([S, F, F], fee=None, credit={}, dates=dates)
+    assert closed == [1000000.0, round(nav1, 2), round(nav1, 2)], closed
+
+    # ③ 开仓当日利息 0；新开仓不承担上一区间利息。
+    opened_late = _run_weight_plan([F, S, S], fee=None, credit={}, dates=dates)
+    assert opened_late == [1000000.0, 1000000.0,
+                           round(1e6 - 1e6 * rate * 3 / 360, 2)], opened_late
+
+    # ④ 计息基准 = 收益后的 nav：标的 +10% ⇒ 空头 nav 变 900000，利息 215。
+    two = pd.DatetimeIndex(['2024-01-04', '2024-01-05'])
+    moved = _run_weight_plan([S, S], fee=None, credit={}, dates=two,
+                             closes={'A': [100.0, 110.0]})
+    assert moved == [1000000.0, 899785.0], moved
+
+
+def test_tiny_nonzero_drawdown_kept():
+    """P0 补盲：微小但非零的回撤（~1e-6）不得被 1e-12 残差判据吞掉。
+
+    [新增] 2026-11-16 阶段 0（kimi修复提示词.md §2.1-3）。
+    既有 test_zero_vol_returns_none 只锁"零/残差回撤 → None/0"，
+    缺少"非零小回撤仍要算出"的对照 —— 把判据调宽也能全绿，测试有空洞。
+    期望值由 cumulative 独立推导，不调用被测实现。
+    """
+    analyzer = _mk_analyzer([100.0, 100.0001, 100.0, 100.0002])
+    expected_dd = 1.0 - 100.0 / 100.0001      # 峰=100.0001（第 2 根），谷=100.0
+    result = analyzer.max_drawdown()
+    assert result is not None, '非零小回撤被残差判据误杀'
+    rate, peak, trough = result
+    dates = sorted(analyzer.daily_assets)
+    assert abs(rate + expected_dd) < 1e-12, (rate, expected_dd)
+    assert (peak, trough) == (dates[1], dates[2]), (peak, trough)
+    assert analyzer.max_dd_duration() == 1
+    assert analyzer.max_dd_recovery() == 1, '谷后第 1 根(100.0002)已超前高'
+    expected_ulcer = np.sqrt(np.mean(np.array([0.0, 0.0, expected_dd * 100, 0.0]) ** 2))
+    ulcer = analyzer.ulcer_index()
+    assert abs(ulcer - expected_ulcer) < 1e-9, (ulcer, expected_ulcer)
+    assert analyzer.upi() is not None, '非零 Ulcer 下 UPI 不应被残差判据吞掉'
+
+
+def test_nav_start_validity_guards():
+    """P6：净值首值/有限性守卫 —— 异常输入一致 None，合法极端输入不受影响。
+
+    [新增] 2026-11-16 依据 kimi修复提示词.md §6.1/§6.2/§6.4。
+    """
+    import warnings
+
+    def guards(nav):
+        analyzer = _mk_analyzer(nav)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter('always')
+            out = {'return_rate': analyzer.return_rate(), 'mdd': analyzer.max_drawdown(),
+                   'duration': analyzer.max_dd_duration(),
+                   'recovery': analyzer.max_dd_recovery(),
+                   'ulcer': analyzer.ulcer_index(), 'volatility': analyzer.volatility(),
+                   'returns_all': analyzer.returns('all')['all']}
+        n = sum(issubclass(w.category, RuntimeWarning) for w in caught)
+        return out, n
+
+    # ① 极小正首值是合法净值：-10% / MDD -25%（尺度不变，不得套 _is_zero）。
+    out, _ = guards([1e-16, 1.2e-16, 0.9e-16])
+    assert abs(out['return_rate'] + 0.1) < 1e-12, out
+    assert abs(out['mdd'][0] + 0.25) < 1e-12, out
+    assert out['duration'] == 1 and out['recovery'] is None
+
+    # ② 异常输入：首值非正/非有限、序列含 NaN 或 ±inf → 全部 None 且无警告刷屏。
+    for label, nav in [('零首值', [0.0, 1.0, 1.1]), ('负首值', [-1.0, 1.0, 1.1]),
+                       ('NaN首值', [np.nan, 1.0, 1.1]), ('inf首值', [np.inf, 1.0, 1.1]),
+                       ('中间NaN', [100.0, np.nan, 90.0]), ('中间inf', [100.0, np.inf, 90.0])]:
+        out, n = guards(nav)
+        for key, value in out.items():
+            assert value is None, f'{label}: {key} 应为 None，实际 {value}'
+        assert n <= 1, f'{label}: RuntimeWarning 刷屏 {n} 条'
+
+    # ③ 平坦序列与真实 -100% 回撤的既有语义不变。
+    out, _ = guards([100.0, 100.0, 100.0])
+    assert out['mdd'] is None and out['duration'] == 0 and out['recovery'] == 0
+    assert out['ulcer'] == 0.0 and out['volatility'] == 0.0
+    out, _ = guards([100.0, 50.0, 0.0])
+    assert out['mdd'][0] == -1.0 and out['return_rate'] == -1.0
+
+
+def test_drawdown_tie_takes_first_position():
+    """P5 特征测试：并列峰/谷时 argmax 必须取**首个**位置（单源化不得改此口径）。"""
+    analyzer = _mk_analyzer([100.0, 120.0, 90.0, 120.0, 90.0])
+    rate, peak, trough = analyzer.max_drawdown()
+    dates = sorted(analyzer.daily_assets)
+    assert abs(rate - (-0.25)) < 1e-12, rate
+    assert peak == dates[1], f'并列峰应取首个（{dates[1]}），实际 {peak}'
+    assert trough == dates[2], f'并列最深谷应取首个（{dates[2]}），实际 {trough}'
+    assert analyzer.max_dd_duration() == 1
+    # 第 4 根（并列峰 120）已回到前高 ⇒ 谷后第 1 根恢复。
+    # （"并列峰"与"未恢复"不可能同序列成立：第二个峰必然触发恢复。）
+    assert analyzer.max_dd_recovery() == 1, analyzer.max_dd_recovery()
+    # 并列最深谷 + 未恢复：首个谷仍取 dates[2]，末尾未回前高 ⇒ None。
+    unrecovered = _mk_analyzer([100.0, 120.0, 90.0, 110.0, 90.0])
+    assert unrecovered.max_drawdown()[2] == dates[2], '并列最深谷应取首个位置'
+    assert unrecovered.max_dd_recovery() is None, '未回到前高不得虚构恢复天数'
+
+
+def test_bench_report_partial_degradation():
+    """P7：基准报告三段降级 —— 对比表不随基准失效隐藏，超额 N/A + 诊断，无警告刷屏。"""
+    import warnings
+    from core.analyzer import AccountAnalyzer
+    strat = [100.0, 101.0, 102.0, 103.0, 104.0]
+
+    def report(bench, strat_vals=strat):
+        analyzer = _mk_analyzer(strat_vals)
+        bench_dates = _mk_dates(len(bench))
+        analyzer.set_benchmark({d.date(): float(v)
+                                for d, v in zip(bench_dates, bench)}, '基准')
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter('always')
+            data = analyzer._build_report_data()
+        rows = {r['指标']: r['策略'] for r in data['cmp_rows']}
+        n = sum(issubclass(w.category, RuntimeWarning) for w in caught)
+        return data, rows, n
+
+    data, rows, _ = report([200.0, 202.0, 204.0, 206.0, 208.0])
+    assert data['has_bench'] and data['has_bench_table'] and not data['diagnostics']
+    assert data['can_render_strategy']
+    assert rows['超额收益'] != 'N/A' and '数据诊断' not in rows
+
+    data, rows, n = report([0.0, 202.0, 204.0, 206.0, 208.0])
+    assert data['has_bench_table'], '基准首值坏不应隐藏整个对比表'
+    assert not data['has_bench'], '基准首值坏不应渲染基准曲线（避免全 0% 假曲线）'
+    assert rows['超额收益'] == 'N/A' and '数据诊断' in rows
+    assert '累计收益率' in rows, '策略与基准各自指标仍应列出'
+    assert len(data['diagnostics']) == 1 and '基准首值无效' in data['diagnostics'][0]
+    assert n <= 1, f'坏基准警告刷屏：{n} 条'
+
+    data, rows, _ = report([200.0, 202.0, 204.0, 206.0, 208.0],
+                           strat_vals=[0.0, 101.0, 102.0, 103.0, 104.0])
+    assert data['has_bench_table'] and not data['has_bench'], '策略首值坏不得渲染归一化收益对比图'
+    assert not data['can_render_strategy'], '策略零首值不得被前端画成全 0% 假曲线'
+    assert rows['超额收益'] == 'N/A' and '策略首值无效' in data['diagnostics'][0]
+
+    data, rows, n = report([200.0, 202.0, np.nan, 206.0, 208.0])
+    assert rows['超额收益'] == 'N/A' and not data['has_bench']
+    assert 'NaN' in data['diagnostics'][0]
+    assert n <= 1
+
+    assert AccountAnalyzer._fmt(np.nan, '.1%') == 'N/A'
+    assert AccountAnalyzer._fmt(np.inf, '.2f') == 'N/A'
+    assert AccountAnalyzer._fmt(-np.inf, '.1%') == 'N/A'
+
+    # 恒定主动收益只剩浮点残差跟踪误差时，IR 不得再次放大成天文数字。
+    dates = _mk_dates(253)
+    nav = 1e6 * (1.001 ** np.arange(len(dates)))
+    analyzer = AccountAnalyzer(daily_assets={d.date(): float(v) for d, v in zip(dates, nav)})
+    analyzer.set_benchmark({d.date(): 1e6 for d in dates}, 'flat')
+    rows = {r['指标']: r['策略'] for r in analyzer._build_report_data()['cmp_rows']}
+    assert '信息比率' not in rows, rows.get('信息比率')
+
+
+def test_collect_metrics_exception_leaves_trace():
+    """P9：单指标异常不再无声消失 —— 结果留痕 error + 日志，其余指标不受影响。"""
+    import logging
+    analyzer = _mk_analyzer([100.0, 110.0, 105.0])
+
+    def _boom():
+        raise RuntimeError('boom')
+
+    _boom._is_metric = True
+    _boom._metric_name = '爆炸指标'
+    _boom._metric_group = '风险'
+    _boom._metric_desc = 'P9 测试用'
+    _boom._metric_fmt = '.2f'
+    _boom._metric_order = 1
+    analyzer.boom_metric = _boom
+
+    records = []
+
+    class _Capture(logging.Handler):
+        def emit(self, record):
+            records.append(record)
+
+    logger = logging.getLogger('core.analyzer')
+    handler = _Capture()
+    logger.addHandler(handler)
+    try:
+        metrics = analyzer._collect_metrics()
+    finally:
+        logger.removeHandler(handler)
+
+    assert '爆炸指标' in metrics, '异常指标不应从结果中无声消失'
+    entry = metrics['爆炸指标']
+    assert entry['value'] is None and entry['error'] == 'RuntimeError: boom', entry
+    assert '累计收益率' in metrics and metrics['累计收益率']['value'] is not None
+    assert any('boom_metric' in r.getMessage() for r in records), '异常未写日志（仍属静默吞噬）'
 
 
 # ────────────────────────────────────────────────────────────────────────
@@ -539,7 +992,18 @@ def main():
              ('T2 波动率 252 年化', test_volatility_uses_252),
              ('T2 Sharpe 扣无风险利率', test_sharpe_subtracts_risk_free),
              ('T2/P0 浮点残差分母', test_zero_vol_returns_none),
-             ('T3 全频率兼容', test_all_frequencies_supported)]
+             ('T3 全频率兼容', test_all_frequencies_supported),
+             ('P0 微小非零回撤保留', test_tiny_nonzero_drawdown_kept),
+             ('P2/P3 换手费用十场景', test_vector_fee_turnover_scenarios),
+             ('P2/P3 品种顺序无关', test_vector_fee_order_independence),
+             ('P2/P3 免费路径零影响', test_vector_free_fee_path_unaffected),
+             ('P8 调仓日公开契约', test_make_rebalance_set_contract),
+             ('P1 融券三态语义', test_vector_credit_config_semantics),
+             ('P1 自然日计息顺序', test_vector_credit_interest_natural_days),
+             ('P6 净值首值与有限性守卫', test_nav_start_validity_guards),
+             ('P5 并列峰谷取首个位置', test_drawdown_tie_takes_first_position),
+             ('P7 基准报告部分降级', test_bench_report_partial_degradation),
+             ('P9 指标异常留痕', test_collect_metrics_exception_leaves_trace)]
     fails = []
     for name, fn in cases:
         try:

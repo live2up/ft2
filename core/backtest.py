@@ -29,7 +29,7 @@ core/backtest.py — 简化回测入口 (Engine 二次封装)
     VectorBacktester — 向量矩阵流程封装 (add_data → run/run_panel)
   原子层 (模块级函数, 无状态/可复用):
     run_vectorized       — 通用矩阵回测引擎 (weight_fn 回调驱动)
-    _make_rebalance_set  — 调仓日生成工具
+    make_rebalance_set   — 调仓日生成工具（[新增] 2026-11-16 P8 公开契约，四端共用）
 
   判断标准: 函数看"通用性" (无状态、可复用 → 原子化模块函数),
            类看"应用场景" (有状态、有流程 → 封装)。
@@ -46,7 +46,8 @@ from typing import Dict, Optional, Any
 from dataclasses import asdict
 
 from .engine import Engine
-from .account import BenchHolder, ACCOUNT_TYPES, _normalize_fee_config, _stock_fee
+from .account import (BenchHolder, ACCOUNT_TYPES, DEFAULT_CREDIT_CONFIG,
+                      _normalize_fee_config, _stock_fee)
 from .storage import context
 from .analyzer import AccountAnalyzer
 
@@ -437,6 +438,7 @@ class VectorBacktester:
         self._symbol_names: Dict[str, str] = {}
         self._init_cash: float = 1e6
         self._fee_config: Optional[dict] = None
+        self._credit_config: Optional[dict] = None  # [新增] 2026-11-16 P1
 
     # ── 配置 (链式) ──
 
@@ -448,6 +450,20 @@ class VectorBacktester:
     def set_fee_config(self, fee_config: dict) -> 'VectorBacktester':
         """设置费率配置"""
         self._fee_config = fee_config
+        return self
+
+    def set_credit_config(self, credit_config: dict) -> 'VectorBacktester':
+        """[新增] 2026-11-16 P1：设置 vector 路径的融券口径（三态语义）。
+
+        · 不调用本方法（None）→ weight_fn 给出负权重即 ValueError（响亮报错）；
+        · set_credit_config({}) → 按 DEFAULT_CREDIT_CONFIG 的 sec_rate=0.086 计息；
+        · set_credit_config({'sec_rate': 0.0}) → 显式零融券成本（研究用）。
+
+        ⚠️ 与 Backtester.set_credit_config 同名但口径不同：本方法作用于
+        **vector 连续权重模型的融券市值研究代理**，事件驱动 full/fast 走的是
+        AccountManager 的融券本金台账，两者不逐值等价（见 run_vectorized docstring）。
+        """
+        self._credit_config = credit_config
         return self
 
     # ── 数据注入 ──
@@ -559,7 +575,7 @@ class VectorBacktester:
 
         return run_vectorized(self.assets, dates, list(self.assets.keys()),
                               weight_fn, rebalance, self._init_cash,
-                              start_time, self._fee_config)
+                              start_time, self._fee_config, self._credit_config)
 
 
 # ============================================================
@@ -569,19 +585,56 @@ class VectorBacktester:
 #   被 VectorBacktester（流程封装）与 pms/v1（直接调用）共同复用；
 #   引擎不依赖任何流程类，保持"流程依赖引擎、引擎独立"的方向。
 
-def _make_rebalance_set(dates: pd.DatetimeIndex, rebalance) -> set:
-    """生成调仓日集合（兼容字符串和 v3 RebalanceScheduler 对象）
+def make_rebalance_set(dates: pd.DatetimeIndex, rebalance) -> set:
+    """生成调仓日集合（**公开契约**，core / factor v61 / factor v6 / pms 四端共用唯一实现）。
 
-    字符串: 支持 '5D' 固定间隔 / 'D' / 'W' / 'M' / 'ME'
-    Scheduler: 调用 generate() 保持 v3 兼容
+    [新增] 2026-11-16 P8 收口。此前四份私有实现：
+      core/backtest.py · factor/v61/engine.py · factor/v6/engine.py ·
+      pms/v1/style_composer.py。
+      pms 版本取 `resample(...).index`（**周期标签**）而非真实交易日：
+      实测 500 个工作日输入下 D 产出 700 个日期（多 200 个周末）、M 有 6 个、
+      ME 有 7 个非交易日，Y/A/Q 直接 ValueError。pms 的 fast/full 模式用
+      `if current_date not in rb_dates` 判调仓，这些月份永不命中 ⇒ 整月静默不调仓。
+      其余三端取 Series 的**值**（`for d in rebalance_series`），结果本就落在输入内，
+      本函数原样保留该值路径作为 parity 基准（core/v61/v6 逐日期不变）。
+
+    契约：
+      1. 返回 set[pd.Timestamp]（午夜归一，沿用既有 `Timestamp(d.date())` 口径）；
+      2. 字符串频率下每个结果都是 dates 中真实存在的交易日
+         —— 不返回 resample 周期标签、不返回输入外日期；
+      3. 支持 D / W / M / ME / Y / A / YE / Q / QE / ND（如 '5D'）；
+      4. 支持 Scheduler 对象（有 .generate 方法），返回值午夜归一后必须属于
+         dates；输入外日期响亮报错，不静默过滤、不把周期标签当真实交易日；
+      5. 最后一个不完整周期由 resample 自然处理（与旧版一致）。
+
+    Args:
+        dates: 完整交易日序列（升序 DatetimeIndex）
+        rebalance: 'D'/'W'/'M'/'ME'/'Y'/'A'/'YE'/'Q'/'QE'/'5D' 或 Scheduler
+
+    Returns:
+        set[pd.Timestamp]；字符串频率下每个元素都属于 set(dates) 的午夜归一形式
+
+    Raises:
+        ValueError: dates 为空；ND 间隔 <= 0；频率无法被 pandas 解析；
+            Scheduler 返回午夜归一后不属于 dates 的调仓日。
     """
+    if len(dates) == 0:
+        raise ValueError('dates 为空，无法生成调仓日')
+
     if hasattr(rebalance, 'generate'):
         rb_dates = rebalance.generate(dates)
-        return {pd.Timestamp(d.date()) for d in rb_dates}
+        normalized = {pd.Timestamp(d).normalize() for d in rb_dates}
+        valid = {pd.Timestamp(d).normalize() for d in dates}
+        invalid = normalized - valid
+        if invalid:
+            raise ValueError(f'Scheduler 返回输入外调仓日: {sorted(invalid)[:3]}')
+        return normalized
 
     rebalance = str(rebalance)
     if rebalance.endswith('D') and rebalance[:-1].isdigit():
         interval = int(rebalance[:-1])
+        if interval <= 0:
+            raise ValueError(f'非法调仓间隔: {rebalance}（必须 >= 1D）')
         return {pd.Timestamp(dates[i].date())
                 for i in range(interval - 1, len(dates), interval)}
 
@@ -590,14 +643,26 @@ def _make_rebalance_set(dates: pd.DatetimeIndex, rebalance) -> set:
                 'Y': 'YE', 'A': 'YE', 'YE': 'YE',
                 'Q': 'QE', 'QE': 'QE'}
     freq = freq_map.get(rebalance, rebalance)
+    # [契约] 取 Series 的**值**而非 .index：resample(...).last() 的值是该周期内
+    #   最后一个真实交易日，而 .index 是周期标签（可能落在周末等非交易日）。
     rebalance_series = dates.to_series().resample(freq).last().dropna()
     return {pd.Timestamp(d.date()) for d in rebalance_series}
+
+
+def _make_rebalance_set(dates: pd.DatetimeIndex, rebalance) -> set:
+    """[兼容] 2026-11-16 P8：实现已收口为公开 `make_rebalance_set`（四端唯一实现）。
+
+    保留本私有名仅为不破坏既有 import（含历史回归测试与外部脚本）；
+    新代码请直接使用公开名。委托不产生任何行为差异。
+    """
+    return make_rebalance_set(dates, rebalance)
 
 
 def run_vectorized(assets: Dict[str, pd.DataFrame], dates: pd.DatetimeIndex,
                    symbols: list, weight_fn, rebalance='W',
                    initial_capital: float = 1e6, start_date=None,
-                   fee_config: Optional[dict] = None) -> AccountAnalyzer:
+                   fee_config: Optional[dict] = None,
+                   credit_config: Optional[dict] = None) -> AccountAnalyzer:
     """通用向量化回测核心（矩阵近似，无 lot_size）。
 
     将"每日调仓权重"抽象为回调 weight_fn，统一实现：
@@ -617,6 +682,23 @@ def run_vectorized(assets: Dict[str, pd.DataFrame], dates: pd.DatetimeIndex,
         start_date: 可选起始日期
         fee_config: 费率 {'commission_rate', 'stamp_tax_rate', 'min_commission'}
             （默认零费；需要费率时由调用方通过此参数传入，如佣金万1 → {'commission_rate': 0.0001}）
+        credit_config: [新增] 2026-11-16 P1 融券口径（**仅 vector 路径**，三态语义）：
+            · None（默认）= 未声明 → 一旦 weight_fn 给出负权重即**响亮报错** ValueError
+              （不再静默忽略融券成本；多空 SR 此前因此虚高）；
+            · {} = 显式采用 DEFAULT_CREDIT_CONFIG（sec_rate=0.086）计息；
+            · {'sec_rate': 0.0} = 显式选择零融券成本（研究用免费口径）；
+            · 其他稀疏 dict = 以 DEFAULT_CREDIT_CONFIG 为默认做稀疏覆盖。
+            ⚠️ 判定必须写 `credit_config is not None`，不能写 `if credit_config:`
+            （{} 是"显式用默认"，不是"不启用"）。纯多头组合不受本参数影响。
+
+            **口径声明：这是 vector 连续权重模型下的融券市值研究代理**：
+                interest = Σ(-w for w<0) × nav_after_return × sec_rate × days / 360
+            **不等于** AccountManager 的融券卖出净所得**本金台账**
+            （core/account.py 的 CreditLedger：principal × rate × days / 360）。
+            差异来源：① 市值随价格变动，代理口径的"本金"会漂移，本金台账固定在卖出时点；
+            ② 分红、部分还券等场景无对应；③ vector 是固定权重连续模型，
+            与事件驱动固定股数的持仓演化模型不同（见 core/AI.md）。
+            ⇒ 不得宣称 vector 与 fast/full 的融券结果逐值一致。
 
     Returns:
         AccountAnalyzer(daily_assets)
@@ -636,12 +718,18 @@ def run_vectorized(assets: Dict[str, pd.DataFrame], dates: pd.DatetimeIndex,
     returns_arr = np.nan_to_num(np.diff(price_arr, axis=0) / (price_arr[:-1] + 1e-12), nan=0.0)
 
     # 调仓日
-    rebalance_set = _make_rebalance_set(dates, rebalance)
+    rebalance_set = make_rebalance_set(dates, rebalance)
     fee = _normalize_fee_config(fee_config)   # [简化] 2026-09-20 稀疏覆盖归一化（单点共享）
 
     nav = float(initial_capital)
     daily_nav = {dates[0].date(): round(nav, 2)}
     current_weights: Dict[str, float] = {}
+
+    # [新增] 2026-11-16 P1：融券利率在循环外解析一次（三态语义见 docstring）。
+    #   None = 未声明（负权重将响亮报错）；{} 走默认 sec_rate=0.086；
+    #   稀疏 dict 以 DEFAULT_CREDIT_CONFIG 为默认覆盖。
+    sec_rate = (None if credit_config is None
+                else credit_config.get('sec_rate', DEFAULT_CREDIT_CONFIG['sec_rate']))
 
     for i in range(n):
         date = dates[i]
@@ -655,24 +743,72 @@ def run_vectorized(assets: Dict[str, pd.DataFrame], dates: pd.DatetimeIndex,
                     ret += w * returns_arr[i - 1, j]
             nav *= (1.0 + ret)
 
+        # [新增] 2026-11-16 P1：融券成本（研究代理口径，顺序硬约束）。
+        #   先计收益 → 再按"调仓前旧空头"计提本自然日间隔利息 → 再调仓：
+        #   ① 开仓当日利息为 0（当日尚无旧空头）；
+        #   ② 当日平仓 = 先计息再平仓；
+        #   ③ 周五→周一 days=3，按自然日而非交易日；
+        #   ④ 新开仓不承担上一区间利息（用 current_weights 旧值）；
+        #   ⑤ 计息基准 nav 是"收益后、扣息前"，调仓的 trade_nav 则是扣息后的值。
+        if i > 0 and sec_rate and current_weights:
+            days = (date.date() - dates[i - 1].date()).days
+            if days > 0:
+                short_val = sum(-w for w in current_weights.values() if w < 0) * nav
+                if short_val > 0:
+                    nav -= short_val * sec_rate * days / 360
+
         # 2. 调仓 (收盘后)
         if date in rebalance_set:
             new_weights = weight_fn(date) or {}
 
-            # 手续费（卖出/买入分量）
-            if current_weights:
-                sell_val = sum((w - new_weights.get(c, 0.0)) * nav
-                               for c, w in current_weights.items() if w > new_weights.get(c, 0.0))
-                buy_val = sum((w - current_weights.get(c, 0.0)) * nav
-                              for c, w in new_weights.items() if w > current_weights.get(c, 0.0))
-                if sell_val > 0:
-                    # [收口] 2026-09-27 走 account._stock_fee 唯一实现（round_digits=None 保持本路径历史不 round 口径）
-                    commission, stamp_tax = _stock_fee(sell_val, True, fee, round_digits=None)
-                    nav -= commission
-                    nav -= stamp_tax
-                if buy_val > 0:
-                    commission, _ = _stock_fee(buy_val, False, fee, round_digits=None)
-                    nav -= commission
+            # [新增] 2026-11-16 P1：负权重必须显式声明融券口径，否则响亮报错。
+            #   检查放在 weight_fn 返回时（weight_fn 是惰性回调，不能入口预取）。
+            #   依据：未声明时融券成本被静默忽略，多空 SR 因此虚高。
+            if credit_config is None and any(w < 0 for w in new_weights.values()):
+                raise ValueError(
+                    f'vector 路径检测到负权重（{date}），但未声明 credit_config ⇒ '
+                    f'融券成本将被静默忽略。请二选一：\n'
+                    f'  ① 传 credit_config={{}}        → 使用默认融券利率 '
+                    f'{DEFAULT_CREDIT_CONFIG["sec_rate"]}\n'
+                    f'  ② 传 credit_config={{"sec_rate": 0.0}} → 显式选择零融券成本（研究用）\n'
+                    f'或改用 mode="full"（但指数池因整手约束会失真，见 core/AI.md）')
+
+            # [修复] 2026-11-16 P2/P3：正负权重增量分解 + 固定 trade_nav + 汇总扣费。
+            #   原实现两个缺陷：
+            #     ① `if current_weights:` 使**空仓建仓 / 全平后再建仓**完全不计费
+            #        （实测：空仓→多头 1.0 费 0，应为 300；空仓→空头费 0，应为 1300）；
+            #     ② 买卖判据 `w > new_weights.get(c,0)` 假设权重为正，
+            #        使**空头平仓（-1→0）**两个分支都漏（实测费 0，应为 300）。
+            #        注：非空纯多头加仓旧逻辑已计费、空翻多旧逻辑已得 600，不在缺陷内。
+            #   现用 set 并集遍历 + 增量符号分解，统一覆盖多空/开平/翻向/建仓。
+            #
+            #   [为什么固定 trade_nav] 若逐品种立即扣费，下一品种成交额会基于已扣费
+            #   的 nav → 费用依赖品种遍历顺序，set 哈希顺序进入数值语义。
+            #   固定调仓前净值基准可消除该顺序噪声（顺序无关性有回归锁定）。
+            #
+            #   [为什么阈值 1e-9] 权重浮点相减会留下 ~1e-16 残差，乘以 nav 后约 1e-10 元；
+            #   若沿用 `> 0`，残差成交额会触发 min_commission（如 5 元）的误收。
+            #   1e-9 元以下视为无成交，常规数值下与旧公式逐位等价。
+            trade_nav = nav
+            sell_val = 0.0
+            buy_val = 0.0
+            for c in set(current_weights) | set(new_weights):
+                a = current_weights.get(c, 0.0)      # 旧权重
+                b = new_weights.get(c, 0.0)          # 新权重
+                if b < a:                            # 净卖出（含卖空开仓、多翻空两腿）
+                    sell_val += (a - b) * trade_nav
+                elif b > a:                          # 净买入（含买平空、空翻多两腿）
+                    buy_val += (b - a) * trade_nav
+
+            # 卖出一次、买入一次（最低佣金粒度本阶段**不改**，见 P4 待确认项）
+            if sell_val > 1e-9:
+                # [收口] 2026-09-27 走 account._stock_fee 唯一实现（round_digits=None 保持本路径历史不 round 口径）
+                commission, stamp_tax = _stock_fee(sell_val, True, fee, round_digits=None)
+                nav -= commission
+                nav -= stamp_tax
+            if buy_val > 1e-9:
+                commission, _ = _stock_fee(buy_val, False, fee, round_digits=None)
+                nav -= commission
 
             current_weights = new_weights
 
