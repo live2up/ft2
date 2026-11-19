@@ -122,11 +122,44 @@
  *         分支）与 StackedChart 里两处 'area' 死三元
  *   保持: 纯散点图的气泡/标签装饰抽为 decorateScatterSeries 后行为等价
  *
+ * v2.8 — 2026-11-19（S1-a：轴/图例/tooltip 收敛到共享规则，**输出零变化**）
+ *   收敛: 折线平滑默认值 —— 原先 5 处各自硬写 smooth:true，现收敛为 DEFAULT_LINE_SMOOTH
+ *         + applyLineSmooth（payload 未声明时才补；以后调"要不要平滑"只改一处）
+ *   收敛: StackedChart 的 xAxis / yAxis.scale / legend / tooltip 改用 CHART_AXIS_RULES
+ *         （原为 4 处手写，改一次规则要改两遍）；legend.build 增加可选 {type} 参数以
+ *         收编其 scroll/plain 分支，默认输出与原实现逐字段一致
+ *   不动: grid（堆叠图 top 随图例条数 32/40 变，与通用 50 不同）；Pie / Heatmap / Perf /
+ *         GenericChart 的 scatter 分支各自只有一份 option 组装、互不重复，抽出去只增间接
+ *   验证: 9 类图（line/bar/area/scatter/堆叠柱/堆叠面积/K线叠加/Grid）导出取 getOption，
+ *         改动前后**逐字段 diff 为空**；SSR 图元数与填充路径数完全一致
+ *
  * v2.0 — 2026-05-17
  *   新增: 滚动轴(line/area/bar/kline)、全屏(五个组件)
  *   重构: float → flex 统一布局
  *   优化: 全局ESC、updateChart不合并、滚动轴切换不重建
+ *
+ * ═══════════════════════════════════════════════════════════════════════════
+ * 分区索引（行号按 v2.7 定稿；增删代码后请顺手更新本表，勿让其腐烂）
+ * ═══════════════════════════════════════════════════════════════════════════
+ * | 分区     | 行号      | 内容                                                          |
+ * |----------|-----------|---------------------------------------------------------------|
+ * | 第零部分 | 158-627   | 规则与纯函数层：共享件/配色/数据纯函数/CHART_AXIS_RULES/识别   |
+ * | 第一部分 | 628-965   | Composable：useChart/useFullscreen/按钮工厂/ChartToolbar/ChartFrame |
+ * | 第二部分 | 966-2006  | 图表组件：Generic/Pie/Heatmap/Stacked/Perf/Grid/ChartRenderer  |
+ * | 第三部分 | 2007-2141 | CellRenderer（单元格分发）                                     |
+ * | 第四部分 | 2142-2203 | ColorPicker                                                    |
+ * | 第五部分 | 2204-2337 | TocMenu（目录 + 全页截图）                                     |
+ * | 第六部分 | 2338-2354 | Toast                                                          |
+ * | 第七部分 | 2355-2429 | createNotebookApp（入口）+ module.exports                      |
+ * ═══════════════════════════════════════════════════════════════════════════
  */
+
+// =============================================================================
+// 第零部分：规则与纯函数层
+//   无组件依赖（只用 Vue API 解构 + 浏览器全局）：共享件 / 配色与样式 / 数据纯函数 /
+//   CHART_AXIS_RULES / 类型识别三件套。分层约定：本部分不得引用第一~第七部分的任何符号，
+//   组件对本部分为单向依赖。
+// =============================================================================
 
 const { createApp, ref, computed, watch, onMounted, onUnmounted, nextTick } = Vue;
 
@@ -173,6 +206,18 @@ const COMMON_CHART_OPTIONS = {
     animation: false
 };
 
+// [新增] 2026-11-19 折线平滑的**唯一默认值**（原先 5 处各自硬写 true）
+//   line 一律平滑；bar/candlestick/scatter 无 smooth 概念。
+//   语义：payload 未声明 smooth 时才补默认值（显式声明优先）。
+//   ⚠ 注意 pyecharts 会把"等于默认值 False"的项 diff 掉，故 payload 实际几乎不会带
+//     smooth:false —— 也就是说这个常量目前就是"全局开关"。
+const DEFAULT_LINE_SMOOTH = true;
+
+function applyLineSmooth(base) {
+    if (base.smooth === undefined) base.smooth = DEFAULT_LINE_SMOOTH;
+    return base;
+}
+
 // [重构] 2026-05-30 Grid legend 高度（px），与后端 notebook.py legend_h 同步
 const GRID_LEGEND_HEIGHT = 28;
 
@@ -194,7 +239,7 @@ function buildAreaStyle(color) {
 
 // [新增] 2026-07-21 统一 line/area 系列样式，消除 PerfChart 中 5 处重复
 function lineSeries(name, data, opts = {}) {
-    return { name, type: 'line', smooth: true, symbol: 'none', data,
+    return { name, type: 'line', smooth: DEFAULT_LINE_SMOOTH, symbol: 'none', data,
         ...(opts.xAxisIndex !== undefined ? { xAxisIndex: opts.xAxisIndex } : {}),
         ...(opts.yAxisIndex !== undefined ? { yAxisIndex: opts.yAxisIndex } : {}),
         ...(opts.lineStyle ? { lineStyle: opts.lineStyle } : {}),
@@ -394,16 +439,19 @@ const CHART_AXIS_RULES = {
         applyGrid(series) {
             return series.map(s => {
                 const base = { ...s };
-                if (s.type === 'line') { base.smooth = true; base.showSymbol = false; }
+                if (s.type === 'line') { applyLineSmooth(base); base.showSymbol = false; }
                 return base;
             });
         }
     },
     legend: {
-        build(series) {
+        // opts.type: 'scroll'（默认，超出宽度自动翻页）| 'plain'（条目少时用，不出现翻页箭头）
+        // [扩展] 2026-11-19 加可选参数以收编 StackedChart 的分支，默认输出与原实现逐字段一致
+        build(series, opts) {
+            const legendType = (opts && opts.type) || 'scroll';
             return {
                 data: series.map(s => ({ name: s.name, icon: 'rect' })),
-                top: 5, type: 'scroll',   // scroll 自适应：条目少=plain效果，超出宽度=自动翻页
+                top: 5, type: legendType,
                 width: '90%', pageIconSize: 10,
                 pageTextStyle: { fontSize: 11 }
             };
@@ -464,7 +512,7 @@ function applySeriesStyleByType(base, type, opts) {
     // [调整] 2026-11-19 去掉伪类型 'area' 分支：resolveSeriesType 把 'area' 显式映射为
     //   'line'，该分支不可达；面积语义由 payload 的 areaStyle 透传（见 buildOption 单类型路径）
     if (type === 'line') {
-        if (base.smooth === undefined) base.smooth = true;
+        applyLineSmooth(base);
         if (base.showSymbol === undefined) base.showSymbol = false;
     } else if (type === 'bar') {
         base.itemStyle = {
@@ -1030,7 +1078,7 @@ const GenericChart = {
                             const baseOption = { ...s, name: s.name, type: st, data: s.data };
                             if (s.stack) baseOption.stack = s.stack;
                             if (st === 'line') {
-                                baseOption.smooth = true;
+                                applyLineSmooth(baseOption);
                                 baseOption.showSymbol = false;
                             }
                             if (isBarChart) baseOption.itemStyle = { color: rawSeries.length === 1 && !s.stack ? function(params) { return params.value >= 0 ? colors[0] : colors[1]; } : colors[i % colors.length], borderRadius: [4, 4, 0, 0] };
@@ -1366,7 +1414,7 @@ const StackedChart = {
                     // scale: true 会让Y轴自适应最小值，导致小数值几乎不可见
                     yAxisConfig = {
                         type: 'value',
-                        scale: !isBarChart,              // 柱状图禁用自适应，强制从0开始
+                        scale: CHART_AXIS_RULES.yAxis.scale(chartType),  // 柱状图禁用自适应，强制从0开始
                         boundaryGap: isBarChart ? [0, '10%'] : ['10%', '10%']  // 柱状图底部无间隙
                     };
                 }
@@ -1374,15 +1422,13 @@ const StackedChart = {
                 const legendType = legendCount > 10 ? 'scroll' : 'plain';
                 const option = {
                     color: colors,
-                    xAxis: { type: 'category', boundaryGap: isBarChart, data: extracted.xAxis },
+                    // [收敛] 2026-11-19 轴/图例/tooltip 改用共享规则（原为 4 处手写，改规则要改两遍）
+                    //   仅 grid 仍本地：堆叠图的 top 随图例条数变（32/40），与通用 50 不同
+                    xAxis: { type: 'category', boundaryGap: CHART_AXIS_RULES.xAxis.boundaryGap(chartType), data: extracted.xAxis },
                     yAxis: yAxisConfig,
                     grid: { left: 8, right: 40, bottom: 5, top: legendCount > 10 ? 32 : 40, containLabel: true },
-                    legend: {
-                        data: series.map(s => ({ name: s.name, icon: 'rect' })),
-                        top: 5, type: legendType, width: '90%',
-                        pageIconSize: 10, pageTextStyle: { fontSize: 11 }
-                    },
-                    tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' }, formatter: tooltipFormatter },
+                    legend: CHART_AXIS_RULES.legend.build(series, { type: legendType }),
+                    tooltip: { ...CHART_AXIS_RULES.tooltip.build(), formatter: tooltipFormatter },
                     series: displaySeries.map((s, i) => {
                         // [修复] 2026-11-19 保留 payload 声明（{...s}）：原白名单只搬 name/type/data/stack，
                         //   堆叠面积图的 areaStyle 被吞 → 填充消失；同时删除依赖伪类型 'area' 的死分支
@@ -1394,7 +1440,7 @@ const StackedChart = {
                             label: { show: showRaw || showPercentStack, position: 'inside', formatter: labelFormatter(i) }
                         };
                         if (baseOption.type === 'line') {
-                            baseOption.smooth = true;
+                            applyLineSmooth(baseOption);
                             baseOption.showSymbol = false;
                         }
                         if (isBarChart) baseOption.itemStyle = { color: colors[i % colors.length], borderRadius: [4, 4, 0, 0] };

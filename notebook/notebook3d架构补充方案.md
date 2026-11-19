@@ -339,7 +339,8 @@ const option = composeOption(raw, patch);
 | 阶段 | 内容 | 风险 | 完成判据 |
 |---|---|---|---|
 | **S0** ✅ 已完成（2026-11-19） | 修 area：单类型路径改 `{...s}` + 删 `applySeriesStyleByType` 死分支；顺带清掉 `%` 路径与 StackedChart 两份同构白名单 + 删死方法 `CHART_AXIS_RULES.series.apply` | 低 | 已达成：`chart('area')` 最终 option 含 `areaStyle`（含开 `%` 后、含堆叠面积）；SSR 出现 `fill-opacity=0.3/0.4`；图元数与引擎覆盖项不变 |
-| **S1**（搭车） | 落 `composeOption` + `deepAssign` + 三分表；**只迁 GenericChart 以上 6 个组件中的前 5 个**（Pie/Heatmap/Stacked/Grid/Perf） | 中 | §4.2 的 16 条断言全绿；每个组件迁完即 `option` 前后对拍（见 §7） |
+| **S1-a** ✅ 已完成（2026-11-19） | 轴/图例/tooltip 收敛到共享规则（**不含 composeOption**）：折线平滑 5 处 → `DEFAULT_LINE_SMOOTH` + `applyLineSmooth`；StackedChart 的 xAxis / yAxis.scale / legend / tooltip → `CHART_AXIS_RULES`（`legend.build` 加可选 `{type}`） | 低 | 已达成：9 类图 option 逐字段 diff **为空**，SSR 图元数与填充路径数完全一致 |
+| **S1-b**（待做） | 落 `composeOption` + `deepAssign` + 三分表，把组件从"新建 option"改为"传 patch"；先迁 5 个组件，GenericChart 最后 | 中高 | §4.2 的 16 条断言全绿 + §7.1 回归矩阵 + 全部工具栏按钮目检 |
 | **S2** | 迁 GenericChart（3 分支 × 9 ref） | **高** | 7 项声明全部存活（修复讨论 §2.1 的表）+ 全部工具栏按钮回归 |
 | **S3**（可选） | CDN 加版本钉（`?v=<git sha>` 或 hash） | 低 | 旧 HTML 引用的 JS 不再随 push 变化 |
 

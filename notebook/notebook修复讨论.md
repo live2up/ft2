@@ -323,6 +323,7 @@ option.tooltip = mergeKeepUser(option.tooltip, engineDefaults.tooltip);
 | **P0** | series 改 `{...s}`；轴层保留用户声明（把 scatter 分支已有的 `{...pyXAxis}` 模式推广到 line/bar/candle）；`chartType === 'area'` 死代码一并清理；加丢弃诊断 | 中 | 上表 7 项声明全部存活；纯 line/bar 的 option diff 逐条审过 |
 | **P0-a** ✅ 已完成（2026-11-19） | 【复核新增】**单类型路径也要保留 payload 声明**（`{...s}` 而非 `{name,type,data}`），修掉 area 面积图退化为折线（§1.6）；同时删除 `applySeriesStyleByType` 的死分支（§1.7） | 低 | 已达成：`areaStyle` 存活、SSR 出现 `fill-opacity="0.3"`；纯 line/bar 图元数与字段不变；K 线三场景无回归（详见 §1.6 落地记录） |
 | **P0-b** ✅ 已完成（2026-11-19） | 【实施新增】清掉白名单重建的另两份副本（`%` 路径、StackedChart）+ 删除零调用方的 `CHART_AXIS_RULES.series.apply` 死方法 | 低 | 已达成：area 开 `%` 后填充仍在、堆叠面积有填充、堆叠柱与 K 线无回归（§1.9） |
+| **P1-a** ✅ 已完成（2026-11-19） | 先把重复的轴/图例/tooltip 收敛到共享规则（不含 composeOption）：折线平滑 5 处 → 一个常量 + `applyLineSmooth`；StackedChart 的 xAxis/scale/legend/tooltip → `CHART_AXIS_RULES` | 低 | 已达成：9 类图（line/bar/area/scatter/堆叠柱/堆叠面积/K线叠加/Grid）option 逐字段 diff 为空，SSR 图元数与填充数一致 |
 | **P1** | 抽 `composeOption(raw, patch)` 单一入口 + 三分表，6 个组件改为"只声明要 patch 什么"，删掉各自的键集合重建 | 中高 | 组件内不再出现 `{ name, type, data }` 式白名单 |
 | **P2** | option 对拍（导出 HTML → headless dump → 与 fixture 比对），把"用户声明必须存活"变成硬断言 | 低 | 新增一条断言即可复现本次两类事故 |
 | **P2-a** | 【复核新增】补一条 area 用例进对拍集：断言 `payload.series[0].areaStyle` 必须存活 | 低 | 该断言在现状下**应红**（当前确实丢），修复后转绿 |
