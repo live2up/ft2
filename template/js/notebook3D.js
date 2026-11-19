@@ -149,6 +149,18 @@
  *         （原先异常从 nextTick 冒出，页面只表现为"容器空着、无有效报错"）
  *   验证: 9 类图 option 逐字段 diff 为空；SSR 图元/填充数一致；% 与 log 按钮回归通过；
  *         16 项合并语义单测 + 12 项声明存活断言全绿
+ *   审核修正（2026-11-19，code review 后）：
+ *     · % 区间收益只对 line 系列换算 —— 散点 [x,y] / K 线四元组被 toNumeric 取 v[1] 当数值算，
+ *       坐标语义会被静默毁掉；基准与类目轴改取**首个 line 系列**（原取 rawSeries[0]，
+ *       混合图首位是散点时会基准错位、类目轴变成 1/2/3）
+ *     · checkSeriesShape 的 quad-shape 排除 scatter（四维散点在 ECharts 合法，原会误报
+ *       "疑似漏写 type:'candlestick'"）；去重键由模块级单例改为 Set（原来同页 A 图报过
+ *       之后，B 图的同类问题永不再报）
+ *     · 散点图的 legend 丢弃加 isAutoLegend 判据：只有 pyecharts 自动生成（仅含 data）才丢，
+ *       用户用 set_global_opts 显式配过 legend 则保留
+ *     · 数据数组按引用共享（SHARED_KEYS）：避免 dataZoom 连续拖动时每帧全量深复制数据点
+ *       （前提：本流程不改写数据数组；% 会另建新数组）
+ *     · 导出 deepClone / isAutoLegend 供 node 侧单测；补注释说明 chart_type 仍被 StackedChart 消费
  *
  * v2.0 — 2026-05-17
  *   新增: 滚动轴(line/area/bar/kline)、全屏(五个组件)
@@ -156,18 +168,18 @@
  *   优化: 全局ESC、updateChart不合并、滚动轴切换不重建
  *
  * ═══════════════════════════════════════════════════════════════════════════
- * 分区索引（行号按 v2.7 定稿；增删代码后请顺手更新本表，勿让其腐烂）
+ * 分区索引（行号按 v2.9 定稿；增删代码后请顺手更新本表，勿让其腐烂）
  * ═══════════════════════════════════════════════════════════════════════════
  * | 分区     | 行号      | 内容                                                          |
  * |----------|-----------|---------------------------------------------------------------|
- * | 第零部分 | 175-745   | 规则与纯函数层：共享件/配色/数据纯函数/CHART_AXIS_RULES/识别/合并 |
- * | 第一部分 | 746-1093  | Composable：useChart/useFullscreen/按钮工厂/ChartToolbar/ChartFrame |
- * | 第二部分 | 1094-2153 | 图表组件：Generic/Pie/Heatmap/Stacked/Perf/Grid/ChartRenderer  |
- * | 第三部分 | 2154-2288 | CellRenderer（单元格分发）                                     |
- * | 第四部分 | 2289-2350 | ColorPicker                                                    |
- * | 第五部分 | 2351-2484 | TocMenu（目录 + 全页截图）                                     |
- * | 第六部分 | 2485-2501 | Toast                                                          |
- * | 第七部分 | 2502-2578 | createNotebookApp（入口）+ module.exports                      |
+ * | 第零部分 | 187-779   | 规则与纯函数层：共享件/配色/数据纯函数/CHART_AXIS_RULES/识别/合并 |
+ * | 第一部分 | 780-1127  | Composable：useChart/useFullscreen/按钮工厂/ChartToolbar/ChartFrame |
+ * | 第二部分 | 1128-2197 | 图表组件：Generic/Pie/Heatmap/Stacked/Perf/Grid/ChartRenderer  |
+ * | 第三部分 | 2198-2332 | CellRenderer（单元格分发）                                     |
+ * | 第四部分 | 2333-2394 | ColorPicker                                                    |
+ * | 第五部分 | 2395-2528 | TocMenu（目录 + 全页截图）                                     |
+ * | 第六部分 | 2529-2545 | Toast                                                          |
+ * | 第七部分 | 2546-2622 | createNotebookApp（入口）+ module.exports                      |
  * ═══════════════════════════════════════════════════════════════════════════
  */
 
@@ -504,12 +516,27 @@ const CHART_AXIS_RULES = {
 //      "undefined is not valid JSON"（实测把散点图整张打挂）；
 //   ② 即使不抛，对象里的函数属性也会被静默丢掉（tooltip 定制内容消失）。
 //   故用递归克隆：原始值与函数原样返回，数组/对象逐项复制。
-function deepClone(v) {
+//   skipKeys：按引用共享的键（见 SHARED_KEYS）—— 大数据量下避免每次渲染都全量复制数据点
+function deepClone(v, skipKeys) {
     if (v === null || typeof v !== 'object') return v;
-    if (Array.isArray(v)) return v.map(deepClone);
+    if (Array.isArray(v)) return v.map((x) => deepClone(x, skipKeys));
     const out = {};
-    Object.keys(v).forEach((k) => { out[k] = deepClone(v[k]); });
+    Object.keys(v).forEach((k) => {
+        out[k] = (skipKeys && skipKeys.has(k)) ? v[k] : deepClone(v[k], skipKeys);
+    });
     return out;
+}
+
+// [新增] 2026-11-19 数据数组按引用共享：本流程不改写数据（% 会另建新数组），
+//   而 payload 含全部数据点，逐次深复制在 dataZoom 连续拖动时是 O(n) 的重复分配。
+const SHARED_KEYS = new Set(['data']);
+
+// payload 里的 legend 是 pyecharts 自动写的（只有 data），不代表用户要图例。
+// 仅当它**不带任何其它键**时视为自动生成；用户用 set_global_opts 配过（top/orient/selected…）则保留
+function isAutoLegend(legend) {
+    const list = Array.isArray(legend) ? legend : (legend ? [legend] : []);
+    if (!list.length) return true;
+    return list.every((l) => !l || Object.keys(l).every((k) => k === 'data'));
 }
 
 // patch 覆盖式合并（数组按索引、对象递归；data/type 整体替换）
@@ -519,7 +546,10 @@ function deepAssign(target, patch) {
         const pv = patch[k], tv = target[k];
 
         // 引擎必需项：整体替换。按索引合并会让"新数据比旧数据短"时残留旧点（数据污染）
-        if (k === 'data' || k === 'type') { target[k] = deepClone(pv); continue; }
+        //   data 按引用共享（SHARED_KEYS）：patch 里的数据数组要么是 % 新算的、要么原样来自 payload，
+        //   两条路径都不会就地改写；复制一份纯属浪费（大数据量下每帧 O(n)）
+        if (k === 'data') { target[k] = pv; continue; }
+        if (k === 'type') { target[k] = deepClone(pv); continue; }
 
         // patch 是对象、payload 是数组（xAxis / yAxis / legend / series 的常态）
         if (isPlain(pv) && Array.isArray(tv)) {
@@ -564,7 +594,7 @@ function applyDefaults(target, defaults) {
 //   omitKeys：payload 里"由 pyecharts 自动生成、并非用户声明"的键，按族丢弃
 //   （典型：legend —— pyecharts 总会写一份 data，若照单全收，本来无图例的散点图会凭空多出图例）
 function composeOption(raw, patch, defaults, omitKeys) {
-    const base = deepClone(raw || {});
+    const base = deepClone(raw || {}, SHARED_KEYS);
     (omitKeys || []).forEach((k) => { delete base[k]; });
     const option = deepAssign(base, patch || {});
     if (defaults) applyDefaults(option, defaults);
@@ -676,7 +706,7 @@ function decorateScatterSeries(option, showLabel) {
 // 形状护栏：type 与数据形状矛盾时显式报警。ECharts 对不匹配数据是**静默丢弃**
 // （实测 candlestick 喂 1D 数值 → 0 图元、零抛错），这正是"叠加层无声消失"难排查的根源。
 // 只报告：不改数据、不改类型；每次渲染最多一条，同一 code 只报一次（防拖 dataZoom 反复弹）
-let lastShapeWarnKey = null;
+const shapeWarned = new Set();   // 已报过的 code（跨图共享，但按 code 区分，不互相遮蔽）
 function checkSeriesShape(series) {
     let hit = null;
     (series || []).some(function (s) {
@@ -693,7 +723,9 @@ function checkSeriesShape(series) {
             };
             return true;
         }
-        if (s.type !== 'candlestick' && isQuad) {
+        // [修正] 2026-11-19 排除 scatter：四维散点（[x, y, size, extra]）在 ECharts 完全合法，
+        //   把它当"漏写 type:'candlestick'"属误报（审核发现）
+        if (s.type !== 'candlestick' && s.type !== 'scatter' && isQuad) {
             hit = {
                 code: 'quad-shape:' + name + ':' + (s.type || ''),
                 message: `「${name}」数据是四元组但 type 为 ${s.type || '空'} → 疑似漏写 type:'candlestick'，现按 ${s.type || '默认'} 解析`
@@ -702,8 +734,10 @@ function checkSeriesShape(series) {
         }
         return false;
     });
-    if (!hit || hit.code === lastShapeWarnKey) return;
-    lastShapeWarnKey = hit.code;
+    // [修正] 2026-11-19 去重键改为集合（原模块级 lastShapeWarnKey 是单例：
+    //   同页 A 图报过之后，B 图的同类问题永不再报）
+    if (!hit || shapeWarned.has(hit.code)) return;
+    shapeWarned.add(hit.code);
     showPctWarnToast(hit.message);   // 复用既有提示通道（console.warn + Toast）
 }
 
@@ -1110,6 +1144,7 @@ const GenericChart = {
             buildOption: (extracted, colors) => {
                 // [调整] 2026-11-19 分支 / 轴规则 / 样式判据一律按族（chart_family）；
                 //   chart_type（= series[0].type）在本函数内已无消费点，故不再读取
+                //   （注意：StackedChart 仍在用它判断 isBarChart —— 待其也切族判定后即可全线退役）
                 const chartFamily = extracted.chart_family || resolveChartFamily(extracted.series);
                 const rawSeries = extracted.series || [];  // 原始数据（不被修改）
                 const option = { color: colors, series: rawSeries };
@@ -1135,16 +1170,19 @@ const GenericChart = {
                     //   修复原实现的 .filter(!isNaN) 会缩短数组 → 与 xAxis 索引错位的问题（现为长度守恒，非法值→null）
                     let displaySeries = rawSeries;  // 默认不转换
                     if (pctApplied) {
-                        const dataLen = rawSeries[0]?.data?.length || 0;
+                        // [修复] 2026-11-19 基准与目录只取 **line 系列**：混合图（line+scatter）中若首系列是
+                        //   散点，dataLen / xData 会取到散点的 [x,y] → 基准错位、类目轴变成 1/2/3
+                        const pctRef = rawSeries.find(s => resolveSeriesType(s, chartFamily) === 'line') || rawSeries[0];
+                        const dataLen = pctRef?.data?.length || 0;
                         // [修复] 如果没有启用滚动轴，默认用 0-100%（从第一个数据点开始）
                         const startPercent = showDataZoom.value ? intervalStart.value : 0;
                         const startIdx = Math.floor(dataLen * startPercent / 100);
                         const baseIdx = startIdx > 0 ? startIdx - 1 : 0;  // 基准点：可见起点前一个数据点
 
                         // [修复] 区间收益模式：保留原始xAxis日期，仅在pyecharts 2D格式且原始xAxis为空时才从data提取
-                        const firstDataPoint = rawSeries[0]?.data?.[0];
+                        const firstDataPoint = pctRef?.data?.[0];
                         const is2DFormat = Array.isArray(firstDataPoint) && firstDataPoint.length >= 2;
-                        const xData = is2DFormat ? (rawSeries[0]?.data || []).map(v => v[0]) : extracted.xAxis;
+                        const xData = is2DFormat ? (pctRef?.data || []).map(v => v[0]) : extracted.xAxis;
                         option.xAxis = {
                             type: 'category', boundaryGap: false, data: xData
                         };
@@ -1153,6 +1191,10 @@ const GenericChart = {
                         // [新增] 2026-09-11 同步收集基准诊断（不改变数值行为）
                         const pctWarns = [];
                         displaySeries = Array.from(rawSeries).map(s => {
+                            // [修复] 2026-11-19 只对 line 系列做 % 换算：散点([x,y])/K线([开,收,低,高])
+                            //   被 toNumeric 取 v[1] 当数值算，坐标语义会被静默毁掉
+                            //   （与"把 K 线四元组当数值"同一类问题）
+                            if (resolveSeriesType(s, chartFamily) !== 'line') return { ...s };
                             const r = intervalReturnsWithMeta(s.data, baseIdx);
                             if (r.warn) pctWarns.push({ warn: r.warn, name: s.name });
                             // [修复] 2026-11-19 保留 payload 声明（{...s}）：原先只搬 name/type/stack/data，
@@ -1311,9 +1353,11 @@ const GenericChart = {
                 //   （引擎必需/独占），buildOptionDefaults 在**缺省**时补（用户声明优先）。
                 //   至此 set_global_opts 的成果才开始生效：yAxis.min/max/name、xAxis.name、
                 //   legend 位置、tooltip 形式（含 K 线的 cross）。
-                //   散点图设计上无图例（数据点自带名称标签），而 pyecharts 总会写一份 legend.data，
-                //   故按族丢弃该键，避免"凭空多出图例"
-                const omit = chartFamily === 'scatter' ? ['legend'] : null;
+                //   散点图设计上无图例（数据点自带名称标签），而 pyecharts 总会写一份 legend.data。
+                //   [修正] 2026-11-19 只在 legend 确属"自动生成"时才丢弃（isAutoLegend）；
+                //   用户用 set_global_opts 显式配过 legend（top/orient/…）则保留其声明
+                const omit = (chartFamily === 'scatter' && isAutoLegend(extracted.raw && extracted.raw.legend))
+                    ? ['legend'] : null;
                 const merged = composeOption(extracted.raw, option, buildOptionDefaults(chartFamily, rawSeries), omit);
                 // [新增] 2026-11-19 形状护栏：type↔数据形状矛盾时报警（只报告，不改数据/类型）
                 checkSeriesShape(merged.series);
@@ -2574,5 +2618,5 @@ if (typeof module !== 'undefined' && module.exports) {
         // [新增] 2026-11-19 类型识别（族判定 / 单系列类型兜底 / 形状护栏），供 node 侧单测对拍
         resolveChartFamily, resolveSeriesType, checkSeriesShape,
         // [新增] 2026-11-19 声明合并（S1-b），供 node 侧单测对拍
-        composeOption, deepAssign, applyDefaults, buildOptionDefaults };
+        composeOption, deepAssign, applyDefaults, deepClone, isAutoLegend, buildOptionDefaults };
 }

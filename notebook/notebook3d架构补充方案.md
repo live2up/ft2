@@ -189,6 +189,13 @@ function deepAssign(target, patch) {
 >    使其永不被剥），照单全收会让"设计上无图例"的散点图凭空多出图例 → 散点家族剔除 `legend`。
 > ⑥ **构建失败必须可见**：`buildOption` 的异常原先从 `nextTick` 里冒出，页面只表现为"容器空着"。
 >    现在 `getChartOption` 用 try/catch 包住，`console.error` + 记录到 `window.__buildErrors`。
+> ⑦ **`%` 只能作用于 line 系列**（code review 发现）：`intervalReturns` 会对**全部** series 跑，
+>    `toNumeric` 对 2 元数组取 `v[1]` → `line + scatter` 混合图里散点的 `[x,y]` 会被静默换算成
+>    收益率，坐标语义全毁（与"把 K 线四元组当数值"同一类）。基准与类目轴也应取**首个 line 系列**，
+>    不能取 `rawSeries[0]`（混合图首位是散点时基准错位）。
+> ⑧ **"payload 有 legend" ≠ "用户要图例"**：pyecharts 无条件写 `legend.data`（且被 `_DATA_PATHS` 保护），
+>    故"是否丢弃"不能只看族，而要看它是否只有 `data`（`isAutoLegend`）——用户 `set_global_opts`
+>    配过 `top/orient/…` 时必须保留。
 
 **三个必踩的坑（均已实测）**：
 
