@@ -116,6 +116,10 @@
  *         仍由引擎覆盖（引擎独占）：smooth / showSymbol / bar 的 itemStyle 与 label。
  *            注：pyecharts 的 set_global_opts（轴 min/max/name、legend、tooltip）**仍未透传**，
  *            属 axle 层白名单重建问题，待 P1（composeOption）统一处理
+ *   清理: 白名单重建的另两份副本 —— % 区间收益（displaySeries 重建，令面积图开 % 后填充
+ *         消失）与 StackedChart（series map，令堆叠面积图一出生就没填充）同样改为 {...s}；
+ *         并删除 CHART_AXIS_RULES.series.apply（零调用方的死方法，内含两条 'area' 不可达
+ *         分支）与 StackedChart 里两处 'area' 死三元
  *   保持: 纯散点图的气泡/标签装饰抽为 decorateScatterSeries 后行为等价
  *
  * v2.0 — 2026-05-17
@@ -384,25 +388,8 @@ const CHART_AXIS_RULES = {
         scale: (chartType) => chartType !== 'bar'
     },
     series: {
-        // 根据类型给 series 添加默认样式
-        apply(series, chartType, colors, showBarLabel) {
-            return series.map((s, i) => {
-                const base = { ...s };
-                if (chartType === 'line' || chartType === 'area') {
-                    base.smooth = true;
-                    base.showSymbol = false;
-                    if (chartType === 'area') {
-                        const c = (colors[i % colors.length] || '#e74c3c');
-                        base.areaStyle = buildAreaStyle(c);
-                    }
-                }
-                if (chartType === 'bar') {
-                    base.itemStyle = { color: colors[i % colors.length], borderRadius: [4, 4, 0, 0] };
-                    if (showBarLabel) base.label = { show: true, position: 'top' };
-                }
-                return base;
-            });
-        },
+        // [清理] 2026-11-19 删除 apply()：全库零调用方（各组件自行构建 series），
+        //   且内含两条依赖伪类型 'area' 的不可达分支。applyGrid 保留给 GridChart。
         // Grid 专用：轻量样式（不设 bar itemStyle/label，由 pyecharts 管理）
         applyGrid(series) {
             return series.map(s => {
@@ -991,7 +978,9 @@ const GenericChart = {
                         displaySeries = Array.from(rawSeries).map(s => {
                             const r = intervalReturnsWithMeta(s.data, baseIdx);
                             if (r.warn) pctWarns.push({ warn: r.warn, name: s.name });
-                            return { name: s.name, type: s.type, stack: s.stack, data: r.data };
+                            // [修复] 2026-11-19 保留 payload 声明（{...s}）：原先只搬 name/type/stack/data，
+                            //   面积图一旦点开 % 就丢 areaStyle → 填充消失（与单类型路径同构的白名单）
+                            return { ...s, data: r.data };
                         });
                         // [新增] 2026-09-11 潜在错误提示：同一异常在本次 % 开启期间只弹一次
                         if (pctWarns.length) {
@@ -1367,11 +1356,11 @@ const StackedChart = {
                 if (normalize) {
                     // 【归一化模式】数据转为百分比，Y轴固定0-100
                     // [调整] 2026-09-11 精度统一为 2 位小数（原为原始浮点，轴标签/tooltip 显示过长）
-                    displaySeries = series.map((s, i) => ({ ...s, data: rawData[i].map((v, j) => totals[j] > 0 ? parseFloat((v / totals[j] * 100).toFixed(2)) : 0), type: chartType === 'area' ? 'line' : chartType }));
+                    displaySeries = series.map((s, i) => ({ ...s, data: rawData[i].map((v, j) => totals[j] > 0 ? parseFloat((v / totals[j] * 100).toFixed(2)) : 0), type: chartType }));
                     yAxisConfig = { type: 'value', min: 0, max: 100, axisLabel: { formatter: '{value}%' } };
                 } else {
                     // 【原始数据模式】关键：柱状图必须从0开始
-                    displaySeries = series.map((s, i) => ({ ...s, data: [...rawData[i]], type: chartType === 'area' ? 'line' : chartType }));
+                    displaySeries = series.map((s, i) => ({ ...s, data: [...rawData[i]], type: chartType }));
                     
                     // 【关键修复】堆叠柱状图必须强制从0开始，否则小数值系列（如72 vs 172）会被压缩看不见
                     // scale: true 会让Y轴自适应最小值，导致小数值几乎不可见
@@ -1395,18 +1384,18 @@ const StackedChart = {
                     },
                     tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' }, formatter: tooltipFormatter },
                     series: displaySeries.map((s, i) => {
+                        // [修复] 2026-11-19 保留 payload 声明（{...s}）：原白名单只搬 name/type/data/stack，
+                        //   堆叠面积图的 areaStyle 被吞 → 填充消失；同时删除依赖伪类型 'area' 的死分支
                         const baseOption = {
+                            ...s,
                             name: s.name,
-                            type: chartType === 'area' ? 'line' : chartType,
+                            type: resolveSeriesType(s, chartType),
                             data: s.data, stack: s.stack,
                             label: { show: showRaw || showPercentStack, position: 'inside', formatter: labelFormatter(i) }
                         };
-                        if (chartType === 'line' || chartType === 'area') {
+                        if (baseOption.type === 'line') {
                             baseOption.smooth = true;
                             baseOption.showSymbol = false;
-                            if (chartType === 'area') {
-                                baseOption.areaStyle = buildAreaStyle(colors[i % colors.length]);
-                            }
                         }
                         if (isBarChart) baseOption.itemStyle = { color: colors[i % colors.length], borderRadius: [4, 4, 0, 0] };
                         return baseOption;

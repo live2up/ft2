@@ -178,6 +178,30 @@ if (type === 'line' || type === 'area') {        // :469  'area' 半边不可达
 「K 线 tooltip 用 `shadow` 还是 `cross`」——若 §2 落地「声明透传」，这条不必在引擎侧二选一：用户的 `TooltipOpts(axis_pointer_type='cross')` 会直接生效，引擎仅在**用户未声明时**给缺省值。故本项可并入 §2 一并解决，不必单独立项。
 
 
+### 1.9 【P0-b 落地】另两份白名单副本 + 死方法（2026-11-19）
+
+P0-a 只清了 GenericChart 的单类型路径。全库另有**三处同构来源**，一并处理：
+
+| # | 位置 | 原问题 | 处置 |
+|---|---|---|---|
+| ① | `%` 区间收益的 displaySeries 重建（原 `:994`） | 白名单 `{name,type,stack,data}` → 面积图点开 `%` 后 `areaStyle` 被吞，填充消失 | 改 `{ ...s, data: r.data }` |
+| ② | StackedChart 的 series map（原 `:1400`） | 堆叠面积图**一出生就没填充**；另有 `chartType === 'area'` 死分支 + 两处死三元 | 改 `{...s}` + `type: resolveSeriesType(s, chartType)`；删死分支 |
+| ③ | `CHART_AXIS_RULES.series.apply` | 全库零调用方（各组件自建 series），内含 2 条 `'area'` 不可达分支 | 整段删除，保留 `applyGrid`（GridChart 在用） |
+
+实测（headless Chrome，**点 `%` 前后各取一次 `getOption()`**）：
+
+| 用例 | 点 `%` 前 | 点 `%` 后 |
+|---|---|---|
+| area 单系列 | `areaStyle={opacity:0.3}`、`data0=1` | `areaStyle` 仍在、`data0=0`（% 基准已生效） |
+| area 双系列 | 两条都有 | 两条都在 |
+| 堆叠面积（StackedChart） | `areaStyle={opacity:0.4}`、`stack='g'` | 不变 |
+| 堆叠柱 | 无 `areaStyle`、有 `itemStyle` | 不变 |
+| K线+均线+散点 | `{0:14, 1:2, 2:4}` | 不变 |
+
+SSR 复算填充：area 单/双系列出现 `fill-opacity="0.3"`，堆叠面积出现 `fill-opacity="0.4"`，堆叠柱无填充。
+
+> 至此"白名单重建"在 GenericChart / % 路径 / StackedChart 三处**全部改为透传**；剩余未透传的只有**轴层**（`xAxis`/`yAxis`/`legend`/`tooltip` 整体新建），归 P1 `composeOption`。
+
 ---
 
 ## 2. 待办：pyecharts 的渲染声明被大面积丢弃
@@ -298,6 +322,7 @@ option.tooltip = mergeKeepUser(option.tooltip, engineDefaults.tooltip);
 |---|---|---|---|
 | **P0** | series 改 `{...s}`；轴层保留用户声明（把 scatter 分支已有的 `{...pyXAxis}` 模式推广到 line/bar/candle）；`chartType === 'area'` 死代码一并清理；加丢弃诊断 | 中 | 上表 7 项声明全部存活；纯 line/bar 的 option diff 逐条审过 |
 | **P0-a** ✅ 已完成（2026-11-19） | 【复核新增】**单类型路径也要保留 payload 声明**（`{...s}` 而非 `{name,type,data}`），修掉 area 面积图退化为折线（§1.6）；同时删除 `applySeriesStyleByType` 的死分支（§1.7） | 低 | 已达成：`areaStyle` 存活、SSR 出现 `fill-opacity="0.3"`；纯 line/bar 图元数与字段不变；K 线三场景无回归（详见 §1.6 落地记录） |
+| **P0-b** ✅ 已完成（2026-11-19） | 【实施新增】清掉白名单重建的另两份副本（`%` 路径、StackedChart）+ 删除零调用方的 `CHART_AXIS_RULES.series.apply` 死方法 | 低 | 已达成：area 开 `%` 后填充仍在、堆叠面积有填充、堆叠柱与 K 线无回归（§1.9） |
 | **P1** | 抽 `composeOption(raw, patch)` 单一入口 + 三分表，6 个组件改为"只声明要 patch 什么"，删掉各自的键集合重建 | 中高 | 组件内不再出现 `{ name, type, data }` 式白名单 |
 | **P2** | option 对拍（导出 HTML → headless dump → 与 fixture 比对），把"用户声明必须存活"变成硬断言 | 低 | 新增一条断言即可复现本次两类事故 |
 | **P2-a** | 【复核新增】补一条 area 用例进对拍集：断言 `payload.series[0].areaStyle` 必须存活 | 低 | 该断言在现状下**应红**（当前确实丢），修复后转绿 |
