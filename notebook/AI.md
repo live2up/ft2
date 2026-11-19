@@ -469,6 +469,46 @@ line.set_global_opts(yaxis_opts=opts.AxisOpts(min_=0.9))
 nb.pyecharts(line, title='净值曲线', height='500px')
 ```
 
+> **已知边界（2026-11-19 实测）**：前端按自己的轴 / 图例 / tooltip 模板重建 option，
+> `set_global_opts(...)` 里的 **轴范围（`min_`/`max_`）、轴名、`legend` 位置、`tooltip` 形式目前不透传**，
+> 会被前端默认值覆盖（上例的 `yaxis_opts=min_=0.9` 当前不生效）。
+> **series 级属性已透传**：`areaStyle` / `symbol` / `symbolSize` / `lineStyle` / `markLine` 均会保留。
+> 轴层透传的收敛计划见 `notebook/notebook修复讨论.md`（P1 `composeOption`）。
+
+**同图叠加（`.overlap()`）支持范围（2026-11-19 起）：**
+
+| 组合 | 说明 |
+|------|------|
+| `candlestick + line` | K 线 + 均线 |
+| `candlestick + scatter` | K 线 + 买卖点 |
+| `line + bar` | 折线 + 柱状 |
+| `line + scatter` | 折线 + 散点 |
+
+图层顺序**不影响识别**：图表族按 `series` 的类型集合判定（优先级 `candlestick > bar > 纯 scatter > line/area`），所以 `Line().overlap(Kline())` 与 `Kline().overlap(Line())` 等价。坐标系（`boundaryGap` / `scale`）按族里最强制约的类型取值。
+
+```python
+kline = Kline().add_xaxis(dates).add_yaxis('日K', ohlc)            # 每项 [开,收,低,高]
+ma5 = Line().add_xaxis(dates).add_yaxis('MA5', ma5_values)
+buy = Scatter().add_xaxis([]).add_yaxis('买点', [[3, 9.5]], symbol='pin')
+nb.pyecharts(kline.overlap(ma5).overlap(buy), title='K线+均线+买卖点')
+```
+
+**散点数据形态（`category` 轴，务必按此写）：**
+
+| 写法 | 精简后数据 | 落点 | 结论 |
+|------|-----------|------|------|
+| `add_xaxis([])` + `[[x, y]]` | `[[1, 9], [3, 8]]` | 9 / 8 | **推荐**（绝对坐标） |
+| `add_xaxis(类目)` + `[y]`（1D） | `[['2024-01-01', 9], ...]` | 9 / 8 | 可用 |
+| `add_xaxis([])` + `ScatterItem(name=..., value=[x, y])` | `[{name, value}]` | 9 / 8 | 可用 |
+| `add_xaxis(类目)` + `[[x, y]]` | `[['2024-01-01', 1, 9], ...]` | **1 / 3** | **禁止**（pyecharts 拼成 3 元，y 错位） |
+
+**两种形态约束（前端会报警，不会自动改数据）：**
+
+- **K 线数据必须是 `[开,收,低,高]` 四元组**。不是四元组时 ECharts 会**静默丢弃**整条 series（不抛错、无 console），现由前端护栏给出 `console.warn` + Toast 提示。
+- 数据是四元组但 `series.type` 不是 `candlestick`（如手写 dict 漏了 type）时同样会提示，避免"看着像 K 线却画成折线"。
+
+**toolbar 按钮按族给出**：`line` 族 → `%` / `log`；`bar` 族 → `V`（数值标签）；纯 `scatter` 族 → `名`；`candlestick` 族 → 仅 `⇄`（滚动轴）。K 线不支持 `%` / `log`（`[开,收,低,高]` 按数值口径换算无意义）。
+
 ---
 
 ### 6. 章节容器 `nb.section()`

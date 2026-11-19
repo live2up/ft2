@@ -90,6 +90,34 @@
  *   基准: % 的基准按滚动位置取值（用户 2026-09-18 确认）—— 全部数据 ⇒ 第一个点；
  *         区间数据 ⇒ 起点前一根（baseIdx = startIdx-1），故左边缘≈0%（0 点在外半根 bar）
  *
+ * v2.7 — 2026-11-19（类型识别：族判定取代 series[0]，彻底消除顺序依赖）
+ *   修复: candlestick 分支把**所有** series 强转 type:'candlestick' —— 叠加的均线(1D)/
+ *         散点([x,y]) 与 candlestick 解析器不匹配，被 ECharts **静默丢弃**（零抛错、
+ *         零 console），表现为"K 线正常、叠加层无声消失"；现保留各 series 自身 type
+ *         （{...s} 同时保住 symbol/symbolSize/stack 等 pyecharts 属性），并补齐该分支
+ *         原先缺失的 legend / tooltip（实测补前 getOption().tooltip 为空 → 无悬浮提示）
+ *   修复: line/bar/area 分支同样硬转 type —— Line.overlap(Bar) 柱子被画成折线、
+ *         Line.overlap(Kline) 的 K 线被压成 1 个图元；类型混杂时改为逐系列保留类型
+ *         + 逐系列样式分派（applySeriesStyleByType）
+ *   重构: chart_type = series[0].type（首元素代表整图）→ chart_family（按类型集合定族，
+ *         优先级 candlestick > bar > 纯 scatter > line/area）。顺序依赖由此消除：
+ *         K 线不在首位也走 K 线分支；toolbar（% / log / V / 名 / ⇄）与 dataZoom 白名单
+ *         同步按族判定（原先 K 线非首位会冒出 % 按钮，点了把 [开,收,低,高] 当数值算）
+ *   新增: 类型识别三件套 —— resolveChartFamily（按集合定族）/ resolveSeriesType（type
+ *         缺失时按形状兜底：≥4 元数组视为 K 线）/ checkSeriesShape（type↔形状矛盾的护栏，
+ *         console + Toast，同一 code 只报一次）
+ *   调整: ChartRenderer 入口分发改按类型集合（原先 series[0].type 决定 pie/heatmap）
+ *   修复: **单类型路径也保留 payload 声明**（{...s} 取代 { name, type, data } 白名单）——
+ *         原写法只搬 3 个字段，把 areaStyle / symbol / symbolSize / lineStyle / markLine
+ *         全吞掉，而补偿语句 if (chartType === 'area') 依赖伪类型 'area'（pyecharts 侧
+ *         area 只是 line + areastyle_opts，series.type 恒为 'line'）永不成立
+ *         ⇒ nb.chart('area') 自 3C 起一直静默退化成折线。现面积填充恢复；
+ *         同时删除 applySeriesStyleByType 与 line 分支里依赖 'area' 的不可达分支。
+ *         仍由引擎覆盖（引擎独占）：smooth / showSymbol / bar 的 itemStyle 与 label。
+ *            注：pyecharts 的 set_global_opts（轴 min/max/name、legend、tooltip）**仍未透传**，
+ *            属 axle 层白名单重建问题，待 P1（composeOption）统一处理
+ *   保持: 纯散点图的气泡/标签装饰抽为 decorateScatterSeries 后行为等价
+ *
  * v2.0 — 2026-05-17
  *   新增: 滚动轴(line/area/bar/kline)、全屏(五个组件)
  *   重构: float → flex 统一布局
@@ -411,6 +439,121 @@ const CHART_AXIS_RULES = {
     }
 };
 
+// =============================================================================
+// [新增] 2026-11-19 类型识别三件套（族判定 / 单系列类型兜底 / 形状护栏）
+// 背景：原先 chart_type = series[0].type —— 用"首元素"代表整张图。
+//   K 线不在首位时：① 走 line 分支，被压成折线；② toolbar 冒出 %/log 按钮（点了会把
+//   [开,收,低,高] 当数值算）；③ dataZoom 白名单随之漂移。
+// 判据：series.type 是 pyecharts 自己声明的元数据（min_pyecharts 的
+//   _STRUCTURAL_PRESERVE_KEYS 保证它不会被精简掉），比"看数据形状猜类型"可靠；
+//   形状只在 type 缺失时兜底，另作 type↔形状矛盾的护栏（ECharts 对不匹配数据是静默丢弃）。
+// =============================================================================
+// GenericChart 的四个 XY 家族；数组顺序即"最强制约"优先级
+const XY_FAMILIES = ['candlestick', 'bar', 'scatter', 'line'];
+
+// 按 series 类型集合定族（不看顺序）：K线上限 > 柱状(需从0起步) > 纯散点 > 折线/面积
+function resolveChartFamily(series) {
+    const types = new Set((series || []).map(s => s && s.type).filter(Boolean));
+    if (types.has('candlestick')) return 'candlestick';
+    if (types.has('bar')) return 'bar';
+    if (types.size === 1 && types.has('scatter')) return 'scatter';
+    return 'line';
+}
+
+// 单系列类型：显式 type 优先（'area' 是前端伪类型 → 'line'）；缺失时才按形状兜底。
+// 形状兜底只认一种：≥4 元数组 = K 线四元组 [开,收,低,高]
+// （3 元数组在 scatter 是气泡、在 heatmap 是 [x,y,value]，语义冲突，不猜）
+function resolveSeriesType(s, fallback) {
+    if (s && s.type) return s.type === 'area' ? 'line' : s.type;
+    const first = s && Array.isArray(s.data) ? s.data[0] : null;
+    const v = (first && first.value !== undefined) ? first.value : first;
+    if (Array.isArray(v) && v.length >= 4) return 'candlestick';
+    return (fallback === 'area' ? 'line' : fallback) || 'line';
+}
+
+// 逐系列样式（按各自 type 分派）—— 仅供"类型混杂 / K线叠加"路径使用；
+// 类型一致的纯图仍走各分支原有内联逻辑（逐位不变，避免引入无关视觉变化）
+function applySeriesStyleByType(base, type, opts) {
+    // [调整] 2026-11-19 去掉伪类型 'area' 分支：resolveSeriesType 把 'area' 显式映射为
+    //   'line'，该分支不可达；面积语义由 payload 的 areaStyle 透传（见 buildOption 单类型路径）
+    if (type === 'line') {
+        if (base.smooth === undefined) base.smooth = true;
+        if (base.showSymbol === undefined) base.showSymbol = false;
+    } else if (type === 'bar') {
+        base.itemStyle = {
+            color: opts.singleBar
+                ? function (params) { return params.value >= 0 ? opts.colors[0] : opts.colors[1]; }
+                : opts.color,
+            borderRadius: [4, 4, 0, 0]
+        };
+        base.label = { show: opts.showBarLabel, position: 'top' };
+    }
+    return base;
+}
+
+// scatter 装饰（气泡尺寸 / 名称标签）：原先内联在"纯散点图"分支。
+// 抽成函数后，散点作为叠加层（K线/折线 + 散点）时装饰同样生效；纯散点图等价于原实现
+function decorateScatterSeries(option, showLabel) {
+    const list = (option.series || []).filter(s => s && s.type === 'scatter');
+    if (!list.length) return;
+    let isBubble = false, sizeMin = Infinity, sizeMax = -Infinity;
+    list.forEach(function (s) {
+        (s.data || []).forEach(function (d) {
+            const v = (d && d.value) || d;
+            if (Array.isArray(v) && v.length >= 3) {
+                isBubble = true;
+                if (v[2] < sizeMin) sizeMin = v[2];
+                if (v[2] > sizeMax) sizeMax = v[2];
+            }
+        });
+    });
+    if (isBubble) {
+        list.forEach(function (s) {
+            s.symbolSize = function (val) {
+                const size = (val && val[2]) || 0;
+                return 8 + (size - sizeMin) / Math.max(sizeMax - sizeMin, 1) * 40;
+            };
+        });
+    }
+    list.forEach(function (s) {
+        s.label = { show: !!showLabel, position: 'top', fontSize: 11, formatter: '{b}' };
+    });
+}
+
+// 形状护栏：type 与数据形状矛盾时显式报警。ECharts 对不匹配数据是**静默丢弃**
+// （实测 candlestick 喂 1D 数值 → 0 图元、零抛错），这正是"叠加层无声消失"难排查的根源。
+// 只报告：不改数据、不改类型；每次渲染最多一条，同一 code 只报一次（防拖 dataZoom 反复弹）
+let lastShapeWarnKey = null;
+function checkSeriesShape(series) {
+    let hit = null;
+    (series || []).some(function (s) {
+        const data = s && s.data;
+        if (!Array.isArray(data) || data.length === 0) return false;
+        const first = data[0];
+        const v = (first && first.value !== undefined) ? first.value : first;
+        const isQuad = Array.isArray(v) && v.length >= 4;
+        const name = (s.name || '(未命名)');
+        if (s.type === 'candlestick' && !isQuad) {
+            hit = {
+                code: 'candle-shape:' + name,
+                message: `K线「${name}」数据不是 [开,收,低,高] 四元组 → ECharts 会静默丢弃该系列`
+            };
+            return true;
+        }
+        if (s.type !== 'candlestick' && isQuad) {
+            hit = {
+                code: 'quad-shape:' + name + ':' + (s.type || ''),
+                message: `「${name}」数据是四元组但 type 为 ${s.type || '空'} → 疑似漏写 type:'candlestick'，现按 ${s.type || '默认'} 解析`
+            };
+            return true;
+        }
+        return false;
+    });
+    if (!hit || hit.code === lastShapeWarnKey) return;
+    lastShapeWarnKey = hit.code;
+    showPctWarnToast(hit.message);   // 复用既有提示通道（console.warn + Toast）
+}
+
 // [重构] 2026-05-30 Grid 多子图适配：对 pyecharts 输出的 Grid option 应用共享规则
 function applyGridAxisRules(option) {
     // xAxis: 补 type=category + axisLabel margin，根据对应 series 类型决定 boundaryGap
@@ -482,6 +625,9 @@ function useChart(props, chartOptions = {}) {
 
         return {
             chart_type: series[0]?.type || charts.series[0].type,
+            // [新增] 2026-11-19 按类型集合定族（不看顺序）：buildOption 分支 / toolbar / dataZoom 白名单
+            //   一律用它；chart_type 保留是为了不动 getColors(type) 等既有消费点
+            chart_family: resolveChartFamily(series),
             series: series,
             xAxis: charts.xAxis?.[0]?.data || [],
             yAxis: charts.yAxis?.[0]?.data || [],
@@ -799,19 +945,23 @@ const GenericChart = {
 
         const { chartRef, updateChart, getInstance } = useChart(props, {
             buildOption: (extracted, colors) => {
-                const chartType = extracted.chart_type;
+                // [调整] 2026-11-19 分支 / 轴规则 / 样式判据一律按族（chart_family）；
+                //   chart_type（= series[0].type）在本函数内已无消费点，故不再读取
+                const chartFamily = extracted.chart_family || resolveChartFamily(extracted.series);
                 const rawSeries = extracted.series || [];  // 原始数据（不被修改）
                 const option = { color: colors, series: rawSeries };
-                if (['line', 'bar', 'area'].includes(chartType)) {
-                    const isBarChart = chartType === 'bar';
+                // [调整] 2026-11-19 分支判据由 chart_type（=series[0].type）改为 chart_family：
+                //   原先 K 线不在首位会掉进 line 分支（K 线被当折线画），族判定与顺序无关
+                if (chartFamily === 'line' || chartFamily === 'bar') {
+                    const isBarChart = chartFamily === 'bar';
                     // [重构] 2026-05-30 使用共享规则：xAxis/yAxis/grid/legend/tooltip
-                    option.xAxis = { type: 'category', boundaryGap: CHART_AXIS_RULES.xAxis.boundaryGap(chartType), data: extracted.xAxis };
+                    option.xAxis = { type: 'category', boundaryGap: CHART_AXIS_RULES.xAxis.boundaryGap(chartFamily), data: extracted.xAxis };
                     // [调整] 2026-09-18 取消 %/log 互斥：两者可同时开启
                     //   （bar 仍不支持 log —— 从 0 起步的语义要求，与 % 无关）
-                    const useLog = logScale.value && chartType !== 'bar';
+                    const useLog = logScale.value && chartFamily !== 'bar';
                     // [新增] 2026-09-18 记录 % 是否实际生效，供下方 log 块决定叠加口径（仅 line/area 有 %）
-                    const pctApplied = intervalCompare.value && (chartType === 'line' || chartType === 'area');
-                    option.yAxis = { type: 'value', scale: CHART_AXIS_RULES.yAxis.scale(chartType) };
+                    const pctApplied = intervalCompare.value && chartFamily === 'line';
+                    option.yAxis = { type: 'value', scale: CHART_AXIS_RULES.yAxis.scale(chartFamily) };
                     option.grid = CHART_AXIS_RULES.grid.build(showDataZoom.value);
                     option.legend = CHART_AXIS_RULES.legend.build(rawSeries);
                     option.tooltip = CHART_AXIS_RULES.tooltip.build();
@@ -872,22 +1022,47 @@ const GenericChart = {
                         option.yAxis = { ...option.yAxis, type: 'log', min: 'dataMin', max: 'dataMax' };
                     }
 
+                    // [新增] 2026-11-19 类型一致性探测：size<=1 走单类型构造，size>1 启用
+                    //   "逐系列保留类型 + 逐系列样式"（Line.overlap(Bar) 等）
+                    const seriesTypes = new Set(displaySeries.map(s => resolveSeriesType(s, chartFamily)));
+                    const isMixed = seriesTypes.size > 1;
+
                     // 统一构建 series（displaySeries 可能是原始数据或转换后的数据）
                     option.series = displaySeries.map((s, i) => {
                         
-                        const baseOption = { name: s.name, type: chartType === 'area' ? 'line' : chartType, data: s.data };
-                        if (s.stack) baseOption.stack = s.stack;
-                        if (chartType === 'line' || chartType === 'area') {
-                            baseOption.smooth = true;
-                            baseOption.showSymbol = false;
-                            if (chartType === 'area') baseOption.areaStyle = buildAreaStyle(colors[i % colors.length]);
+                        const st = resolveSeriesType(s, chartFamily);
+                        if (!isMixed) {
+                            // [修复] 2026-11-19 单类型路径同样保留 payload 声明（{...s}）：
+                            //   原写法 { name, type, data } 只搬 3 个字段 → areaStyle / symbol /
+                            //   symbolSize / lineStyle / markLine 全被吞掉；而补偿语句
+                            //   `if (chartType === 'area')` 依赖伪类型 'area'（series.type 恒为
+                            //   'line'）永不成立，导致 nb.chart('area') 静默退化成折线。
+                            //   仍由引擎覆盖（"引擎独占"）：smooth / showSymbol / bar 的 itemStyle 与 label
+                            const baseOption = { ...s, name: s.name, type: st, data: s.data };
+                            if (s.stack) baseOption.stack = s.stack;
+                            if (st === 'line') {
+                                baseOption.smooth = true;
+                                baseOption.showSymbol = false;
+                            }
+                            if (isBarChart) baseOption.itemStyle = { color: rawSeries.length === 1 && !s.stack ? function(params) { return params.value >= 0 ? colors[0] : colors[1]; } : colors[i % colors.length], borderRadius: [4, 4, 0, 0] };
+                            if (st === 'bar') baseOption.label = { show: showBarLabel.value, position: 'top' };
+                            return baseOption;
                         }
-                        if (isBarChart) baseOption.itemStyle = { color: rawSeries.length === 1 && !s.stack ? function(params) { return params.value >= 0 ? colors[0] : colors[1]; } : colors[i % colors.length], borderRadius: [4, 4, 0, 0] };
-                        if (chartType === 'bar') baseOption.label = { show: showBarLabel.value, position: 'top' };
-                        return baseOption;
+                        // === 类型混杂：保留 pyecharts 属性（symbol/symbolSize/stack…）+ 按各自 type 给样式 ===
+                        const mixedOption = applySeriesStyleByType({ ...s, type: st }, st, {
+                            color: colors[i % colors.length],
+                            colors: colors,
+                            showBarLabel: showBarLabel.value,
+                            singleBar: rawSeries.length === 1 && !s.stack
+                        });
+                        if (s.stack) mixedOption.stack = s.stack;
+                        return mixedOption;
                     });
+
+                    // [新增] 2026-11-19 叠加的散点也要有气泡尺寸/名称标签（原先只在纯散点分支生效）
+                    decorateScatterSeries(option, showScatterLabel.value);
                     
-                } else if (chartType === 'scatter') {
+                } else if (chartFamily === 'scatter') {
                     // [修复] 2026-06-16 保留 pyecharts 输出的轴名/轴属性，前端只补 type 和 data
                     const hasXData = extracted.xAxis && extracted.xAxis.length > 0;
                     const pyXAxis = (extracted.raw && extracted.raw.xAxis && extracted.raw.xAxis[0]) || {};
@@ -896,33 +1071,10 @@ const GenericChart = {
                     option.yAxis = { ...pyYAxis, type: 'value' };
                     option.grid = CHART_AXIS_RULES.grid.build(showDataZoom.value);
 
-                    // [新增] 2026-06-16 气泡图：检测 value.length === 3 自动启用
-                    let isBubble = false;
-                    let sizeMin = Infinity, sizeMax = -Infinity;
-                    (option.series || []).forEach(function(s) {
-                        (s.data || []).forEach(function(d) {
-                            const v = (d && d.value) || d;
-                            if (Array.isArray(v) && v.length >= 3) {
-                                isBubble = true;
-                                if (v[2] < sizeMin) sizeMin = v[2];
-                                if (v[2] > sizeMax) sizeMax = v[2];
-                            }
-                        });
-                    });
-
-                    if (isBubble) {
-                        option.series.forEach(function(s) {
-                            s.symbolSize = function(val) {
-                                const size = (val && val[2]) || 0;
-                                return 8 + (size - sizeMin) / Math.max(sizeMax - sizeMin, 1) * 40;
-                            };
-                        });
-                    }
-
-                    // 散点名称标签（按钮控制）
-                    option.series.forEach(function(s) {
-                        s.label = { show: showScatterLabel.value, position: 'top', fontSize: 11, formatter: '{b}' };
-                    });
+                    // [重构] 2026-11-19 气泡尺寸(检测 value.length===3 自动启用) + 名称标签(按钮控制)
+                    //   抽到 decorateScatterSeries —— 纯散点图行为与原内联实现等价，
+                    //   叠加场景（K线/折线 + 散点）也能复用
+                    decorateScatterSeries(option, showScatterLabel.value);
 
                     option.tooltip = {
                         trigger: 'item',
@@ -948,16 +1100,36 @@ const GenericChart = {
                             return (p.name || '') + ': ' + p.value;
                         }
                     };
-                } else if (chartType === 'candlestick') {
+                } else if (chartFamily === 'candlestick') {
                     // [重构] 2026-05-30 K线图：使用共享规则配置坐标
                     option.xAxis = { type: 'category', boundaryGap: CHART_AXIS_RULES.xAxis.boundaryGap('candlestick'), data: extracted.xAxis };
                     option.yAxis = { type: 'value', scale: CHART_AXIS_RULES.yAxis.scale('candlestick') };
                     option.grid = CHART_AXIS_RULES.grid.build(showDataZoom.value);
-                    option.series = extracted.series.map(s => ({ name: s.name, type: 'candlestick', data: s.data }));
+                    // [修复] 2026-11-19 不再强转 type：K线图允许叠加 line/scatter/bar。
+                    //   原先 `type:'candlestick'` 硬覆盖所有 series —— 均线(1D 数值)/散点([x,y]) 与
+                    //   candlestick 解析器不匹配，被 ECharts **静默丢弃**（零抛错、零 console），
+                    //   表现为"K 线正常、叠加层无声消失"。
+                    //   用 {...s} 而非 {name,type,data}：保住 pyecharts 的 symbol/symbolSize/stack 等
+                    //   （实测散点 symbol:'pin' 就靠这条）
+                    option.series = rawSeries.map((s, i) => {
+                        const st = resolveSeriesType(s, 'candlestick');
+                        return applySeriesStyleByType({ ...s, type: st }, st, {
+                            color: colors[i % colors.length],
+                            colors: colors,
+                            showBarLabel: showBarLabel.value,
+                            singleBar: false
+                        });
+                    });
+                    // [新增] 2026-11-19 该分支原先缺 legend / tooltip：
+                    //   纯 K 线既无图例也无悬浮提示（实测 getOption().tooltip 为空 → 组件未创建）
+                    option.legend = CHART_AXIS_RULES.legend.build(rawSeries);
+                    option.tooltip = CHART_AXIS_RULES.tooltip.build();
+                    decorateScatterSeries(option, showScatterLabel.value);
                 }
 
-                // [修复] 2026-05-27 dataZoom 对所有支持图表类型生效（line/bar/area/scatter/candlestick）
-                if (showDataZoom.value && (chartType === 'line' || chartType === 'area' || chartType === 'bar' || chartType === 'scatter' || chartType === 'candlestick')) {
+                // [修复] 2026-05-27 dataZoom 对所有支持图表类型生效
+                // [调整] 2026-11-19 白名单改按族判定（原按 series[0].type，K 线非首位会漏/多判）
+                if (showDataZoom.value && XY_FAMILIES.includes(chartFamily)) {
                     // [区间收益] 开启时保留当前滑块位置，不重置为 0-100
                     const dzStart = intervalCompare.value ? intervalStart.value : 0;
                     const dzEnd = intervalCompare.value ? intervalEnd.value : 100;
@@ -968,6 +1140,8 @@ const GenericChart = {
                 } else {
                     option.dataZoom = [];  // 显式清空,避免setOption合并残留
                 }
+                // [新增] 2026-11-19 形状护栏：type↔数据形状矛盾时报警（只报告，不改数据/类型）
+                checkSeriesShape(option.series);
                 return { ...COMMON_CHART_OPTIONS, ...option };
             }
         });
@@ -986,18 +1160,20 @@ const GenericChart = {
         // [重构] 2026-09-11 A方案：改用按钮工厂（fsButton/toggleButton/pctLogButtons/zoomButton）
         const toolbarButtons = computed(() => {
             const charts = props.cell.content?.charts;
-            const ctype = charts?.series?.[0]?.type || 'line';
+            // [调整] 2026-11-19 按钮按"族"给出（原先按 series[0].type）：
+            //   K 线非首位时会冒出 %/log 按钮 —— 点了会把 [开,收,低,高] 当数值算，K 线直接消失
+            const family = resolveChartFamily(charts?.series);
             const btns = [fsButton(isFullscreen, toggleFullscreen)];
-            if (ctype === 'scatter') {
+            if (family === 'scatter') {
                 // [修复] 2026-09-11 原 hasNames 判断的 xAxis 分支恒真导致"名"按钮几乎总显示，改为只看数据点是否带 name
                 const firstData = charts?.series?.[0]?.data;
                 const hasNames = Array.isArray(firstData) && firstData.some(d => d && d.name !== undefined);
                 if (hasNames) btns.push(toggleButton('name', '名', '显示名称', showScatterLabel));
             }
-            if (ctype === 'bar') {
+            if (family === 'bar') {
                 btns.push(toggleButton('val', 'V', '显示数值', showBarLabel));
             }
-            if (ctype === 'line' || ctype === 'area') {
+            if (family === 'line') {
                 // [调整] 2026-09-18 取消 %/log 互斥：两个按钮各自独立，可同时开启（叠加口径见 buildOption）
                 btns.push(...pctLogButtons(intervalCompare, logScale));
             }
@@ -1005,7 +1181,8 @@ const GenericChart = {
             return btns;
         });
 
-        return { chartRef, showDataZoom, showBarLabel, logScale, isFullscreen, toggleFullscreen, intervalCompare, toolbarButtons, chartType: computed(() => { const charts = props.cell.content?.charts; return charts?.series?.[0]?.type || 'line'; }) };
+        // [调整] 2026-11-19 对外暴露的类型也改按族判定（键名保留 chartType 以免影响潜在消费方）
+        return { chartRef, showDataZoom, showBarLabel, logScale, isFullscreen, toggleFullscreen, intervalCompare, toolbarButtons, chartType: computed(() => resolveChartFamily(props.cell.content?.charts?.series)) };
     },
     template: `
         <chart-frame :cell="cell" :is-fullscreen="isFullscreen" :buttons="toolbarButtons">
@@ -1771,9 +1948,13 @@ const ChartRenderer = {
             // [新增] 2026-06-02 perf 类型优先识别
             if (props.cell.content?.chartType === 'perf') return 'perf';
             if (Array.isArray(charts.grid) && charts.grid.length > 1) return 'grid';
-            const type = charts.series?.[0]?.type;
-            if (charts.series?.some(s => s.stack)) return 'stacked';
-            return type || 'generic';
+            if (charts.series?.some(s => s && s.stack)) return 'stacked';
+            // [调整] 2026-11-19 入口分发也按类型集合（原先只看 series[0].type）：
+            //   多种类型同图时，pie/heatmap 仍优先——它们由专属组件渲染，与坐标类图表不可混排
+            const types = new Set((charts.series || []).map(s => s && s.type).filter(Boolean));
+            if (types.has('pie')) return 'pie';
+            if (types.has('heatmap')) return 'heatmap';
+            return 'generic';
         });
         return { chartType };
     },
@@ -2207,5 +2388,7 @@ if (typeof module !== 'undefined' && module.exports) {
         // [新增] 2026-09-11 PerfChart Y 轴 log 尺度：收益率% ↔ log 坐标 互转（PerfChart 仍为数据变换，待改造）
         pctToLogCoord, logCoordToPct, logCoordPctLabel, fmtPctValue,
         // [新增] 2026-09-11 % 基准诊断（仅提示，不改变计算结果）
-        resolveBaseWarn, baseWarnText, intervalReturnsWithMeta };
+        resolveBaseWarn, baseWarnText, intervalReturnsWithMeta,
+        // [新增] 2026-11-19 类型识别（族判定 / 单系列类型兜底 / 形状护栏），供 node 侧单测对拍
+        resolveChartFamily, resolveSeriesType, checkSeriesShape };
 }
