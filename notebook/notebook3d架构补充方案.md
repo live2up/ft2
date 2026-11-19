@@ -179,6 +179,16 @@ function deepAssign(target, patch) {
 > ② "对象 patch → 数组 target" 会把同一份 patch 套到**每一条**元素，`series` 需按索引一对一；
 > ③ `tv.push(pv)` 是引用别名（后续 patch 改动会连带改到 option），改为 `deepClone`。
 > 另补 `tv.length = pv.length` 截断，防"patch 比 payload 短"时的旧元素残留。
+>
+> **实施补充（2026-11-19，S1-b 落地时暴露，本文原方案未覆盖）**：
+> ④ **`deepClone` 不能用 `JSON.parse(JSON.stringify(v))`** —— 遇到函数时 `stringify` 返回 `undefined`，
+>    `JSON.parse(undefined)` 直接抛 `"undefined is not valid JSON"`。实测把**散点图整张打挂**
+>    （`decorateScatterSeries` 给 series 塞了 `symbolSize` 函数）；即使不抛，对象里的回调
+>    （`tooltip.formatter`）也会被静默丢弃。改为**递归克隆**：原始值与函数原样返回。
+> ⑤ **需要 `omitKeys`**：payload 里的 `legend` 是 pyecharts 自动生成的（`_DATA_PATHS` 保护 `legend.data`
+>    使其永不被剥），照单全收会让"设计上无图例"的散点图凭空多出图例 → 散点家族剔除 `legend`。
+> ⑥ **构建失败必须可见**：`buildOption` 的异常原先从 `nextTick` 里冒出，页面只表现为"容器空着"。
+>    现在 `getChartOption` 用 try/catch 包住，`console.error` + 记录到 `window.__buildErrors`。
 
 **三个必踩的坑（均已实测）**：
 
@@ -340,7 +350,7 @@ const option = composeOption(raw, patch);
 |---|---|---|---|
 | **S0** ✅ 已完成（2026-11-19） | 修 area：单类型路径改 `{...s}` + 删 `applySeriesStyleByType` 死分支；顺带清掉 `%` 路径与 StackedChart 两份同构白名单 + 删死方法 `CHART_AXIS_RULES.series.apply` | 低 | 已达成：`chart('area')` 最终 option 含 `areaStyle`（含开 `%` 后、含堆叠面积）；SSR 出现 `fill-opacity=0.3/0.4`；图元数与引擎覆盖项不变 |
 | **S1-a** ✅ 已完成（2026-11-19） | 轴/图例/tooltip 收敛到共享规则（**不含 composeOption**）：折线平滑 5 处 → `DEFAULT_LINE_SMOOTH` + `applyLineSmooth`；StackedChart 的 xAxis / yAxis.scale / legend / tooltip → `CHART_AXIS_RULES`（`legend.build` 加可选 `{type}`） | 低 | 已达成：9 类图 option 逐字段 diff **为空**，SSR 图元数与填充路径数完全一致 |
-| **S1-b**（待做） | 落 `composeOption` + `deepAssign` + 三分表，把组件从"新建 option"改为"传 patch"；先迁 5 个组件，GenericChart 最后 | 中高 | §4.2 的 16 条断言全绿 + §7.1 回归矩阵 + 全部工具栏按钮目检 |
+| **S1-b** ✅ 已完成（2026-11-19） | 落 `composeOption` + `deepAssign` + `applyDefaults` + `buildOptionDefaults`，**StackedChart 与 GenericChart（line-bar / scatter / candlestick 三分支）**改走"传 patch" | 中高 | 已达成：9 类图 option 逐字段 diff 为空、SSR 图元/填充数一致、% 与 log 回归通过、16 项合并语义单测 + 12 项声明存活断言全绿 |
 | **S2** | 迁 GenericChart（3 分支 × 9 ref） | **高** | 7 项声明全部存活（修复讨论 §2.1 的表）+ 全部工具栏按钮回归 |
 | **S3**（可选） | CDN 加版本钉（`?v=<git sha>` 或 hash） | 低 | 旧 HTML 引用的 JS 不再随 push 变化 |
 

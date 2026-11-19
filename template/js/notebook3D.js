@@ -133,6 +133,23 @@
  *   验证: 9 类图（line/bar/area/scatter/堆叠柱/堆叠面积/K线叠加/Grid）导出取 getOption，
  *         改动前后**逐字段 diff 为空**；SSR 图元数与填充路径数完全一致
  *
+ * v2.9 — 2026-11-19（S1-b：声明合并 composeOption，**行为按设计变化**）
+ *   新增: composeOption / deepAssign / applyDefaults / buildOptionDefaults —— payload 声明做基线，
+ *         引擎 patch 只覆盖必需项（type / data / grid / color / dataZoom），引擎默认
+ *         （boundaryGap / yAxis.scale / legend 布局 / tooltip 形式）仅在**缺省**时补
+ *   迁移: StackedChart 与 GenericChart（line-bar / scatter / candlestick 三分支）改走 composeOption
+ *   效果: pyecharts 的 set_global_opts 终于生效 —— yAxis.min/max/name、xAxis.name、legend.top、
+ *         tooltip.axisPointer.type（含 K 线想要的 cross）均可透传（验收断言 12/12 存活）
+ *   修正: deepClone 不能用 JSON.parse(JSON.stringify(v)) —— 遇函数时 stringify 返回 undefined、
+ *         parse 直接抛 "undefined is not valid JSON"（实测把散点图整张打挂），且对象内的回调
+ *         （symbolSize / tooltip.formatter）会被静默丢弃；改为递归克隆：原始值与函数原样返回
+ *   新增: composeOption 的 omitKeys —— 散点家族丢弃 payload 中 pyecharts 自动生成的 legend，
+ *         保留"散点图无图例"的原设计（否则纯散点图会凭空多出图例）
+ *   新增: useChart 的 buildOption 构建失败改为 console.error + window.__buildErrors 记录
+ *         （原先异常从 nextTick 冒出，页面只表现为"容器空着、无有效报错"）
+ *   验证: 9 类图 option 逐字段 diff 为空；SSR 图元/填充数一致；% 与 log 按钮回归通过；
+ *         16 项合并语义单测 + 12 项声明存活断言全绿
+ *
  * v2.0 — 2026-05-17
  *   新增: 滚动轴(line/area/bar/kline)、全屏(五个组件)
  *   重构: float → flex 统一布局
@@ -143,14 +160,14 @@
  * ═══════════════════════════════════════════════════════════════════════════
  * | 分区     | 行号      | 内容                                                          |
  * |----------|-----------|---------------------------------------------------------------|
- * | 第零部分 | 158-627   | 规则与纯函数层：共享件/配色/数据纯函数/CHART_AXIS_RULES/识别   |
- * | 第一部分 | 628-965   | Composable：useChart/useFullscreen/按钮工厂/ChartToolbar/ChartFrame |
- * | 第二部分 | 966-2006  | 图表组件：Generic/Pie/Heatmap/Stacked/Perf/Grid/ChartRenderer  |
- * | 第三部分 | 2007-2141 | CellRenderer（单元格分发）                                     |
- * | 第四部分 | 2142-2203 | ColorPicker                                                    |
- * | 第五部分 | 2204-2337 | TocMenu（目录 + 全页截图）                                     |
- * | 第六部分 | 2338-2354 | Toast                                                          |
- * | 第七部分 | 2355-2429 | createNotebookApp（入口）+ module.exports                      |
+ * | 第零部分 | 175-745   | 规则与纯函数层：共享件/配色/数据纯函数/CHART_AXIS_RULES/识别/合并 |
+ * | 第一部分 | 746-1093  | Composable：useChart/useFullscreen/按钮工厂/ChartToolbar/ChartFrame |
+ * | 第二部分 | 1094-2153 | 图表组件：Generic/Pie/Heatmap/Stacked/Perf/Grid/ChartRenderer  |
+ * | 第三部分 | 2154-2288 | CellRenderer（单元格分发）                                     |
+ * | 第四部分 | 2289-2350 | ColorPicker                                                    |
+ * | 第五部分 | 2351-2484 | TocMenu（目录 + 全页截图）                                     |
+ * | 第六部分 | 2485-2501 | Toast                                                          |
+ * | 第七部分 | 2502-2578 | createNotebookApp（入口）+ module.exports                      |
  * ═══════════════════════════════════════════════════════════════════════════
  */
 
@@ -475,6 +492,107 @@ const CHART_AXIS_RULES = {
 };
 
 // =============================================================================
+// [新增] 2026-11-19 声明合并（S1-b）：payload 声明为基线，引擎只覆盖必需项
+//   与"白名单重建"的区别：**未点名的字段保留而非丢弃**。
+//   三类归属（对应 notebook3d架构补充方案.md §4.3）：
+//     · 引擎必需/独占 → 写进 patch（直接覆盖：type / data / grid / color / dataZoom）
+//     · 用户优先       → 既不进 patch 也不进 defaults（payload 有就活：min/max/name/symbol…）
+//     · 引擎默认       → 写进 defaults（仅缺省时补：scale / boundaryGap / legend.top / tooltip…）
+// =============================================================================
+// [修正] 2026-11-19 不能用 JSON.parse(JSON.stringify(v))：
+//   ① 遇到函数（symbolSize / tooltip.formatter）时 stringify 返回 undefined → parse 抛
+//      "undefined is not valid JSON"（实测把散点图整张打挂）；
+//   ② 即使不抛，对象里的函数属性也会被静默丢掉（tooltip 定制内容消失）。
+//   故用递归克隆：原始值与函数原样返回，数组/对象逐项复制。
+function deepClone(v) {
+    if (v === null || typeof v !== 'object') return v;
+    if (Array.isArray(v)) return v.map(deepClone);
+    const out = {};
+    Object.keys(v).forEach((k) => { out[k] = deepClone(v[k]); });
+    return out;
+}
+
+// patch 覆盖式合并（数组按索引、对象递归；data/type 整体替换）
+function deepAssign(target, patch) {
+    const isPlain = (v) => v && typeof v === 'object' && !Array.isArray(v);
+    for (const k of Object.keys(patch || {})) {
+        const pv = patch[k], tv = target[k];
+
+        // 引擎必需项：整体替换。按索引合并会让"新数据比旧数据短"时残留旧点（数据污染）
+        if (k === 'data' || k === 'type') { target[k] = deepClone(pv); continue; }
+
+        // patch 是对象、payload 是数组（xAxis / yAxis / legend / series 的常态）
+        if (isPlain(pv) && Array.isArray(tv)) {
+            if (tv.length === 0) { tv.push(deepClone(pv)); continue; }
+            // series 按索引一对一（同一份 patch 套到每条元素会互相污染）；轴类则逐条套用
+            if (k === 'series') {
+                pv.forEach((item, i) => { if (isPlain(item) && isPlain(tv[i])) deepAssign(tv[i], item); });
+            } else {
+                tv.forEach((item) => { if (isPlain(item)) deepAssign(item, pv); });
+            }
+            continue;
+        }
+
+        if (isPlain(pv) && isPlain(tv)) {
+            deepAssign(tv, pv);
+        } else if (Array.isArray(pv) && Array.isArray(tv)) {
+            pv.forEach((item, i) => {
+                if (isPlain(item) && isPlain(tv[i])) deepAssign(tv[i], item);
+                else tv[i] = deepClone(item);
+            });
+            if (tv.length > pv.length) tv.length = pv.length;
+        } else {
+            target[k] = deepClone(pv);
+        }
+    }
+    return target;
+}
+
+// 引擎默认：仅在目标**缺省**时写入（用户声明优先）
+function applyDefaults(target, defaults) {
+    const isPlain = (v) => v && typeof v === 'object' && !Array.isArray(v);
+    for (const k of Object.keys(defaults || {})) {
+        const dv = defaults[k], tv = target[k];
+        if (isPlain(dv) && Array.isArray(tv)) { tv.forEach((item) => { if (isPlain(item)) applyDefaults(item, dv); }); continue; }
+        if (isPlain(dv) && isPlain(tv)) { applyDefaults(tv, dv); continue; }
+        if (tv === undefined) target[k] = deepClone(dv);
+    }
+    return target;
+}
+
+// 唯一入口：raw = payload 声明（基线），patch = 引擎必需/独占，defaults = 引擎默认
+//   omitKeys：payload 里"由 pyecharts 自动生成、并非用户声明"的键，按族丢弃
+//   （典型：legend —— pyecharts 总会写一份 data，若照单全收，本来无图例的散点图会凭空多出图例）
+function composeOption(raw, patch, defaults, omitKeys) {
+    const base = deepClone(raw || {});
+    (omitKeys || []).forEach((k) => { delete base[k]; });
+    const option = deepAssign(base, patch || {});
+    if (defaults) applyDefaults(option, defaults);
+    return option;
+}
+
+// 按族给出"引擎默认"（缺省才补）：用户写在 set_global_opts 里的同名项优先
+function buildOptionDefaults(family, series) {
+    const legendDefaults = {
+        data: series.map(s => ({ name: s.name, icon: 'rect' })),   // 名称/图标跟随系列，属引擎独占
+        top: 5, type: 'scroll', width: '90%', pageIconSize: 10, pageTextStyle: { fontSize: 11 }
+    };
+    if (family === 'line' || family === 'bar') {
+        return {
+            xAxis: { boundaryGap: CHART_AXIS_RULES.xAxis.boundaryGap(family) },
+            yAxis: { scale: CHART_AXIS_RULES.yAxis.scale(family) },
+            legend: legendDefaults,
+            tooltip: CHART_AXIS_RULES.tooltip.build()
+        };
+    }
+    if (family === 'candlestick') {
+        return { legend: legendDefaults, tooltip: CHART_AXIS_RULES.tooltip.build() };
+    }
+    // scatter：无图例；tooltip 由该分支自带 item 形式，不在此补
+    return {};
+}
+
+// =============================================================================
 // [新增] 2026-11-19 类型识别三件套（族判定 / 单系列类型兜底 / 形状护栏）
 // 背景：原先 chart_type = series[0].type —— 用"首元素"代表整张图。
 //   K 线不在首位时：① 走 line 分支，被压成折线；② toolbar 冒出 %/log 按钮（点了会把
@@ -678,11 +796,21 @@ function useChart(props, chartOptions = {}) {
     const getChartOption = () => {
         const charts = props.cell.content?.charts;
         if (!charts) return {};
-        if (isRawMode) return buildOption(charts, getColors(), getInstance);
-        const extracted = extractData(charts);
-        if (!extracted) return charts;
-        const colors = getColors(extracted.chart_type);
-        return buildOption(extracted, colors, getInstance);
+        try {
+            if (isRawMode) return buildOption(charts, getColors(), getInstance);
+            const extracted = extractData(charts);
+            if (!extracted) return charts;
+            const colors = getColors(extracted.chart_type);
+            return buildOption(extracted, colors, getInstance);
+        } catch (e) {
+            // [新增] 2026-11-19 诊断：选项构建失败必须可见（原先异常会从 nextTick 里冒出，
+            //   页面表现为"容器空着、图表空白、控制台无有效定位"）
+            console.error('[notebook] buildOption 构建失败:', (e && e.stack) || e);
+            if (typeof window !== 'undefined' && Array.isArray(window.__buildErrors)) {
+                window.__buildErrors.push(String((e && e.message) || e));
+            }
+            throw e;
+        }
     };
 
     const initChart = () => {
@@ -989,17 +1117,18 @@ const GenericChart = {
                 //   原先 K 线不在首位会掉进 line 分支（K 线被当折线画），族判定与顺序无关
                 if (chartFamily === 'line' || chartFamily === 'bar') {
                     const isBarChart = chartFamily === 'bar';
-                    // [重构] 2026-05-30 使用共享规则：xAxis/yAxis/grid/legend/tooltip
-                    option.xAxis = { type: 'category', boundaryGap: CHART_AXIS_RULES.xAxis.boundaryGap(chartFamily), data: extracted.xAxis };
+                    // [S1-b] 2026-11-19 这里只写"引擎必需/独占"（type / data / grid / legend.data）；
+                    //   boundaryGap、yAxis.scale、legend 布局、tooltip 形式改由 buildOptionDefaults
+                    //   在**缺省时**补 —— 用户写在 set_global_opts 里的同名项优先
+                    option.xAxis = { type: 'category', data: extracted.xAxis };
                     // [调整] 2026-09-18 取消 %/log 互斥：两者可同时开启
                     //   （bar 仍不支持 log —— 从 0 起步的语义要求，与 % 无关）
                     const useLog = logScale.value && chartFamily !== 'bar';
                     // [新增] 2026-09-18 记录 % 是否实际生效，供下方 log 块决定叠加口径（仅 line/area 有 %）
                     const pctApplied = intervalCompare.value && chartFamily === 'line';
-                    option.yAxis = { type: 'value', scale: CHART_AXIS_RULES.yAxis.scale(chartFamily) };
+                    option.yAxis = { type: 'value' };
                     option.grid = CHART_AXIS_RULES.grid.build(showDataZoom.value);
-                    option.legend = CHART_AXIS_RULES.legend.build(rawSeries);
-                    option.tooltip = CHART_AXIS_RULES.tooltip.build();
+                    option.legend = { data: rawSeries.map(s => ({ name: s.name, icon: 'rect' })) };
 
                     // === 区间收益：基于滚动区间将原始数据转为累计收益百分比（仅 line/area） ===
                     // [重构] 2026-09-11 A方案：数据变换迁移到模块级 intervalReturns
@@ -1159,8 +1288,9 @@ const GenericChart = {
                     });
                     // [新增] 2026-11-19 该分支原先缺 legend / tooltip：
                     //   纯 K 线既无图例也无悬浮提示（实测 getOption().tooltip 为空 → 组件未创建）
-                    option.legend = CHART_AXIS_RULES.legend.build(rawSeries);
-                    option.tooltip = CHART_AXIS_RULES.tooltip.build();
+                    // [S1-b] legend 只给 data（引擎独占，须与系列同名）；布局与 tooltip 形式交给
+                    //   buildOptionDefaults（缺省时补 → 用户声明的 cross / top 优先）
+                    option.legend = { data: rawSeries.map(s => ({ name: s.name, icon: 'rect' })) };
                     decorateScatterSeries(option, showScatterLabel.value);
                 }
 
@@ -1177,9 +1307,17 @@ const GenericChart = {
                 } else {
                     option.dataZoom = [];  // 显式清空,避免setOption合并残留
                 }
+                // [S1-b] 2026-11-19 声明合并：payload 声明做基线，上面算出的 option 作为 patch
+                //   （引擎必需/独占），buildOptionDefaults 在**缺省**时补（用户声明优先）。
+                //   至此 set_global_opts 的成果才开始生效：yAxis.min/max/name、xAxis.name、
+                //   legend 位置、tooltip 形式（含 K 线的 cross）。
+                //   散点图设计上无图例（数据点自带名称标签），而 pyecharts 总会写一份 legend.data，
+                //   故按族丢弃该键，避免"凭空多出图例"
+                const omit = chartFamily === 'scatter' ? ['legend'] : null;
+                const merged = composeOption(extracted.raw, option, buildOptionDefaults(chartFamily, rawSeries), omit);
                 // [新增] 2026-11-19 形状护栏：type↔数据形状矛盾时报警（只报告，不改数据/类型）
-                checkSeriesShape(option.series);
-                return { ...COMMON_CHART_OPTIONS, ...option };
+                checkSeriesShape(merged.series);
+                return { ...COMMON_CHART_OPTIONS, ...merged };
             }
         });
 
@@ -1420,15 +1558,18 @@ const StackedChart = {
                 }
                 const legendCount = series.length;
                 const legendType = legendCount > 10 ? 'scroll' : 'plain';
-                const option = {
+
+                // [S1-b] 2026-11-19 payload 声明为基线（composeOption）：用户写在 set_global_opts
+                //   里的 yAxis.min/max/name、legend 位置、tooltip 形式得以保留；引擎只覆盖必需项。
+                //   patch   = 引擎必需/独占（type/data/color/grid/legend.data/series/归一化的 yAxis）
+                //   defaults= 引擎默认（boundaryGap / legend.top|type|width / tooltip.trigger…）
+                const patch = {
                     color: colors,
-                    // [收敛] 2026-11-19 轴/图例/tooltip 改用共享规则（原为 4 处手写，改规则要改两遍）
-                    //   仅 grid 仍本地：堆叠图的 top 随图例条数变（32/40），与通用 50 不同
-                    xAxis: { type: 'category', boundaryGap: CHART_AXIS_RULES.xAxis.boundaryGap(chartType), data: extracted.xAxis },
+                    xAxis: { type: 'category', data: extracted.xAxis },
                     yAxis: yAxisConfig,
                     grid: { left: 8, right: 40, bottom: 5, top: legendCount > 10 ? 32 : 40, containLabel: true },
-                    legend: CHART_AXIS_RULES.legend.build(series, { type: legendType }),
-                    tooltip: { ...CHART_AXIS_RULES.tooltip.build(), formatter: tooltipFormatter },
+                    legend: { data: series.map(s => ({ name: s.name, icon: 'rect' })) },
+                    tooltip: { formatter: tooltipFormatter },
                     series: displaySeries.map((s, i) => {
                         // [修复] 2026-11-19 保留 payload 声明（{...s}）：原白名单只搬 name/type/data/stack，
                         //   堆叠面积图的 areaStyle 被吞 → 填充消失；同时删除依赖伪类型 'area' 的死分支
@@ -1447,6 +1588,12 @@ const StackedChart = {
                         return baseOption;
                     })
                 };
+                const defaults = {
+                    xAxis: { boundaryGap: CHART_AXIS_RULES.xAxis.boundaryGap(chartType) },
+                    legend: { top: 5, type: legendType, width: '90%', pageIconSize: 10, pageTextStyle: { fontSize: 11 } },
+                    tooltip: CHART_AXIS_RULES.tooltip.build()
+                };
+                const option = composeOption(extracted.raw, patch, defaults);
                 return { ...COMMON_CHART_OPTIONS, ...option };
             }
         });
@@ -2425,5 +2572,7 @@ if (typeof module !== 'undefined' && module.exports) {
         // [新增] 2026-09-11 % 基准诊断（仅提示，不改变计算结果）
         resolveBaseWarn, baseWarnText, intervalReturnsWithMeta,
         // [新增] 2026-11-19 类型识别（族判定 / 单系列类型兜底 / 形状护栏），供 node 侧单测对拍
-        resolveChartFamily, resolveSeriesType, checkSeriesShape };
+        resolveChartFamily, resolveSeriesType, checkSeriesShape,
+        // [新增] 2026-11-19 声明合并（S1-b），供 node 侧单测对拍
+        composeOption, deepAssign, applyDefaults, buildOptionDefaults };
 }
