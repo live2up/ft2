@@ -439,7 +439,7 @@ nb.chartg('line', sig_data, height=100)
 - `legend_h=28px`（每子图 legend 预留，后端常量，前端 `GRID_LEGEND_HEIGHT` 同步）
 
 **Grid 特性：**
-- 所有子图**共享 xAxis**（联动的 datazoom），各自独立 yAxis
+- 每个子图**独立 xAxis**（各带 data），dataZoom 联动全部子图；x 轴 data 一致时 tooltip 轴指示器自动联动
 - datazoom 滑块**联动全部子图**
 - 各子图的 legend 分别定位在各自 grid 上方 28px
 - Y 轴左对齐（统一 `left: 80px`，`containLabel: false`）
@@ -469,11 +469,10 @@ line.set_global_opts(yaxis_opts=opts.AxisOpts(min_=0.9))
 nb.pyecharts(line, title='净值曲线', height='500px')
 ```
 
-> **已知边界（2026-11-19 实测）**：前端按自己的轴 / 图例 / tooltip 模板重建 option，
-> `set_global_opts(...)` 里的 **轴范围（`min_`/`max_`）、轴名、`legend` 位置、`tooltip` 形式目前不透传**，
-> 会被前端默认值覆盖（上例的 `yaxis_opts=min_=0.9` 当前不生效）。
+> **轴层透传（2026-12-07 复核）**：`set_global_opts(...)` 的 **轴范围（`min_`/`max_`）、轴名已透传**——
+> v2.9 `composeOption` + `applyDefaults` 后单图路径生效；Grid 路径 `applyGridAxisRules` 也保留 `...y`（上例的 `yaxis_opts=min_=0.9` 已生效）。
+> `legend` 位置/`tooltip` 形式在 Grid 路径仍由前端统一构建（本次未改）。
 > **series 级属性已透传**：`areaStyle` / `symbol` / `symbolSize` / `lineStyle` / `markLine` 均会保留。
-> 轴层透传的收敛计划见 `notebook/notebook修复讨论.md`（P1 `composeOption`）。
 
 **同图叠加（`.overlap()`）支持范围（2026-11-19 起）：**
 
@@ -837,8 +836,9 @@ total = sum(chart_heights) + 30×(n-1) + 28×n
 
 ### 前端渲染规则（AI 无需关心，仅供参考）
 
-- xAxis: Grid 统一 `type='category'`，单图 `time`(日期)/`category`(非日期) 自动检测
+- xAxis: Grid 在 `x.type` 缺省且 `x.data` 存在时补 `category`；用户声明的 `time` 轴会保留；单图 `time`(日期)/`category`(非日期) 自动检测
 - yAxis: line/scatter/kline → `scale:true`（自适应），bar → `scale:false`（从0起步）
+- tooltip: Grid 多子图在 x 轴 data 完全一致时，`axisPointer` 自动联动（2026-12-07）
 - legend: 始终 `type='scroll'`，ECharts 自动根据容器宽度决定是否翻页
 - Grid Y轴对齐: `left: 80px` + `containLabel: false`
 

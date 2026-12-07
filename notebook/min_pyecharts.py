@@ -94,6 +94,15 @@ _DATA_PATHS = frozenset({
 })
 
 
+# [新增] 2026-12-07 列表长度守恒后，"全空占位"表示"无差异"
+def _is_empty_placeholder(x) -> bool:
+    return isinstance(x, dict) and not x
+
+
+def _all_placeholders(lst) -> bool:
+    return isinstance(lst, list) and len(lst) > 0 and all(_is_empty_placeholder(x) for x in lst)
+
+
 def deep_diff(current: dict, baseline: dict, path=()) -> dict:
     """递归比较 current 与 baseline,只保留差异部分(剥离 v5 默认值)
     
@@ -116,7 +125,9 @@ def deep_diff(current: dict, baseline: dict, path=()) -> dict:
                 result[key] = sub
         elif isinstance(value, list) and isinstance(baseline[key], list):
             diff_list = _diff_config_list(value, baseline[key], current_path)
-            if diff_list:
+            # [修复] 2026-12-07 长度守恒后，"全空占位"即"无差异" → 省略该键。
+            #   否则单图会凭空多出 {"yAxis": [{}]}、Grid 会多出 "title": [{}, {}]。
+            if diff_list and not _all_placeholders(diff_list):
                 result[key] = diff_list
         elif value != baseline[key]:
             result[key] = value
@@ -149,25 +160,29 @@ def _preserve_structural(result: dict, current: dict, path=()) -> dict:
 
 
 def _diff_config_list(current_list: list, baseline_list: list, parent_path: tuple) -> list:
-    """逐项比较配置列表(元素为 dict),按 series type 匹配对应类型的 baseline
-    
-    [重构] 2026-05-21 接收 parent_path，传给 deep_diff
+    """[修复] 2026-12-07 长度守恒：dict 列表逐项占位（空 diff → {}），
+    保证 result[i] 与 current_list[i] 下标对应（_preserve_grid_structural 的前提）。
+    标量列表无法用占位表达"等于默认"，改为「长度变化或有差异 → 整份保留，否则整份丢弃」。
     """
     result = []
     for i, item in enumerate(current_list):
         if isinstance(item, dict):
             base_item = _pick_series_baseline(item, i, baseline_list)
             if isinstance(base_item, dict):
-                sub = deep_diff(item, base_item, parent_path)
-                if sub:
-                    result.append(sub)
+                # 无条件占位：sub 为空时用 {} 表达"该项等于默认，但位置要留"
+                result.append(deep_diff(item, base_item, parent_path))
             else:
                 result.append(item)
-        elif i < len(baseline_list) and item == baseline_list[i]:
-            pass
-        elif i >= len(baseline_list) or item != baseline_list[i]:
-            result.append(item)
-    return result
+        else:
+            # [修复] 2026-12-07 长度变化本身即差异（含显式缩短 / 前缀恰等于默认）。
+            #   ⚠ 缺这一行会丢配置：range_color=['#50a3ba']（只留默认首色）时，
+            #   循环只 continue 不 append，result 为空 → 被误判"无差异"→ 省略该键。
+            if len(current_list) != len(baseline_list):
+                return list(current_list)
+            if i < len(baseline_list) and item == baseline_list[i]:
+                continue                       # 该项等于默认，暂不决定
+            return list(current_list)          # 有任一差异 → 整份保留
+    return result                              # 全部等于默认 → 整份丢弃
 
 
 def _pick_series_baseline(item: dict, index: int, baseline_list: list) -> dict:

@@ -162,24 +162,31 @@
  *       （前提：本流程不改写数据数组；% 会另建新数组）
  *     · 导出 deepClone / isAutoLegend 供 node 侧单测；补注释说明 chart_type 仍被 StackedChart 消费
  *
+ * v2.10 — 2026-12-07（Grid 多子图 tooltip 联动）
+ *   新增: GridChart 在**所有 xAxis.data 完全一致**时默认注入 `axisPointer.link = [{xAxisIndex:'all'}]`，
+ *         上下子图鼠标悬停同步显示十字线/tooltip；x 轴不一致或 gridIndex ≠ xAxisIndex 时不联动，
+ *         避免按轴索引错配日期。
+ *   合并: 已有 `axisPointer` 声明（如 nb.pyecharts(Grid) 的 `type:'cross'`/`show:false`）做浅合并保留，
+ *         不再被整体替换；xAxis.data 对象型 `{value:...}` 与 Date 归一化后比较，NaN 按 Object.is 处理。
+ *
  * v2.0 — 2026-05-17
  *   新增: 滚动轴(line/area/bar/kline)、全屏(五个组件)
  *   重构: float → flex 统一布局
  *   优化: 全局ESC、updateChart不合并、滚动轴切换不重建
  *
  * ═══════════════════════════════════════════════════════════════════════════
- * 分区索引（行号按 v2.9 定稿；增删代码后请顺手更新本表，勿让其腐烂）
+ * 分区索引（行号按 v2.10 定稿；增删代码后请顺手更新本表，勿让其腐烂）
  * ═══════════════════════════════════════════════════════════════════════════
  * | 分区     | 行号      | 内容                                                          |
  * |----------|-----------|---------------------------------------------------------------|
- * | 第零部分 | 187-779   | 规则与纯函数层：共享件/配色/数据纯函数/CHART_AXIS_RULES/识别/合并 |
- * | 第一部分 | 780-1127  | Composable：useChart/useFullscreen/按钮工厂/ChartToolbar/ChartFrame |
- * | 第二部分 | 1128-2197 | 图表组件：Generic/Pie/Heatmap/Stacked/Perf/Grid/ChartRenderer  |
- * | 第三部分 | 2198-2332 | CellRenderer（单元格分发）                                     |
- * | 第四部分 | 2333-2394 | ColorPicker                                                    |
- * | 第五部分 | 2395-2528 | TocMenu（目录 + 全页截图）                                     |
- * | 第六部分 | 2529-2545 | Toast                                                          |
- * | 第七部分 | 2546-2622 | createNotebookApp（入口）+ module.exports                      |
+ * | 第零部分 | 194-786   | 规则与纯函数层：共享件/配色/数据纯函数/CHART_AXIS_RULES/识别/合并 |
+ * | 第一部分 | 787-1134  | Composable：useChart/useFullscreen/按钮工厂/ChartToolbar/ChartFrame |
+ * | 第二部分 | 1135-2228 | 图表组件：Generic/Pie/Heatmap/Stacked/Perf/Grid/ChartRenderer  |
+ * | 第三部分 | 2229-2363 | CellRenderer（单元格分发）                                     |
+ * | 第四部分 | 2364-2425 | ColorPicker                                                    |
+ * | 第五部分 | 2426-2559 | TocMenu（目录 + 全页截图）                                     |
+ * | 第六部分 | 2560-2576 | Toast                                                          |
+ * | 第七部分 | 2577-2653 | createNotebookApp（入口）+ module.exports                      |
  * ═══════════════════════════════════════════════════════════════════════════
  */
 
@@ -2010,6 +2017,30 @@ const GridChart = {
                 const option = JSON.parse(JSON.stringify(charts));
             option.color = colors;
             option.tooltip = CHART_AXIS_RULES.tooltip.build();
+
+            // [新增] 2026-12-07 上下子图 tooltip 默认同步：link 按轴索引配对而非按日期值，
+            // 故仅当各 x 轴 data 完全一致时才联动，避免 x 轴错位时把不同日期当成同一横坐标
+            const axisDataOf = (ax) => {
+                if (!ax || !Array.isArray(ax.data)) return null;
+                return ax.data.map(v => {
+                    if (v instanceof Date) return v.getTime();
+                    return (v !== null && typeof v === 'object' && 'value' in v) ? v.value : v;
+                });
+            };
+            const xAxes = option.xAxis || [];
+            const refData = axisDataOf(xAxes[0]);
+            if (xAxes.length > 1 && Array.isArray(refData) &&
+                xAxes.every((ax, i) => {
+                    if (!ax || (ax.gridIndex !== undefined && ax.gridIndex !== i)) return false;
+                    const axisData = axisDataOf(ax);
+                    return Array.isArray(axisData) && axisData.length === refData.length &&
+                        axisData.every((v, j) => Object.is(v, refData[j]));
+                })) {
+                option.axisPointer = {
+                    ...(option.axisPointer || {}),
+                    link: (option.axisPointer && option.axisPointer.link) || [{ xAxisIndex: 'all' }],
+                };
+            }
 
             // [重构] 2026-05-30 legend 适配：pyecharts Grid 的 legend 数组 → 每个对应其 grid 位置
             if (option.legend && Array.isArray(option.legend)) {

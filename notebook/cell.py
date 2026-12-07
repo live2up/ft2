@@ -108,6 +108,8 @@ def _create_opts(opts_name: str, opts_dict: dict):
         'title_opts': opts.TitleOpts,
         'legend_opts': opts.LegendOpts,
         'tooltip_opts': opts.TooltipOpts,
+        # [修复] 2026-12-07 补齐 axisPointer 映射：缺失时裸 dict 会产出 type_ 非法键
+        'axispointer_opts': opts.AxisPointerOpts,
         'xaxis_opts': opts.AxisOpts,
         'yaxis_opts': opts.AxisOpts,
         'visualmap_opts': opts.VisualMapOpts,
@@ -643,7 +645,9 @@ class CellBuilder:
         global_opts_keys = [
             'title_opts', 'legend_opts', 'tooltip_opts',
             'xaxis_opts', 'yaxis_opts', 'datazoom_opts',
-            'visualmap_opts', 'grid_opts'
+            'visualmap_opts', 'grid_opts',
+            # [修复] 2026-12-07 chart/chartg 支持 axisPointer 声明透传
+            'axispointer_opts'
         ]
         global_opts = {k: kwargs.pop(k) for k in global_opts_keys if k in kwargs}
         series_opts = kwargs.pop('series_opts', {})
@@ -763,7 +767,9 @@ def _build_grid(charts_config, total_height=600, gap=12, legend_h=20):
         global_opts_keys = [
             'title_opts', 'legend_opts', 'tooltip_opts',
             'xaxis_opts', 'yaxis_opts', 'datazoom_opts',
-            'visualmap_opts', 'grid_opts'
+            'visualmap_opts', 'grid_opts',
+            # [修复] 2026-12-07 chart/chartg 支持 axisPointer 声明透传
+            'axispointer_opts'
         ]
         global_opts = {k: kwargs.pop(k) for k in global_opts_keys if k in kwargs}
         if global_opts:

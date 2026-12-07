@@ -173,7 +173,7 @@ class Notebook:
             - 调用 export_html() 时
 
         Grid 特性:
-            - 所有子图共享 xAxis，独立 yAxis
+            - 每个子图独立 xAxis（各带 data），dataZoom 联动全部子图；x 轴 data 一致时 tooltip 轴指示器自动联动
             - datazoom 滑块联动全部子图
             - 各子图的 legend 分别定位在各自 grid 顶部
 
