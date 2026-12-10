@@ -35,6 +35,11 @@ nb.export_html()                   # → output/报告标题.html
 **输出路径优先级**：`export_html(base_dir=)` > `nb.base_dir` > `os.getcwd()`。
 **离线调试**：`export_html(local_static=True)` 走 `file://` 本地资源，否则默认 CDN（需联网）。
 
+**默认风格约束（2026-12-10 用户确认）**：
+- **热力表不随意改配色**：默认不传 `colors`，沿用 `ft-table` 默认 `['#2196f3', '#fff', '#f44336']`（蓝→白→红）。
+- **图表不主动写死 `series` 颜色**：默认使用 Notebook 的 `warmToCool` 调色板。
+- **报告骨架优先 `with nb.section()`**：4-6 个一级 section，嵌套不超过 2 层。
+
 ---
 
 ## 二、API 速查
@@ -83,15 +88,16 @@ heatmap = {'start': 2, 'end': -1, 'axis': 'column'}    # 着色
 
 `axis: 'column'` = 每列独立归一化（最常用）；`'table'` = 全表统一（找最强/最弱因子）。
 
-**`colors` 自定义配色**（热力度 3 色或 2 色渐变）：
+**热力表默认风格（重要：不要随意改配色）**：
+
 ```python
-nb.table(df, heatmap={'start': 2, 'colors': ['#4caf50', '#fff', '#f44336']})  # A 股：绿→白→红
-nb.table(df, heatmap={'start': 1, 'axis': 'table', 'colors': ['#fff', '#ff9800']})  # 全表统一，橙白
+# 默认写法：只声明着色范围，不传 colors
+nb.table(df, heatmap={'start': 2, 'end': -1, 'axis': 'column'})
 ```
 
-> ⚠️ **A 股配色**：收益类涨跌数据用 `colors: ['#4caf50', '#fff', '#f44336']`（**绿→白→红，跌绿涨红**）。
-> 组件默认色 `['#2196f3','#fff','#f44336']`（蓝→白→红）**不是 A 股惯例**，涨跌数据勿照抄（`AI.md` 标注已于 2026-09-21 修正）。
-> 自定义配色时 `colors` 列表长度 2 = 双色渐变，3 = 三色（中间为白/中性色）。
+- **默认不传 `colors`**：沿用 `ft-table` 组件默认配色 `['#2196f3', '#fff', '#f44336']`（蓝→白→红）。
+- **只有用户明确要求时才传 `colors`**；如明确要求 A 股涨跌色，再用 `['#4caf50', '#fff', '#f44336']`（绿→白→红，跌绿涨红），不要把它当默认。
+- `colors` 长度 2 = 双色渐变，3 = 三色（中间为白/中性色）；图表也不要主动写死 `series` 颜色，默认走 Notebook 的 `warmToCool` 调色板。
 
 ### 3.2 指标卡片 `nb.metrics()`
 
@@ -295,7 +301,7 @@ with nb.section("三、分方向结果"):
 | 3 | 图表空白 / JSON.parse 报错 | 数据含 NaN/Inf → 转 `None`（`[None if np.isnan(v) else v ...]`）。框架虽有 `_clean_nan` 兜底，但 series 内建议主动清洗 |
 | 4 | perf 图收益算错 | `perf` 传**原始资产值**（1.0→1.15），不是收益率 |
 | 5 | 表格看不清 | 列数 ≥6 用 `freeze`；数值列 ≥3 用 `heatmap` |
-| 6 | 热力图配色反了 | A 股红涨绿跌：`colors: ['#4caf50','#fff','#f44336']` |
+| 6 | 随意改热力表配色 | **默认不传 `colors`**，沿用组件默认蓝→白→红；只有用户明确要求时才覆盖（A 股涨跌色是可选，不是默认） |
 | 7 | chartg 没合并 | 补 `nb.divider()` 或退出 section / export 触发 |
 | 8 | `min` / `type` 参数报错 | pyecharts 避关键字用下划线：`min_` / `max_` / `type_` / `range_start` |
 | 9 | `max_drawdown()` 格式化报 TypeError | 返回**三元组** `(-dd, peak_date, trough_date)`，非纯浮点。正确写法：`mdd = analyzer.max_drawdown(); mdd[0] if mdd else None`（仅 account 层指标此例外） |
