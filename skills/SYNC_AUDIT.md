@@ -2,7 +2,7 @@
 
 > 场景：`ft2/skills/` 由 VerySync 在多台电脑间同步，各机用户名、系统配置不同。
 > 审计时间：2026-10-08 · 审计对象：维护源 `ft2/skills/`（7 个文件 + README）
-> **2026-12-10 更新**：`notebook-report` 更名为 `ft2-notebook-report`，本文所有路径/检查项已同步替换。
+> **2026-12-10 更新**：`notebook-report` 更名为 `ft-notebook`，本文所有路径/检查项已同步替换。
 >
 > **决策（2026-10-08）**：VerySync **只同步维护源** `ft2/skills/`；各机 Quant **固定 `D:\01-Doc\`**。
 > ⇒ 修复 B、C 已落地到 `README.md`，并新增跨机体检脚本 `check_env.py`；
@@ -51,10 +51,10 @@
 | 文件 | 行 | 内容 |
 |---|---|---|
 | `ft2-backtest/SKILL.md` | 33 | `sys.path.insert(0, r'D:\01-Doc\Quant\ft2')` |
-| `ft2-notebook-report/SKILL.md` | 19 | 同上 |
+| `ft-notebook/SKILL.md` | 19 | 同上 |
 | `ft2-backtest/references/backtest_templates.py` | 27 | 同上 |
 | `ft2-factor/references/factor_search.py` | 38 | 同上 |
-| `ft2-notebook-report/references/template_report.py` | 25 | 同上 |
+| `ft-notebook/references/template_report.py` | 25 | 同上 |
 
 **风险**：SKILL.md 的这块会被 AI 逐字抄进新脚本，路径错 → 全部脚本失败。
 **决策（2026-10-08）**：各机 Quant 固定 `D:\01-Doc\`（含盘符与子目录名）⇒ **5 处保留不改**。
@@ -86,7 +86,7 @@ PowerShell 用 `$env:OPENBLAS_NUM_THREADS='1'` —— 跨机要按实际 shell �
 | `robocopy "D:\01-Doc\..." "$env:USERPROFILE\..."` | README | ⚠️ 已用 `%USERPROFILE%`，仅源侧写死 |
 | `~/.workbuddy/skills/`、`{工作区}/.workbuddy/skills/` | README | ✅ 已用变量 |
 | `base_dir` > `analyzer.base_dir` > `os.getcwd()` | 两个 SKILL.md | ✅ 无硬编码 |
-| `file://`、`local_static=True`、`CDN` | ft2-notebook-report | ✅ 与机器无关 |
+| `file://`、`local_static=True`、`CDN` | ft-notebook | ✅ 与机器无关 |
 | `# -*- coding: utf-8 -*-`、合成数据、输出到系统临时目录 | 3 模板 | ✅ |
 | 全库 **无** `046914` / 本机用户名 | — | ✅ 干净 |
 | 全库 **无** 端口 / localhost / 服务地址 | — | ✅ 干净 |
@@ -196,7 +196,7 @@ print('维护源        :', skills_src or '❌')
 
 dst = os.path.join(os.path.expanduser('~'), '.workbuddy', 'skills')
 print('生效副本      :', dst, 'OK' if os.path.isdir(dst) else '❌')
-for d in ['ft2', 'ft2-backtest', 'ft2-factor', 'ft2-notebook-report']:
+for d in ['ft2', 'ft2-backtest', 'ft2-factor', 'ft-notebook']:
     p = os.path.join(dst, d, 'SKILL.md')
     print('  %-14s:' % d, 'OK' if os.path.isfile(p) else '❌ 缺 SKILL.md')
 

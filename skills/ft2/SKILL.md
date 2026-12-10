@@ -18,7 +18,7 @@ agent_created: true
 | 任务 | 用哪个 skill | 深入读 |
 |---|---|---|
 | 回测 / 账户分析 / 基准对比 / Walk-Forward | **`ft2-backtest`** | `core/AI.md` |
-| 出 HTML 报告 / 图表 / 表格美化 | **`ft2-notebook-report`** | `notebook/AI.md` |
+| 出 HTML 报告 / 图表 / 表格美化 | **`ft-notebook`** | `notebook/AI.md` |
 | 因子挖掘 / 特征探索 / 适应度 | **`ft2-factor`** | `factor/AI.md` |
 | **GP v53 / MCTS v3 搜索（主力，均 ast v4 原生）** | **`ft2-factor`** | `utils/gp/v53/__init__.py` · `utils/mcts/v3/__init__.py`（头注释即手册）· `utils/mcts/mcts架构.md` |
 | 择时信号 / 表达式 DSL / 市场宽度 | **`ft2-backtest`**（§三·路径 D 回测入口） | `signals/AI.md`（**v5 主线**，v4 已冻结） |
@@ -119,7 +119,7 @@ utils/ast(IR + 原语) → core(引擎·账户) → factor·signals(评估硬件
 |---|:-:|---|
 | `ft2` | ✅ | 本文件（导航 + 通用约定） |
 | `ft2-backtest` | ✅ | 四条回测路径（含 SigEngine）+ AccountAnalyzer + to_notebook |
-| `ft2-notebook-report` | ✅ | Notebook v2.3 API + 章节模板 + 图表索引 |
+| `ft-notebook` | ✅ | Notebook v2.3 API + 章节模板 + 图表索引 |
 | `ft2-factor` | ✅ | v61 评估硬件 + GP v53 / MCTS v3（均 ast v4 原生）+ 契约3/7 + 严谨性检验 |
 | `ft2-signals` | 待建 | 择时信号 DSL（**signals.v5 已是实际主力**；当前回测入口挂在 `ft2-backtest` §三·路径 D） |
 | `ft2-pms` | 待建 | 组合管理（暂不在主线） |

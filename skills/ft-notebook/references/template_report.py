@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """
-ft2-notebook-report 参考模板 — 可跑骨架（改配置区即可用）
+ft-notebook 参考模板 — 可跑骨架（改配置区即可用）
 =========================================================
-来源: skill ft2-notebook-report | 基于 ft2/notebook v2.3.0
+来源: skill ft-notebook | 基于 ft2/notebook v2.3.0
 用法: 复制需要的模板函数 → 改 OUTPUT_DIR / 数据 → 跑 → 拿 HTML
       （默认 OUTPUT_DIR = 系统临时目录 ft2_skill_output/，技能包内不留产物）
 

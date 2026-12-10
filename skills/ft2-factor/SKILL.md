@@ -16,7 +16,7 @@ agent_created: true
 > **新探索一律用 v53 / mcts v3**。
 
 **前置**：通用铁律（防前视 / 费率 / WF / 命名）与版本状态见 **`ft2`** 导航技能。
-**下游**：搜到的特征要回测出报告 → **`ft2-backtest`** + **`ft2-notebook-report`**。
+**下游**：搜到的特征要回测出报告 → **`ft2-backtest`** + **`ft-notebook`**。
 
 ---
 
@@ -378,7 +378,7 @@ rep.print(); rep.to_json('output/validate_report.json')
 4. 配 TreeGenConfig（★ 主动设计搜索空间：weights 声明 + var_weights，别放任默认）
 5. GPEngineV53(evaluator=, fitness=, tree_config=, evo_config=, seeds=, random_seed=42)
 6. engine.summary() → run(verbose=True) → best() / top(10) / direction_report()
-7. 冠军表达式 → ft2-backtest 做 full 回测 + WF → ft2-notebook-report 出报告
+7. 冠军表达式 → ft2-backtest 做 full 回测 + WF → ft-notebook 出报告
 8. 关键结论 → utils/validate 事后检验（样本量/多重比较/安慰剂），Report 留档
 9. 负面结论（被证伪方向）同样记录
 ```

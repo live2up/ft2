@@ -1,10 +1,10 @@
 ---
-name: ft2-notebook-report
-description: ft2-notebook-report —— 用 ft2/notebook v2.3 生成交互式 HTML 报告。当用户要求"生成报告""出个 HTML 报告""可视化结果""导出报告""notebook 报告""把结果做成网页"，或跑完量化回测/因子分析/特征探索后需要产出可视化交付物时使用。覆盖 table/metrics/chart/chartg/section 全部 API、数据格式、章节模板、图表选型索引。
+name: ft-notebook
+description: ft-notebook —— 用 ft2/notebook v2.3 生成交互式 HTML 报告。当用户要求"生成报告""出个 HTML 报告""可视化结果""导出报告""notebook 报告""把结果做成网页"，或跑完量化回测/因子分析/特征探索后需要产出可视化交付物时使用。覆盖 table/metrics/chart/chartg/section 全部 API、数据格式、章节模板、图表选型索引。
 agent_created: true
 ---
 
-# ft2-notebook-report — ft2 HTML 报告生成
+# ft-notebook — ft2 HTML 报告生成
 
 ft2 `notebook` 模块（v2.3.0）的调用规范。基于 Jinja2 + Vue3 + ECharts + ft-table，把 Python 数据结构转为单文件交互式 HTML。
 
@@ -321,4 +321,4 @@ with nb.section("三、分方向结果"):
 
 - 完整 API 与 JSON-LD 结构：`notebook/AI.md`（官方 AI 指南）
 - 源码：`notebook/notebook.py`（Notebook 主类）、`notebook/cell.py`（Cell 构建）
-- 可跑模板：`skills/ft2-notebook-report/references/template_report.py`
+- 可跑模板：`skills/ft-notebook/references/template_report.py`

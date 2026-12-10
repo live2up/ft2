@@ -7,8 +7,8 @@ ft2 相关的 4 个 AI 技能，**在本仓库内维护**，供跨工具使用�
 ## 命名规范（统一）
 
 - **目录名 = SKILL.md 的 `name`**，一律小写 kebab-case；新增技能沿用同一规则。
-- 所有 ft2 技能统一 **`ft2-` 前缀**：`ft2`（导航根，固定短名）· `ft2-backtest` · `ft2-factor` · `ft2-notebook-report`。
-- 历史名 `notebook-report` 已于 2026-12-10 更名为 `ft2-notebook-report`，仓库内引用与用户级副本同步更新。
+- 当前技能名：`ft2`（导航根，固定短名）· `ft2-backtest` · `ft2-factor` · `ft-notebook`。
+- 历史名 `notebook-report` → `ft2-notebook-report`（2026-12-10）→ **`ft-notebook`（2026-12-10 用户指定）**，仓库内引用与用户级副本同步更新。
 
 ## 双份结构（重要）
 
@@ -17,8 +17,8 @@ ft2 相关的 4 个 AI 技能，**在本仓库内维护**，供跨工具使用�
 | 位置 | 角色 | 是否入库 | 能否生效 |
 |---|---|---|---|
 | **`ft2/skills/`**（本目录） | **维护源**，唯一真相 | ✅ 随 ft2 仓库提交 | ❌ 不在加载路径 |
-| `~/.workbuddy/skills/ft2*` | **生效副本**（WorkBuddy） | ❌ 在用户目录 | ✅ WorkBuddy 从这里加载 |
-| `~/.codebuddy/skills/ft2*` | **生效副本**（CodeBuddy，可选） | ❌ 在用户目录 | ✅ CodeBuddy 从这里加载 |
+| `~/.workbuddy/skills/ft*` | **生效副本**（WorkBuddy） | ❌ 在用户目录 | ✅ WorkBuddy 从这里加载 |
+| `~/.codebuddy/skills/ft*` | **生效副本**（CodeBuddy，可选） | ❌ 在用户目录 | ✅ CodeBuddy 从这里加载 |
 
 **改技能 → 改本目录 → 同步到 `~/.workbuddy/skills/` 与 `~/.codebuddy/skills/`**。
 
@@ -56,11 +56,11 @@ WorkBuddy 只从**本机** `%USERPROFILE%\.workbuddy\` 加载 —— 跨机镜�
 
 ```powershell
 # 同步到 WorkBuddy 生效副本
-foreach ($d in 'ft2','ft2-backtest','ft2-factor','ft2-notebook-report') {
+foreach ($d in 'ft2','ft2-backtest','ft2-factor','ft-notebook') {
   robocopy "D:\01-Doc\Quant\ft2\skills\$d" "$env:USERPROFILE\.workbuddy\skills\$d" /MIR /NFL /NDL /NJH /NJS | Out-Null
 }
 # 若要 CodeBuddy 也能加载，再镜像一份
-foreach ($d in 'ft2','ft2-backtest','ft2-factor','ft2-notebook-report') {
+foreach ($d in 'ft2','ft2-backtest','ft2-factor','ft-notebook') {
   robocopy "D:\01-Doc\Quant\ft2\skills\$d" "$env:USERPROFILE\.codebuddy\skills\$d" /MIR /NFL /NDL /NJH /NJS | Out-Null
 }
 ```
@@ -69,11 +69,13 @@ foreach ($d in 'ft2','ft2-backtest','ft2-factor','ft2-notebook-report') {
 > （生成 `skills/ft2/ft2/SKILL.md` 这种嵌套副本，加载器认的是外层旧版，改了等于没改）。
 > `robocopy /MIR` 是镜像语义，会同步差异并删掉多余文件。
 >
-> **旧名清理（一次性）**：2026-12-10 更名后，各机需删除旧的 `~/.workbuddy/skills/notebook-report`
-> 与 `~/.codebuddy/skills/notebook-report`，否则会同时加载新旧两个技能。
+> **旧名清理（一次性）**：2026-12-10 更名后，各机需删除旧的 `notebook-report` 与 `ft2-notebook-report`
+> 两个目录（`~/.workbuddy/skills/` 与 `~/.codebuddy/skills/` 都检查），否则会同时加载新旧技能。
 > ```powershell
-> Remove-Item "$env:USERPROFILE\.workbuddy\skills\notebook-report" -Recurse -Force -ErrorAction SilentlyContinue
-> Remove-Item "$env:USERPROFILE\.codebuddy\skills\notebook-report" -Recurse -Force -ErrorAction SilentlyContinue
+> foreach ($old in 'notebook-report','ft2-notebook-report') {
+>   Remove-Item "$env:USERPROFILE\.workbuddy\skills\$old" -Recurse -Force -ErrorAction SilentlyContinue
+>   Remove-Item "$env:USERPROFILE\.codebuddy\skills\$old" -Recurse -Force -ErrorAction SilentlyContinue
+> }
 > ```
 
 ## 技能清单
@@ -83,7 +85,7 @@ foreach ($d in 'ft2','ft2-backtest','ft2-factor','ft2-notebook-report') {
 | `ft2/` | **L1 导航层** — 先读这个 | 模块路由表、版本状态矩阵、5 条通用铁律、环境坑 |
 | `ft2-backtest/` | L2 — 回测与账户分析 | 四条回测路径选型（含 SigEngine 择时）、19 指标表、`to_notebook`、Walk-Forward |
 | `ft2-factor/` | L2 — 因子/特征探索 | 契约3 两段式 + 契约7 范围声明、v61 评估硬件（AST v4 原生；v6 维护）、GP v53 全 DI（ast v4 原生；v52b 维护）、MCTS v3（ast v4 原生、组件可替换；v2 维护）、严谨性检验 |
-| `ft2-notebook-report/` | L2 — HTML 报告生成 | Notebook v2.3 API、三类章节模板、图表索引 |
+| `ft-notebook/` | L2 — HTML 报告生成 | Notebook v2.3 API、三类章节模板、图表索引 |
 
 ## 版本状态（以源码为准）
 
@@ -116,7 +118,7 @@ utils/ast(原语) → core(引擎·账户) → factor·signals(评估硬件) →
 export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
 "$PY" ft2-backtest/references/backtest_templates.py     # $PY=<本机 py314 绝对路径>
 "$PY" ft2-factor/references/factor_search.py
-"$PY" ft2-notebook-report/references/template_report.py
+"$PY" ft-notebook/references/template_report.py
 ```
 
 ```bat
@@ -154,4 +156,4 @@ _2026-10-08 MCTS v3 建成转正（AST v4 原生、组件可替换；v2 转维�
 _2026-10-08 跨机同步规约：VerySync 只同步维护源、`~/.workbuddy/skills/` 不可跨机的残留清单 · 模板脚本调用改三 shell 写法并去掉解释器硬编码 · 新增 `SYNC_AUDIT.md` 与 `check_env.py`_
 _2026-10-16 自 CodeBuddy 旧记忆层迁移回灌：ft2-backtest 补「期货手续费漏乘乘数」坑 #13 与「两档费率口径」§1.1_
 _2026-10-21 factor v61 建成（AST v4 原生评估硬件层，配套 GP v53 / MCTS v3 主力栈；v6 转维护）—— ft2-factor §一/§二/§六 与参考模板改 v61 入口 `make_evaluator`，ft2 / ft2-backtest 与版本表同步_
-_2026-12-10 技能命名统一：`notebook-report` → `ft2-notebook-report`（全部技能统一 `ft2-` 前缀）；补充命名规范、跨工具状态与版本表订正（factor v61）_
+_2026-12-10 技能命名：`notebook-report` → `ft2-notebook-report` → `ft-notebook`（用户指定）；补充命名规范、跨工具状态与版本表订正（factor v61）_
