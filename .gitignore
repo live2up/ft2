@@ -1,4 +1,10 @@
 *__pycache__
+# [调整] 2026-12-10 分发版清理：补齐本地环境/测试/JIT 缓存忽略，避免运行后再次污染工作区
+.venv/
+.pytest_cache/
+*.pyc
+*.nbc
+*.nbi
 
 .workbuddy*
 .vscode/*
