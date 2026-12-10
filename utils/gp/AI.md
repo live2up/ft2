@@ -10,13 +10,13 @@
 > - **维护（2026-10-08 v9 转入）**：`v52b`（组件化 GP，**ast v3 原生**）—— 保留作
 >   **对照基线与回退路径**：既有调用继续可用、缺陷可修，**不再接收新功能/新消费端**；
 >   新代码请用 `utils.gp.v53`。见 `v52b/__init__.py` 头注释（**v52b/v53 均无独立
->   `AI.md`**，以各自头注释 + `ft2/AGENTS.md`「引擎版本状态」为准）。其绑 v3 维护版
+>   `AI.md`**，以各自头注释 + `../AGENTS.md`「引擎版本状态」为准）。其绑 v3 维护版
 >   ⇒ 与 v53 存在口径差异（裸默认池 / `canonical_key` 键形 / rng 断代）。
 >   **2026-10-08 包袱清理（行为零变化）**：删 legacy 三字段（`ts_weights`/`math_weights`/
 >   `func_allowlist`，零外部消费者）+ `legacy_to_scope_spec` + 坏的 `pool_of` +
 >   `_sig` 死兜底；默认池改由 `default_scope_spec()` 等价声明，`flat_pool` 逐位不变
 >   （验收：快照对拍 + 真实链路复跑逐位一致）。
-> - **`v52`**：AST v3 维护版（无外部消费），保留作历史对照。
+> - **〔已退役 · 2026-10-29〕`v52`**：零生产引用、无 regression_test，代码已删。
 > - **〔已删除 · 2026-10-21〕`v51` / `v5` / `v6`（AURORA）**：随 `utils/ast/v2` 一并删除
 >   （提交 `0180260`，目录已空）。**AURORA 算法本身未消失**——已于 2026-10-11 组件化并入
 >   `v53`（`v53/aurora.py`：`FactorEncoder` / `BehaviorRegistry` / `AuroraArchive` /
@@ -59,11 +59,36 @@
 > `v53/aurora.py` 模块头注释。
 
 
-> 本目录是**遗传编程引擎的共享基础设施**，供 `factor` 和 `signals` 模块复用。
-> 当前实现为 **v5**，核心代码在 `v5/` 子目录（`engine.py` / `config.py` / `tree_gen.py` / `ast_utils.py` / `cache.py`）。
-> 本文只讲「怎么用」，行为一律以 `v5/` 当前代码为准。
+> 本目录是**遗传编程引擎的共享基础设施**，供 `factor` / `signals` 模块复用。
+>
+> ## ⚠ 现行实现不是 v5
+> - **主力：`v53`**（组件化 GP，**AST v4 原生**）；**维护：`v52b`**（AST v3，对照基线）。
+> - **`v5` 已于 2026-10-21 随 `utils/ast/v2` 删除** —— 本文 §1~§9 描述的是 **v5 的历史用法**，
+>   其中 `utils.gp.v5` / `factor.v5` 路径**全部不存在**，照抄必 `ModuleNotFoundError`。
+> - 现行 v53 用法：`v53/__init__.py` 头注释（模块分工 + 依赖纪律）+ skill `ft2-factor` §三。
+> - 版本状态以 `../AGENTS.md`「引擎版本状态」为准。
 
-> **版本 v5 | 更新 2026-07-09** — 同步引擎最新默认配置与新增能力：ε-Lexicase 选择（默认开）、年龄机制（默认开）、Motif 种子库（默认开）、岛屿模型、4 算子变异（subtree/param/logic/insert_cond）；`DEFAULT_GP_CONFIG` 默认种群/代数/深度已调为 500/40/5。
+## 0. 现行入口（v53 最小接线，2026-10 起）
+
+```python
+from factor.v61 import make_evaluator, IndustryFitness
+from utils.gp.v53 import GPEngineV53, EvolutionConfig, TreeGenConfig
+
+evaluator = make_evaluator(data_dict)          # 收 v4 IR Node → 面板(T,N)
+fitness = IndustryFitness(future_returns=ret_df, returns=ret_df, top_n=3)
+
+gp = GPEngineV53(
+    evaluator=evaluator,                        # 契约3：evaluator(tree) → 面板
+    fitness=fitness,                            #         fitness.compute(面板) → float
+    tree_config=TreeGenConfig(weights={'trend': 30, 'volatility': 20}),
+    evo_config=EvolutionConfig(population_size=500, generations=30),
+    random_seed=42,
+)
+gp.summary(); gp.run(verbose=True); best = gp.best()
+```
+
+> 完整参数（12 注入槽位、`weight_provider`、`ScopeFacts`、`top(k=)`）见 `v53/__init__.py` 头注释与 skill `ft2-factor`。
+> 下面 §1~§9 **仅作 v5 沿革**保留，不是可用 API。
 
 ---
 
@@ -77,7 +102,7 @@
 
 > 注意：v5 引擎**只做搜索与评估调度**，不绑定任何具体的因子语义。
 > 它接收一个 `evaluator`（把 AST 树 → 因子值面板）和一个 `fitness_calculator`（把因子值面板 → 标量适应度）。
-> 因子语义由调用方（如 `factor.v5.gp_engine` 包装层）通过 `evaluator` 注入。
+> 因子语义由调用方（v5 时代是 `factor.v5.gp_engine`；**现行是 `factor.v61.make_evaluator` + v53**）通过 `evaluator` 注入。
 
 ### v5 的核心特征：权重聚焦探索
 
@@ -96,29 +121,31 @@ v5 最关键的升级，是**搜索空间可被参数「聚焦」**，而非全�
 ```
 utils/gp/
 ├── __init__.py            # 仅含一句 docstring，无导出
-├── AI.md                  # 本文
-└── v5/                    # GP 引擎 v5
-    ├── __init__.py        # 统一导出 GPEngine / TreeGenConfig / Individual / FitnessCache / 工具函数
-    ├── engine.py          # GPEngine 主类：进化循环、选择、交叉、变异、方向追踪
-    ├── config.py          # TreeGenConfig + Individual + DEFAULT_GP_CONFIG / DEFAULT_TREE_GEN_CONFIG + 原语表
-    ├── tree_gen.py        # 随机树生成 + 4 种变异算子（subtree/param/logic/insert_cond）
-    ├── ast_utils.py       # AST 纯函数：_simplify_ast / _canonicalize_key / _collect_replaceable / _replace_subtree
-    └── cache.py           # FitnessCache：内存 + SQLite 双级缓存
+├── AI.md                  # 本文（版本路由 + v5 沿革）
+├── v53/                   # 主力：组件化 GP（AST v4 原生）
+│   ├── __init__.py        # ★ 头注释即手册：模块分工 + 12 注入槽位 + 依赖纪律
+│   ├── engine.py          # GPEngineV53 编排器
+│   ├── config.py          # EvolutionConfig / TreeGenConfig / Individual
+│   ├── tree_gen.py        # 随机树 + 变异算子
+│   ├── ops.py             # IR 手术/判据（v4 原生）
+│   ├── population.py      # 种群管理
+│   └── aurora.py          # AURORA 组件（扩展）
+├── v52b/                  # 维护：组件化 GP（AST v3，对照基线）
+└── 〔已删除〕v5/ v51/ v6/  # 2026-10-21 随 ast v2 删除
 ```
 
-统一导入：
+统一导入（现行）：
 
 ```python
-from utils.gp.v5 import (
-    GPEngine, Individual, TreeGenConfig,
-    DEFAULT_GP_CONFIG, DEFAULT_TREE_GEN_CONFIG,
-)
-from utils.gp.v5.config import GP_VARIABLES, TS_FUNCTIONS, MATH_FUNCTIONS  # 原语表
+from utils.gp.v53 import GPEngineV53, EvolutionConfig, Individual, TreeGenConfig
+# v52b 未导出顶层 TreeGenConfig：from utils.gp.v52b.config import TreeGenConfig
 ```
 
 ---
 
-## 3. 快速上手
+## 3. 快速上手（v5 沿革）
+
+> ⚠ 本节示例基于已删除的 v5：`factor.v5.gp_engine` / `utils.gp.v5` 均不存在。现行 v53 接线看 §0 与 `v53/__init__.py` 头注释。
 
 ### 3.1 经 factor 包装层（推荐，已自动注入 evaluator）
 
@@ -127,8 +154,8 @@ from utils.gp.v5.config import GP_VARIABLES, TS_FUNCTIONS, MATH_FUNCTIONS  # 原
 
 ```python
 import numpy as np
-from factor.v5.gp_engine import GPEngine, TreeGenConfig
-from factor.v5 import FacEngine                       # 用于适应度计算
+# [v5 已删除] from factor.v5.gp_engine import GPEngine, TreeGenConfig
+# [v5 已删除] from factor.v5 import FacEngine                       # 用于适应度计算
 
 # data: {列名(str): ndarray(T, N)}，裸 OHLCV + REL_* 终端变量面板
 data = {...}
@@ -162,7 +189,7 @@ print(best.expression_str, best.fitness)
 直接用 `utils.gp.v5.GPEngine` 时**必须传 `evaluator`**，否则所有个体 fitness 会被判为 `-999`：
 
 ```python
-from utils.gp.v5 import GPEngine, TreeGenConfig
+# [v5 已删除] from utils.gp.v5 import GPEngine, TreeGenConfig
 
 def my_evaluator(data: dict, tree) -> np.ndarray:
     """把 AST 树 → 因子值面板 ndarray(T, N)。返回非有限值会被判 -999。"""
@@ -178,7 +205,9 @@ engine = GPEngine(
 
 ---
 
-## 4. GPEngine 构造参数
+## 4. GPEngine 构造参数（v5 沿革）
+
+> ⚠ 下列参数属 v5 `GPEngine`；v53 用 `GPEngineV53(evaluator=, fitness=, tree_config=, evo_config=, ...)`，12 槽位见 `v53/__init__.py`。
 
 | 参数 | 类型 | 默认 | 说明 |
 |------|------|------|------|
@@ -194,7 +223,9 @@ engine = GPEngine(
 
 ---
 
-## 5. TreeGenConfig — 权重聚焦的核心配置
+## 5. TreeGenConfig — 权重聚焦的核心配置（v5 沿革）
+
+> ⚠ v5 的 `ts_weights`/`math_weights`/`func_allowlist` 已不搬；v53 用统一的 `weights={...}` 入口（集合/概率/自定义组/单函数份额）。
 
 `TreeGenConfig` 是 v5「权重聚焦探索」的**唯一控制入口**。它决定随机生树时
 **变量 / 函数 / 运算**各自被选择的概率，从而把搜索流量导向你指定的方向。
@@ -261,7 +292,7 @@ cfg = TreeGenConfig(
 
 ---
 
-## 6. 引擎级参数（config）
+## 6. 引擎级参数（config）（v5 沿革）
 
 `DEFAULT_GP_CONFIG` 默认值如下，可通过构造 `config=` 字典覆盖（**当前默认已为强探索配置**，kb03 等实战脚本即直接复用此默认）：
 
@@ -297,7 +328,7 @@ cfg = TreeGenConfig(
 
 ---
 
-## 7. 内置算法与默认开关
+## 7. 内置算法与默认开关（§7.1 为 v53 现行口径，其余为 v5 沿革）
 
 | 算法 | 默认 | 行为 / 开启方式 |
 |------|------|------|
@@ -353,7 +384,7 @@ cfg = TreeGenConfig(
 
 ---
 
-## 8. 运行与结果读取
+## 8. 运行与结果读取（v5 沿革；v53 用 `run(verbose, callback)` / `best()` / `top(k=)` / `summary()`）
 
 ```python
 engine.run(verbose=True)            # verbose: 每 5 代打印日志
@@ -377,7 +408,9 @@ engine.run(callback=lambda gen, best, stats: print(gen, best.fitness))
 
 ---
 
-## 9. 缓存机制
+## 9. 缓存机制（v5 沿革）
+
+> ⚠ v5 有 SQLite 适应度缓存；v53 无 fitness 缓存（同表达式会重复评估）。
 
 `FitnessCache` 为内存 + SQLite 双级（**懒加载**）：
 
@@ -388,20 +421,25 @@ engine.run(callback=lambda gen, best, stats: print(gen, best.fitness))
 
 ---
 
-## 10. 与 factor / signals 的关系
+## 10. 与 factor / signals 的关系（现行口径）
 
-- `utils.gp.v5` 是**纯算法核心**，不依赖因子语义。
-- `factor.v5.gp_engine.GPEngine` 是其子类，仅注入 `_ExpressionFromAST` evaluator（自动把树转成因子面板）。
-- 同理 `signals` 若需 GP，复用同一核心、注入自己的 evaluator 即可。
-- **新探索统一用 `factor.v5.gp_engine` / `factor.v5`**；直用 `utils.gp.v5` 核心时务必传 `evaluator`。
+- v53 是**纯算法核心**（薄编排器 + 12 注入槽位），不依赖因子语义。
+- 因子端：`factor/v61.make_evaluator(data)` 闭包 data → `evaluator(v4 IR Node)` → 面板；再把 `evaluator` + `fitness` 注入 `GPEngineV53`。
+- 信号端同理：复用同一核心，注入自己的 `evaluator` / `fitness`。
+- **新探索统一用 `factor.v61` + `utils.gp.v53`**；`v52b` 只作对照基线。
+- 〔v5 沿革〕旧路径 `factor.v5.gp_engine` / `utils.gp.v5` 已删除，勿再引用。
+
+> 上面 §1~§9 的 v5 细节仅作历史对照；现行用法以 §0、`v53/__init__.py` 头注释、skill `ft2-factor` 为准。
 
 ---
 
-## 11. 常见坑
+## 11. 常见坑（现行 v53 口径）
 
-1. **直用核心忘了传 `evaluator`** → 所有个体 fitness = -999。经 `factor.v5.gp_engine` 则自动注入，无此问题。
+1. **v53 忘传 `evaluator` / `fitness`** → 构造报错或全员 −999。正确姿势见 §0；`evaluator(tree)` 是唯一签名，data 由 `make_evaluator` 闭包。
 2. **`var_weights` 是黑名单式** → 只写想要的变量，其余自动禁用；想要"附加偏置"得把全部 6 个变量都写上。
 3. **适应度函数必须返回有限标量** → 返回 NaN / 常数面板 / `< -998` 会被判 -999 并计入缓存（浪费搜索）。
-4. **变异子树深度上限 = min(max_depth, 4)** → 深树主要靠交叉和初始随机树，变异是小步调整（max_depth 默认 5）。
-5. **adaptive 默认关闭** → 需权重闭环时显式 `TreeGenConfig(adaptive=True)`，且需累计 ≥10 条方向记录才首次更新。**Lexicase 默认已开（ε-Lexicase）**，岛屿模式会自动强制开启；若想退化为锦标赛选择用 `config={'lexicase': False}`。
-6. **缓存跨运行复用** → 改了 `fitness_calculator` 逻辑但未换 `cache_db`，可能读到旧适应度。换 DB 或清文件可强制重算。
+4. **变异子树深度上限 = min(max_depth, 4)** → 深树主要靠交叉和初始随机树，变异是小步调整。
+5. **`adaptive` 已硬删除**（2026-09-14）→ 方向闭环用 `EvolutionConfig(weight_provider=...)`（v53 独有）；`lexicase` / `age_enabled` 在 v53 默认**关闭**（与 v5 教程相反）。
+6. **v53 无 fitness 缓存** → 同表达式会重复评估，改 fitness 逻辑即时生效；v5 的 `cache_db` 机制已随 v5 删除。
+
+> 〔v5 沿革坑〕直用 `utils.gp.v5.GPEngine` 忘传 evaluator、`cache_db` 读到旧适应度、`adaptive=True` —— 均属 v5，已不适用。

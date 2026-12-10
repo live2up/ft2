@@ -9,8 +9,8 @@
 
 | 任务 | 去哪 |
 |---|---|
-| **v4 引擎（主力）**（自有 IR / 编译式 / `ScopeFacts` 事实面 / 契约面 42 名） | **`v4/AI.md`**（v4 消费手册）+ `v4/__init__.py`（契约面名单）+ `v4/regression_test.py`（入库回归 42 项） |
-| **v3 引擎（维护版）**（编译式 DSL / 宏展开 / `SearchSpace` 六出口 / 契约面） | `v3/__init__.py` 头注释 + `v3/regression_test.py`（52 项） |
+| **v4 引擎（主力）**（自有 IR / 编译式 / `ScopeFacts` 事实面） | **`v4/AI.md`**（v4 消费手册）+ `v4/__init__.py`（契约面名单）+ `v4/regression_test.py`（**计数以 pytest 收集为准**） |
+| **v3 引擎（维护版）**（编译式 DSL / 宏展开 / `SearchSpace` 六出口 / 契约面） | `v3/__init__.py` 头注释 + `v3/regression_test.py`（**计数以 pytest 收集为准**） |
 | **版本中立内核与声明源**（numba 内核 + 原语声明 + 变量 + 宏数据；服务 v3/v4 及未来引擎） | `core/__init__.py`；语义权威 = `core/declarations.py` 的 `description` |
 | **搜索系能力**（采样 / 键族 / 范围链——**2026-10-22 起不在 v4 核内**） | `../search/sampling.py`（`SampleSpace`）· `../search/keys.py`（`canonical_key`/`subtree_keys`/structural 族）· `../search/scope.py`（`ScopeSpec` 范围链，`RegistrySources` 注入式）· `../search/scope_adapter.py`（`v4_sources`/`v3_sources` 版本锚） |
 | **搜索契约与编排** | `../search/规范架构.md` + `../search/__init__.py` |
@@ -22,7 +22,7 @@
 | 路径 | 定位 | 当前消费方 |
 |---|---|---|
 | `core/` | 版本中立内核 + 原语声明（引擎可换代、原语不换代） | v3 / v4 |
-| `v3/` | **维护版**（`SearchSpace` 六出口、`node_ops` 手术面、52 项回归） | `factor/v6` · `signals/v5` · `utils/llm`（暂停） · `gp/v52b` |
+| `v3/` | **维护版**（`SearchSpace` 六出口、`node_ops` 手术面） | `factor/v6` · `signals/v5` · `utils/llm`（暂停） · `gp/v52b` |
 | `v4/` | **主力**（自有 IR、路径寻址手术、`ScopeFacts`） | `gp/v53` · `mcts/v3` · `factor/v61` |
 | `__init__.py` | 包级留空（2026-10-06 起不导出任何名字） | — |
 
@@ -30,7 +30,7 @@
 
 | 文件 | 现状 | 谁在用 |
 |---|---|---|
-| `constraints.py`（556 行） | **只剩约束器族**（`ConstraintManager` / `SyntaxConstraint` / `TypeConstraint` / `SemanticConstraint`，绑 Python `ast`）。**范围链已于 2026-10-22 迁 `../search/scope.py`** | `gp/v52` · `gp/v52b`（维护版验证闸）；`search/scope.to_syntax_constraint` 惰性引用 `SyntaxConstraint` |
+| `constraints.py`（556 行） | **只剩约束器族**（`ConstraintManager` / `SyntaxConstraint` / `TypeConstraint` / `SemanticConstraint`，绑 Python `ast`）。**范围链已于 2026-10-22 迁 `../search/scope.py`** | `gp/v52b`（维护版验证闸）；`search/scope.to_syntax_constraint` 惰性引用 `SyntaxConstraint` |
 | `signature.py`（244 行） | 旧签名原料（`SubtreeHasher` / `FrequentSubtreeMonitor`）。**v4 键族已在 `../search/keys.py`**，v4 主栈不再用它 | 仅 `utils/llm/engine.py`（该模块 2026-10-21 起**暂停开发**） |
 | `surgery.py`（421 行） | 旧 AST 拼接（Python `ast` 谱系）。**2026-10-22 实测零 import 消费**（仅若干文档/注释提及）；v3 用 `v3/node_ops.py`、v4 用 `v4/surgery.py`，各自独立 | 无（保留未删，删除需用户拍板） |
 

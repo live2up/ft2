@@ -2,12 +2,12 @@
 
 > 回测引擎核心 + HTML 报告（Notebook 渲染层在 `notebook/`，本文件只覆盖 analyzer 相关用法）
 >
-> **版本：v3.3 | 更新日期：2026-09-21**
+> **版本：与 `AGENTS.md` 同步（core v3） | 文档更新：2026-11-16**（core 无内部版本常量，v3.x 只是文档代号；以 AGENTS 口径为准）
 >
 > 本文件**只描述当前状态与用法规范**，不维护变更历史（历史见 git log）。
 >
 > ⭐ 权威索引：与 gm 的对齐边界见 `docs/ft2与掘金gm对齐全景对照.md`；
-> 账户层设计取舍（§17/§18 = 账户与 gm 对齐唯一索引）见 `docs/archive/后续升级ft2.core的账户管理_归档20261023.md`（历史推演；**现行契约以本文 §2/§2.1/§2.3 为准**）。
+> 账户层历史设计推演文档**已归档、不在本仓库**（现行契约以本文 §2/§2.1/§2.3 为准）。
 > 凡"要不要跟 gm 对齐"的讨论先查这两份。
 
 ## 0. 已删除 API —— 防误用清单
@@ -94,6 +94,9 @@ analyzer = engine.run_fast(FastStrategy(), start_time, end_time)
 | `fast` | `Engine.run_fast()` → `_drive_timeline` → FastAccount | 365ms | 通用策略 / 信号扫描 |
 | `vector` | `FacEngine._run_vectorized()` → 矩阵运算 | **38ms** | 因子轮动 GP / 网格初筛 |
 
+> **⚠️ `Backtester.run()` 只认 `'full'` / `'fast'`**（源码 `core/backtest.py:355`）。
+> 传 `mode='vector'` 不会报错，会**静默落到 full**（慢约 70 倍）；向量回测走 `VectorBacktester`。
+>
 > **⚠️ vector 与 fast/full 的权重演化模型不同（[补充] 2026-11-16）**
 >
 > - `vector`：非调仓日 `current_weights` 不变 ⇒ 等价「**每日按固定权重再平衡**」
@@ -128,7 +131,7 @@ analyzer = engine.run_fast(FastStrategy(), start_time, end_time)
 >   Scheduler 返回值经午夜归一后也须属于输入，否则 `ValueError`。
 >   四端旧私有名 `_make_rebalance_set` 保留为兼容委托，新代码用公开名。
 
-- vector 仅 `factor/v61` 提供（`v5` 同构），不经过 `_drive_timeline`，用连续权重近似（无 lot_size）；
+- vector 仅 `factor/v61` 提供（v61 主线 / v6 维护同构），不经过 `_drive_timeline`，用连续权重近似（无 lot_size）；
   相对排序与 fast/full 一致（排名相关性 r=0.9985），适合 1000+ 因子的快速筛选
 - fast 与 full 的偏差：SR 单品种 `<1e-6` / 多品种 `<0.001`；NAV 单品种 `0` 元 / 多品种 `<0.2%`
   - [修复] 2026-10-08 sizing nav 口径统一：`order_percent` / `order_target_percent` 的手数基准改为
@@ -154,8 +157,9 @@ def on_bar(self, context, bars):
 
     # 查询（返回类型对齐 gm：一律 dict / List[Dict]，字段名对齐 gm）
     account.get_position(symbol)  # List[Dict]: [{symbol, side, volume, volume_today, vwap}, ...]
-    account.get_orders()          # List[Dict]: order_id/symbol/side/position_effect/volume/price/
-                                  #   filled_volume/filled_vwap/filled_amount/filled_commission/created_at
+    account.get_orders()          # List[Dict]: order_id/symbol/side/position_effect/position_side/order_type/
+                                  #   volume/price/filled_volume/filled_vwap/filled_amount/filled_commission/
+                                  #   created_at/multiplier/note（共 15 键，见 TradeRecord.to_dict）
     account.get_account()         # {'balance','nav','available','used_bail','fpnl','risk_ratio',
                                   #  'order_frozen','market_value',
                                   #  'liability','maintain_ratio','interest_accrued'}  ← 后 3 键=信用层，未用恒 0
@@ -276,8 +280,8 @@ available = balance − used_bail − order_frozen
   品种相关的"还能开多少名义仓"用方法算：`available / (price × multiplier × margin_ratio)`，不设字段
 
 **下单返回（对齐 gm `List[Dict]`）：**
-- 成功：`[{symbol, side, position_effect, position_side, order_type, volume, price, filled_volume, filled_vwap, filled_amount, filled_commission, created_at}]`
-  （`order_type` 恒为 `Limit`：ft2 不设该下单参数，字段保留以维持 gm Order 回报形状）
+- 成功：`[{order_id, symbol, side, position_effect, position_side, order_type, volume, price, filled_volume, filled_vwap, filled_amount, filled_commission, created_at, multiplier, note}]`
+  （共 15 键，对齐 gm Order；`order_type` 恒为 `Limit`：ft2 不设该下单参数，字段保留以维持 gm 回报形状）
 - 失败（校验 / 资金 / 持仓不足）：`[]`；FastAccount 轻量构造同构 dict
 
 ### 2.2 账户类型 — `stock`（默认）/ `futures`（显式）
@@ -308,8 +312,8 @@ Engine(init_cash=1e6, future_config={
 - **严格拒绝（无静默路径）**：stock 型下个股 `Sell+Open`（开空）/ `Buy+Close`（平空）→ 明确拒绝并给出路；
   stock 型遇期货品种 → 拒绝
 - ⚠ **同账户混用"股票多头 + 合约空头"**（如个股多头 + 指数空头对冲）：两侧共用同一实时可用资金 ——
-  合约保证金会**真实约束**股票买入、反之亦然。单池纪律汇总见 `docs/archive/后续升级ft2.core的账户管理_归档20261023.md` §18
-- `price_tick` / `exchange` / `margin_ratio_near` 未暴露：前两者是纯交易规则元数据（回测按市价成交、时段由数据 `eob` 驱动）；
+  合约保证金会**真实约束**股票买入、反之亦然。单池纪律汇总见 `docs/ft2与掘金gm对齐全景对照.md` §二（历史成本拆分文档已归档，不在本仓库）
+- `price_tick` / `exchange` / `margin_ratio_near` 可声明，但不参与撮合：前两者是纯交易规则元数据（回测按市价成交、时段由数据 `eob` 驱动）；
   后者只对**有交割日**的期货合约生效（指数无交割日 → 恒用基准费率）
 
 **下单规范 v3（破坏性，调用方必须遵守）：**
@@ -379,8 +383,8 @@ account.credit_get_cash()   # asset/liability/marginavl/ftotaldebts/dtotaldebts/
   合约规格只能构造期声明 + `credit_*` 侧由 `_has_contract` 守门 ⇒ "先用两融、再注册合约"不再可达
 - 不调用任何 `credit_*` 时信用层完全不激活 ⇒ 现有股票/期货路径**逐位不变**
 - `get_account()` 增 3 键：`liability`（总负债）· `maintain_ratio`（维持担保比例）· `interest_accrued`（累计利息）
-- ⚠ **回归覆盖缺口**：`core/regression_test.py` 现有 4 项（sizing / rotation / futures / snapshot）
-  **不含 `credit_*`** —— 改 `_OrderMixin` 信用分支需手测；补信用层回归是已知待办。
+- ⚠ **回归覆盖缺口**：`core/regression_test.py` 已覆盖 sizing / rotation / futures / snapshot / vector 融券等
+  （项数以该文件 pytest 收集为准），但 **`AccountManager` 的 `credit_*` 分支仍缺回归** —— 改 `_OrderMixin` 信用分支需手测；补信用层回归是已知待办。
 
 ---
 
@@ -424,7 +428,8 @@ def volatility(self): return 0.125       # 输出显示 12.5%
 ### 3.2 统一收集 / 3.3 输出
 
 ```python
-analyzer.metrics()   # → Dict[name → {name, value, group, desc, fmt, order}]
+analyzer.metrics()   # → Dict[name → {name, value, group, desc, fmt, order, method}]
+                     #   单指标异常时另有 'error' 键（P9：不再静默吞噬，见 §3.4 注）
 
 # Notebook 交互式报告（推荐，自动保存 HTML）
 analyzer.to_notebook("策略回测")
@@ -443,7 +448,7 @@ analyzer.to_notebook("策略回测", header=add_header, footer=lambda nb: nb.mar
 AccountAnalyzer.to_notebook()
   ├── nb = Notebook(title)
   ├── cells: 指标分析(基础/交易/基准对比 table) → 收益走势图(chart:perf, datazoom) → 交易记录(table, page=10)
-  ├── nb.export_html()：数据序列化 JSON-LD → 注入 <head> → Jinja2 渲染 template/notebook.html → 输出到调用者脚本目录
+  ├── nb.export_html()：数据序列化 JSON-LD → 注入 <head> → Jinja2 渲染 template/notebook.html → 输出到 cwd（`base_dir` > `nb.base_dir` > cwd）
   └── 前端: Vue3 初始化 → ECharts 绑定 → ft-table 渲染
 ```
 
@@ -470,6 +475,12 @@ AccountAnalyzer.to_notebook()
 | 交易 | 持仓天数比例 | `position_holding_ratio()` | `.1%` | 43 |
 | 交易 | 凯利公式最优仓位 | `kelly_criterion()` | `.1%` | 50 |
 | 交易 | 半凯利仓位 | `kelly_fraction()` | `.1%` | 51 |
+
+> **指标健壮性（2026-11-16 P5/P6/P7/P9）**：
+> - 回撤类统一走 `_drawdown_curve`（按 `getTimeRange` 切片惰性缓存），不要自己重算。
+> - 净值首值非正 / 含 `NaN`、`±inf` 时，相关指标返回 `None`（**不静默算错**）；`max_drawdown()` 零回撤返回 `None`。
+> - 基准数据坏时报告**部分降级**：对比表保留并给诊断，perf 图退回只画策略。
+> - 单个指标计算出异常 → `_collect_metrics` 记 `logger.warning`，该指标结果带 `error` 键（报告不因此崩）。
 
 ### 3.5 时间区间切片 / 3.6 公共查询
 
@@ -501,7 +512,7 @@ strategy_analyzer.to_notebook("策略 vs 基准")
 ```
 
 - `set_benchmark` 接受 `Dict[date, float]`（每日净值）或 `List[Dict]`（`{'date':..., 'assets':...}`）
-- 对比输出：同构指标表（交易类跳过）· 净值叠加图（归一化至 1.0）· 超额累计曲线 · 超额指标
+- 对比输出：同构指标表（交易类跳过，含 5 行超额指标：超额收益 / 年化超额 / 信息比率 / 跟踪误差 / 日超额胜率）· perf 净值叠加图（归一化至 1.0；「超额」是图内默认为隐藏的 series，**没有独立的超额累计曲线章节**）
   （超额收益 / 年化超额 / 信息比率 / 跟踪误差 / 日超额胜率）
 - 对齐机制：双方共用 `init_snapshot(start_time - 1 day)` ⇒ `dates[0]` 恒为初始资金；
   策略盘中交易 vs 基准前收盘价入场 ⇒ 超额 metric 在交集日期计算；外部基准缺 init 日期时自动向前扩展首日值补齐
@@ -522,7 +533,7 @@ with nb.section("收益分析"):
 with nb.section("交易明细", collapsed=True):
     nb.table(trades, columns=['日期','标的','方向','价格','数量'], freeze={'left': 1}, page={'size': 20})
 
-nb.export_html()   # → 输出到当前脚本所在目录
+nb.export_html()   # → 输出到 cwd（或 nb.base_dir / base_dir 参数）
 ```
 
 - 单元类型：`nb.metrics`（KPI 卡片，支持 `color`）/ `nb.table`（`freeze`/`heatmap`/`page`）/
@@ -540,15 +551,15 @@ nb.export_html()   # → 输出到当前脚本所在目录
 
 ## 变量命名规范
 
+通用命名（`data` / `panel` / `analyzer` / `signal` / `expr` / `symbols` / `extra_features`）以 **`AGENTS.md`「命名规范」** 为准，本文不重复。
+本模块特有：
+
 | 场景 | 规范写法 | 避免写法 |
 |:-----|:---------|:---------|
-| OHLCV 数据 | `data` | `df` / `klines` / `ohlcv` |
-| 品种代码列表 | `symbol`（单） / `symbols`（多） | `code` / `ticker` |
-| 回测结果 | `analyzer` | `result` / `r` / `bt` |
-| 策略类 | `MyStrategy` 或 `类名+Strategy` | 匿名类（除非内部内联） |
 | 引擎实例 | `engine` | `eng` / `e` |
-| 账户对象 | `account`（通过 `ctx.account`） | `acct` |
+| 账户对象 | `account`（策略内经 `ctx.account`） | `acct` |
 | 费率配置 | `fee_config` | `fees` / `commission` |
+| 策略类 | `MyStrategy` 或 `类名+Strategy` | 匿名类（除非内部内联） |
 | 品种名称表 | `symbol_names` 或 DataFrame `name` 列 | 单独传参 |
 | 基准标签 | `bench_label` | `benchmark` / `bench` |
 
@@ -559,7 +570,7 @@ nb.export_html()   # → 输出到当前脚本所在目录
 3. **引擎天然防未来** — `eob` 时间线 + `context.now` 保证每时刻只能看到 ≤当前的数据
 4. **频率无限制** — `freq` 是纯字符串 key，支持 `'1d'`/`'m10'`/`'my_signal'` 等任意自定义频率；多频数据共线推进
 5. **三种回测模式** — `full`（AccountManager，精确）/ `fast`（FastAccount，8~28x）/ `vector`（矩阵运算，73x）；
-   vector 仅 `factor/v61`（`v5` 同构）因子轮动，适合扫描 / GP 初筛
+   vector 仅 `factor/v61`（v61 主线 / v6 维护同构）因子轮动，适合扫描 / GP 初筛
 6. **初始快照独立** — `init_snapshot(start_time 前一根真实 bar)` 作为 `snapshots[0]`，分析层零推断、零补偿
 7. **缓存实例化隔离** — `_cache`/`bar_data_set`/`account` 归 Engine 实例所有，多引擎天然隔离，无需 `account.reset()`
 8. **基准＝真实策略** — `BenchHolder` 走与主策略相同的引擎 + 数据 + 账户通道，对比结果无偏差
@@ -575,7 +586,7 @@ nb.export_html()   # → 输出到当前脚本所在目录
 core/
 ├── engine.py          # 回测引擎 (Engine + timeline 驱动，run/run_fast)
 ├── account.py         # 账户管理 (AccountManager + FastAccount + Position/ContractSpec + _OrderMixin + 枚举/BenchHolder)
-├── backtest.py        # 简化入口 (Backtester 链式配置 + PositionsStrategy)
+├── backtest.py        # 简化入口 (Backtester 链式配置 + VectorBacktester)
 ├── analyzer.py        # 分析器 (AccountAnalyzer + @metric + to_notebook/to_excel)
 ├── storage.py         # 数据存储 (context 上下文)
 ├── symbol_classifier.py  # 品种分类（识别可以、数据不行）

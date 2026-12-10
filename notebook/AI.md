@@ -2,7 +2,7 @@
 
 > **AI 助手请先阅读此文件**，掌握 Notebook 输出模块的调用规范和数据格式
 >
-> **版本：v2.3.0 | 更新日期：2026-08-13**
+> **版本：与源码同步（前端 v2.10，2026-12-07） | 文档更新：2026-12-10**
 
 ---
 
@@ -27,18 +27,21 @@ Notebook 是 ft2 框架的 **HTML 报告生成器**，基于 Jinja2 + Vue3 + ECh
 notebook/
 ├── __init__.py      # 导出 Notebook 类
 ├── cell.py          # Cell/Section 数据类 + CellBuilder + 图表构建器
-├── min_pyecharts.py # 精简版 pyecharts（自研，668行，含 baseline diff 优化）
+├── min_pyecharts.py # 精简版 pyecharts（自研，671 行，含 baseline diff 优化）
 ├── notebook.py      # Notebook 主类（用户 API 入口）
-├── README.md        # 用户文档
-└── AI.md            # 本文件
+└── AI.md            # 本文件（用户文档见仓库 README / 本文件）
 
 template/
 ├── notebook.html    # Jinja2 HTML 模板（数据以 JSON-LD 注入 <head>）
 └── js/
-    ├── notebook3D.js   # Vue3 渲染逻辑（CHART_AXIS_RULES 共享规则 + applyGridAxisRules）
-    ├── notebook3D.css  # 样式
-    ├── ft-table.js     # 表格组件
-    └── echarts.min.js  # ECharts 库
+    ├── notebook3D.js        # Vue3 渲染逻辑（CHART_AXIS_RULES 共享规则 + applyGridAxisRules）
+    ├── notebook3D.css       # 样式
+    ├── ft-table.js          # 表格组件
+    ├── echarts.min.js       # ECharts 库
+    ├── vue.global.prod.js   # Vue3 运行时
+    ├── marked.min.js        # Markdown 渲染
+    ├── snapdom.min.js       # 截图/导出辅助
+    └── tailwind4.browser.js # 样式工具类
 ```
 
 ---
@@ -75,6 +78,7 @@ nb.to_dict()                                    # 导出字典
 
 **输出路径规则：** HTML 文件输出目录按优先级：显式 `base_dir` 参数 > 实例属性 `nb.base_dir` > 当前工作目录 (`os.getcwd()`)。可通过 `nb.base_dir = '/path'` 预设输出目录。
 **本地测试：** 使用 `local_static=True`，浏览器通过 `file://` 协议加载本地 JS/CSS。
+**NaN 清洗边界：** `to_json()` 与 `export_html()` 会递归把 `NaN`/`Inf` 转成 `null`（`_clean_nan`）；**`to_dict()` 不清洗**，拿字典自己序列化时要留意。
 
 ---
 
@@ -95,7 +99,7 @@ nb.to_dict()                                    # 导出字典
 | `nb.code(code, language='python', output=None)` | 代码 | 代码块 | `code: str` |
 | `nb.html(html_content)` | 布局 | 原始 HTML（**section 内嵌入 / section 外顶层裸**，双重形态） | `html_content: str` |
 
-**所有方法返回 `self`，支持链式调用。**
+**所有 cell 方法返回 `self`，支持链式调用**（例外：`nb.section()` 返回 `SectionContext` 供 `with`；`export_html()` 返回输出路径字符串）。
 
 ---
 
@@ -198,6 +202,7 @@ nb.table(data, freeze={'left': 2, 'right': 1})  # 左侧2列+右侧1列固定
 
 > **默认风格（2026-12-10 用户确认）**：不传 `colors`，保持 `ft-table` 组件默认
 > `['#2196f3', '#fff', '#f44336']`（蓝→白→红）。A 股红涨绿跌配色仅在用户明确要求时作为可选覆盖，不要当默认。
+> 图表同理：**不主动写死 `series` 颜色**，默认使用 Notebook 的 `warmToCool` 调色板。
 
 ```python
 # 核心参数
@@ -207,9 +212,10 @@ heatmap={
     'axis': 'column' # 'column'=每列独立归一化 / 'table'=全表统一
 }
 
-# 场景1：收益矩阵 → column 模式（默认配色；仅用户明确要求时再加 A 股涨跌 colors）
-heatmap={'start': 2, 'axis': 'column', 'colors': ['#4caf50', '#fff', '#f44336']}
-# 效果：收益%列 红涨绿跌；非方向列（换手率等）可另配单色深浅
+# 场景1：收益矩阵 → column 模式（默认配色，不传 colors）
+heatmap={'start': 2, 'axis': 'column'}
+# 效果：收益%列按组件默认 蓝→白→红；需 A 股涨跌色时用户明确要求再加
+#       colors=['#4caf50', '#fff', '#f44336']
 
 # 场景2：因子暴露 → table 模式（全表统一比较强度）
 heatmap={'start': 1, 'axis': 'table', 'colors': ['#fff', '#ff9800']}
@@ -348,8 +354,8 @@ nb.chart('scatter', df, title='气泡图')
     'series': [{'name': 'K线', 'data': [[开,收,低,高], [开,收,低,高]]}]
 }
 # DataFrame 格式: df 列 ['date', 'open', 'close', 'low', 'high']
-# 字段映射: open→['open','开盘','Open'], close→['close','收盘','Close'],
-#           low→['low','最低','Low'], high→['high','最高','High']
+# 字段映射: open→['open','开盘','Open','OPEN','o'], close→['close','收盘','Close','CLOSE','c'],
+#           low→['low','最低','Low','LOW','l'], high→['high','最高','High','HIGH','h']
 nb.chart('kline', df_kline, title='K线')
 ```
 
@@ -396,6 +402,7 @@ nb.chart('line', data,
     yaxis_opts={'min_': 0.9, 'max_': 1.3},
     datazoom_opts=[{'type_': 'slider', 'range_start': 0, 'range_end': 100}],
     visualmap_opts={'min_': 0, 'max_': 100},
+    axispointer_opts={'type_': 'line'},
     grid_opts={'contain_label': True},
 
     # 系列配置（统一应用到所有系列）
@@ -437,7 +444,7 @@ nb.chartg('line', sig_data, height=100)
 
 **高度语义（px 绝对定位）：**
 - `height=300` → chart 绘图区 300px（不包含 legend 和间距）
-- 总高度 = `sum(heights) + gap×N + legend_h×N`
+- 总高度 = `sum(heights) + gap×(n-1) + legend_h×n`
 - `gap=30px`（子图间距，后端常量）
 - `legend_h=28px`（每子图 legend 预留，后端常量，前端 `GRID_LEGEND_HEIGHT` 同步）
 
@@ -473,7 +480,7 @@ nb.pyecharts(line, title='净值曲线', height='500px')
 ```
 
 > **轴层透传（2026-12-07 复核）**：`set_global_opts(...)` 的 **轴范围（`min_`/`max_`）、轴名已透传**——
-> v2.9 `composeOption` + `applyDefaults` 后单图路径生效；Grid 路径 `applyGridAxisRules` 也保留 `...y`（上例的 `yaxis_opts=min_=0.9` 已生效）。
+> v2.10 `composeOption` + `applyDefaults` 后单图路径生效；Grid 路径 `applyGridAxisRules` 也保留 `...y`（上例的 `yaxis_opts=min_=0.9` 已生效）。
 > `legend` 位置/`tooltip` 形式在 Grid 路径仍由前端统一构建（本次未改）。
 > **series 级属性已透传**：`areaStyle` / `symbol` / `symbolSize` / `lineStyle` / `markLine` 均会保留。
 
@@ -856,4 +863,4 @@ total = sum(chart_heights) + 30×(n-1) + 28×n
 
 ---
 
-> 最后更新：2026-08-13
+> 最后更新：2026-12-10

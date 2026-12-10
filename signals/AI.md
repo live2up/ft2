@@ -1,6 +1,6 @@
 # signals 模块 AI 助手指南
 
-> **版本：v5 | 更新日期：2026-10-22（文档校正：AST 后端 v2 → v3；v2 已删除）**
+> **版本：v5 | 文档更新：2026-10-23**（AST 后端 v2 → v3；v2 已删除）
 
 ## 项目定位
 
@@ -11,7 +11,7 @@
 | 版本 | 状态 | 说明 |
 |------|------|------|
 | **v5** | **主力** | 直连 `utils.ast.v3`（2026-10-07 波一切换；v2 已于 2026-10-21 删除），`SigEngine` |
-| v4 | **🔒 冻结** | 兼容重导出壳 `utils.ast`（v1→v2 桥接），仅供历史检验 |
+| v4 | **已归档删除**（2026-09-29） | 曾是兼容重导出壳（v1→v2 桥接），import 即 ModuleNotFoundError |
 | v3 | 已删除 | 2026-09-10 移除，自研体系被 v5 完全替代 |
 
 > **AST 版本边界**：`signals/v5` 的 AST 依赖是 **`utils.ast.v3`（维护版）**，不是 v4。
@@ -58,7 +58,7 @@ v5:  Python ast.parse() → utils.ast.v3 原语实时计算 → 连续/0/1信号
 | 目录 | 状态 | 说明 |
 |------|------|------|
 | **`v3/`** | **✅ 现行依赖** | 原语/宏/求值/手术/签名；`signals/v5` 直连 |
-| `v4/` | 主力（其他消费端） | 自有 frozen IR；`signals/v5` 尚未迁移 |
+| `utils/ast/v4/` | 主力（其他消费端：gp/v53 · mcts/v3 · factor/v61） | 自有 frozen IR；`signals/v5` 尚未迁移 |
 | `v2/` | **已删除**（2026-10-21） | 旧版基础设施，`import` 即 `ModuleNotFoundError` |
 
 **v3 架构细节**（AI 只需读 `registry.py` + `parse.py` + `spec.py`）：
@@ -75,7 +75,7 @@ utils/ast/v3/
 
 权威原语清单：`from utils.ast.v3 import FUNC_REGISTRY`（消费端一律经顶层版本契约面）
 
-> **沿革**：v1 → v2 的 80→88 原语与 beta 宏变化见 `docs/archive/`；`utils/ast/v2` 已于
+> **沿革**：v1 → v2 的 80→88 原语与 beta 宏变化见**已归档文档（不在本仓库）**；`utils/ast/v2` 已于
 > 2026-10-21 删除。本文不再维护 v2 的 `dsl.py` / `resolver.py` / `functions.py` 路线。
 
 ## 目录结构
@@ -95,7 +95,7 @@ signals/
 │   │   ├── compare.py      # compare_signals / signal_correlation
 │   │   └── walkforward.py  # validate_walkforward
 │   └── __init__.py         # 统一导出
-├── v4/                     # 🔒 冻结 (兼容重导出壳，仅历史检验)
+├── v4/                     # 已删除 (2026-09-29 归档；兼容重导出壳，import 即 ModuleNotFoundError)
 ├── v3/                     # 已删除 (2026-09-10)
 ```
 
@@ -133,10 +133,14 @@ ranked = expr.evaluate_panel({'399967': df1, '399970': df2, ...}, ranked=True)  
 # 表达式自省
 expr.variables    # ['CLOSE']
 expr.functions    # ['rsi']
-expr.complexity   # 5
+expr.node_count   # IR 节点数（旧写法 expr.complexity 已删除）
+expr.depth        # 树深
 ```
 
 ### 2. 回测 — SigEngine
+
+> **默认 mode 不同（易踩）**：`SigEngine.backtest()` 默认 `'full'`；`backtest_stateful()` 默认 **`'fast'`**（`signals/v5/engine.py:109`）。
+> 要出账户报告/交易记录，`backtest_stateful` 必须显式 `mode='full'`。
 
 ```python
 from signals.v5 import SigEngine
@@ -232,7 +236,7 @@ CLOSE  OPEN  HIGH  LOW  VOLUME  AMOUNT  VWAP  RETURNS
 #   short/long=短/长窗 · period/scale/std/min_p/n=对应算子的参数名
 #   （interpolation 取 'linear'/'lower'/'higher'/'nearest'/'midpoint'）。
 
-# 时序统计 (38个)
+# 时序统计（数量以 utils/ast/core/declarations.py 为准，本文不写死）
 ts_mean(x, w)      ts_std(x, w)       ts_sum(x, w)       ts_max(x, w)
 ts_min(x, w)       ts_median(x, w)    ts_delta(x, w)     ts_delay(x, w)
 ts_rank(x, w)      ts_corr(x, y, w)   ts_cov(x, y, w)    ts_skew(x, w)
@@ -275,6 +279,10 @@ abs(x)  log(x)  sqrt(x)  sign(x)  exp(x)  tanh(x)  sigmoid(x)
 relu(x)  softsign(x)  sin(x)  cos(x)  gauss(x)  p4(x)
 neg(x)  square_sigmoid(x)  signed_power(x, e)
 max(x, y)  min(x, y)  logret(x)
+
+# 诊断 / 稳健性（2026-10 新增，数量以 declarations.py 为准）
+hurst(x, w)  granger_f(x, y, w)  mutual_info(x, y, w)  pacf(x, lag)
+transfer_entropy(x, y, w)  variance_ratio(x, w)  is_missing(x)  ts_valid_count(x, w)
 
 # Python 原生运算符
 + - * / // % **            # 算术
@@ -348,7 +356,7 @@ from signals.v5 import register_function, register_variable, Expression
 # 注册自定义函数 (签名为 fn(*np.ndarray) -> np.ndarray)
 def my_smooth(x, fast=5, slow=20):
     return np.convolve(x, np.ones(fast)/fast, 'same') - np.convolve(x, np.ones(slow)/slow, 'same')
-register_function('my_smooth', my_smooth)
+register_function('my_smooth', my_smooth, 'stats')   # category 必填（v3 签名）
 
 # 注册自定义变量前缀
 register_variable('MY_VAR')
@@ -368,20 +376,19 @@ unregister_variable('MY_VAR')
 
 ### 6. V5 原语覆盖 (vs 竞品)
 
-| 类别 | WorldQuant | Hubble | AKQuant | ft2 V5 |
+| 类别 | WorldQuant | Hubble | AKQuant | ft2 V5（历史快照） |
 |------|:--:|:--:|:--:|:--:|
-| 时序 | 24 | 4 | 12 | **32** |
-| 截面 | 6 | 2 | 2 | **6** |
-| 特征计算 | 0 | 0 | 0 | **21** |
-| 扩张统计 | 0 | 0 | 0 | **4** |
-| 数学/逻辑 | 26 | 4 | 7 | **19** |
-| 回归 | — | — | — | **11** |
-| **总计** | **56** | **10** | **21** | **93** |
+| 时序 | 24 | 4 | 12 | 见源码 |
+| 截面 | 6 | 2 | 2 | 见源码 |
+| 特征计算 | 0 | 0 | 0 | 见源码 |
+| 扩张统计 | 0 | 0 | 0 | 见源码 |
+| 数学/逻辑 | 26 | 4 | 7 | 见源码 |
+| 回归 | — | — | — | 见源码 |
+| **总计** | **56** | **10** | **21** | **—** |
 
-> **注意**: 部分函数跨类别（如 `persist` 既是信号也属时序），总计 **93 条声明**；唯一函数/宏口径以 `utils/ast/core/declarations.py` 为准。
-> 权威原语定义在 `utils/ast/v3/registry.py` (FUNC_REGISTRY)。
-> `signals/v4/` 桥接壳已于 2026-09-29 归档删除。新增原语请用 `register_function()` 注册到
-> `utils/ast/v3`。
+> **注意**: ft2 列是 2026-09 的历史快照，**已过期，不再维护计数**；权威原语清单与总数以
+> `utils/ast/core/declarations.py`（`DECLARATIONS`）与 `utils/ast/v3/registry.py`（`FUNC_REGISTRY`）为准。
+> `signals/v4/` 桥接壳已于 2026-09-29 归档删除。新增原语请用 `register_function()` 注册到 `utils/ast/v3`。
 
 ---
 
@@ -408,7 +415,7 @@ v5 从 v4 原样迁移，核心变化仅为 AST 源路径：
 | 表达式基类 | `utils.ast.AstExpression` | `utils.ast.v3.AstExpression`（顶层）|
 | 评估函数 | `utils.ast.dsl.evaluate` | `utils.ast.v3.evaluate`（顶层）|
 | 注册表 | `utils.ast` | `utils.ast.v3` |
-| 搜索核心 | `utils.gp.v4` | `utils.gp.v5` |
+| 搜索核心 | `utils.gp.v4`（已删除） | `utils.gp.v53`（主力）/ `v52b`（维护） |
 | 导入方式 | `from signals.v4 import ...` | `from signals.v5 import ...` |
 
 迁移成本：仅替换 import 路径，表达式语法、API 接口、引擎行为完全不变。
@@ -431,14 +438,14 @@ v5 从 v4 原样迁移，核心变化仅为 AST 源路径：
 
 ### 变量命名规范（对齐 ft2 外部调用准则）
 
+通用命名（`data` / `analyzer` / `symbols`）以 **`AGENTS.md`「命名规范」** 为准，本文不重复。
+本模块特有：
+
 | 场景 | 规范写法 | 避免写法 |
 |------|---------|---------|
-| OHLCV 数据 | `data` | `ohlcv_df` / `klines` / `df` |
 | 信号序列 | `signal` | `sig` / `pred` / `signals` |
 | 表达式字符串 | `expr` / `buy_expr` / `sell_expr` | `formula` / `expr_str` |
 | 额外特征 | `extra_features` | `features` / `feats` / `ctx` |
-| 回测结果 | `analyzer` | `result` / `r` / `bt` |
-| 品种代码列表 | `symbols` | `codes` / `tickers` |
 
 ## 行业结构变量 (extra_features 注入)
 

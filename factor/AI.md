@@ -1,6 +1,6 @@
 # factor 模块 AI 助手指南
 
-> **版本：v61 | 更新日期：2026-10-21**
+> **版本：v61 | 文档更新：2026-11-17**
 
 ## 项目定位
 
@@ -100,7 +100,7 @@ factor/
 │   ├── base.py             # FactorLibrary + FactorMetadata
 │   ├── engine.py           # FacEngine (fast/full/vector 三模式, ft2.core 驱动)
 │   ├── expression.py       # FactorExpression (基于 signals.v4 AST DSL)
-│   ├── gp_engine.py        # GP 包装层 (核心在 utils/gp/v5)
+│   ├── gp_engine.py        # GP 包装层（v5 已删除；现行核心在 utils/gp/v53）
 │   ├── mcts_engine.py      # MCTS 包装层 (核心在 utils/mcts/v1)
 │   ├── validator.py        # IC/IR/Bootstrap 检验
 │   ├── industry_fitness.py # 行业适应度 + FitnessCalculator 基类
@@ -171,12 +171,16 @@ mcts = MCTSEngineV3(evaluator=evaluator, fitness=fitness,
 > `evaluate_ranked(data)` → 0~1 排名面板；`variables/functions/node_count` 自省可用。
 > （`complexity` / `from_tree` 两个 v2 时代兼容名已于 2026-10-21 删除，见 `v61/expression.py` 头注释。）
 
-## 核心 API (v5，冻结)
+## 核心 API (v5 — 已删除 · 仅历史留档)
+
+> ⚠ **本节所有 `from factor.v5 import ...` 都已不可用**：v5 于 2026-10-21 随 ast v2 删除，照抄必 `ModuleNotFoundError`。
+> 现行写法看上方「核心 API (v61，主线)」+ `utils/gp/v53` / `utils/mcts/v3`。
+> 本节保留只为接口对照与历史经验，**不是可用 API**。
 
 ### 0. 导入规范
 
 ```python
-from factor.v5 import FactorExpression, FacEngine, FactorLibrary, GPEngine
+# [已删除] from factor.v5 import FactorExpression, FacEngine, FactorLibrary, GPEngine
 
 # 表达式 → 因子面板 → 回测 → 报告 (一站式)
 expr = FactorExpression("cs_rank(ts_roc(CLOSE, 20))")
@@ -193,17 +197,17 @@ analyzer.to_notebook("因子轮动回测")
 ### 1. FactorExpression — 因子表达式
 
 ```python
-from factor.v5 import FactorExpression
+# [已删除] from factor.v5 import FactorExpression
 
 # 字符串 → 因子值面板
 expr = FactorExpression("cs_rank(ts_roc(CLOSE, 20))")
 panel = expr.evaluate(data_dict)         # → ndarray(T, N)
 ranked = expr.evaluate_ranked(data_dict) # → 截面排名 0~1
 
-# 表达式自省
+# 表达式自省（v61 用 node_count；下方 complexity 是 v5 旧名，已删除）
 expr.variables    # ['CLOSE']
 expr.functions    # ['cs_rank', 'ts_roc']
-expr.complexity   # AST 节点数
+expr.complexity   # 旧名，v5 已删除；v61 用 expr.node_count
 ```
 
 **表达式语法与 signals.v4 完全一致** (72 原语，详见 signals/AI.md)：
@@ -217,7 +221,7 @@ expr.complexity   # AST 节点数
 ### 2. FacEngine — 因子轮动回测
 
 ```python
-from factor.v5 import FacEngine
+# [已删除] from factor.v5 import FacEngine
 
 # fast 模式: 搜索 (~400ms/次, 1566天5品种)
 analyzer = FacEngine.backtest(panel, assets, mode='fast', top_n=3, rebalance='W')
@@ -254,8 +258,8 @@ analyzer = FacEngine.backtest(panel, assets, mode='vector', top_n=3, rebalance='
 ### 3. GP 因子引擎 (v5)
 
 ```python
-from factor.v5 import GPEngine
-from factor.v5.gp_engine import TreeGenConfig
+# [已删除] from factor.v5 import GPEngine
+# [已删除] from factor.v5.gp_engine import TreeGenConfig
 
 gp = GPEngine(
     data=panel_dict,            # {col: ndarray(T,N)}
@@ -284,12 +288,12 @@ best = gp.best()
 # best.expression_str, best.fitness, best.depth
 ```
 
-> GP 核心算法已抽取到 `utils/gp/v5/`，factor/v5/gp_engine.py 仅为包装层，注入因子端 evaluator。
+> [历史] 当时 GP 核心算法在 `utils/gp/v5/`、`factor/v5/gp_engine.py` 为包装层——二者均已删除。现行：核心在 `utils/gp/v53/`，评估硬件在 `factor/v61`。
 
 ### 4. 行业适应度
 
 ```python
-from factor.v5.industry_fitness import IndustryFitness
+# [已删除] from factor.v5.industry_fitness import IndustryFitness
 
 # 行业轮动自适应适应度 (N≥100严格, N50~100宽松, N<50仅Sharpe)
 fitness = IndustryFitness(
@@ -310,7 +314,7 @@ gp = GPEngine(
 ### 5. 因子检验
 
 ```python
-from factor.v5 import FactorValidator
+# [已删除] from factor.v5 import FactorValidator
 
 validator = FactorValidator(factor_values, future_returns)
 ic = validator.information_coefficient()
@@ -321,8 +325,8 @@ decay = validator.decay_rate(max_lookforward=20)
 ### 6. 因子库 + 持久化
 
 ```python
-from factor.v5 import FactorLibrary
-from factor.v5.base import LibraryEntry
+# [已删除] from factor.v5 import FactorLibrary
+# [已删除] from factor.v5.base import LibraryEntry
 
 lib = FactorLibrary()
 lib.register(LibraryEntry('alpha001', formula, fitness=1.5, source='gp'))
@@ -345,7 +349,7 @@ from factor.v61.formulas import ALPHA101, ALPHA191, BASIC_FACTORS, INDUSTRY_ALPH
 # v6 维护层（同副本）
 from factor.v6.formulas import ALPHA101, ALPHA191, BASIC_FACTORS
 # v5 冻结层（同副本）
-from factor.v5.formulas import ALPHA101, ALPHA191, BASIC_FACTORS
+# [已删除] from factor.v5.formulas import ALPHA101, ALPHA191, BASIC_FACTORS
 
 len(ALPHA101)        # 101   WorldQuant 101 Alpha
 len(ALPHA191)        # 191   国泰安 191 Alpha（v5 完整版）
@@ -359,7 +363,7 @@ len(ALPHA158)        # 158   Qlib Alpha158
 ### 8. LLM 因子生成
 
 ```python
-from factor.v5.llm import LLMGenerator, quick_ic_batch
+# [已删除] from factor.v5.llm import LLMGenerator, quick_ic_batch
 
 gen = LLMGenerator(provider="deepseek")
 exprs = gen.generate("量价背离反转", n=10)
@@ -375,7 +379,7 @@ results = quick_ic_batch(exprs, panel_data, returns)
 | 表达式语法 | 自研 `add/sub/mul` | Python 原生 `+ - * /` | 同 v4 |
 | 原语数 | 23 | 72 (与 signals 共享) | 同 v4 |
 | 回测引擎 | FactorFacEngine | FacEngine (fast/full) | **FacEngine (fast/full/vector)** |
-| GP 引擎位置 | 内嵌 | 内嵌 | **独立抽取到 utils/gp/v5** |
+| GP 引擎位置 | 内嵌 | 内嵌 | **独立抽取到 utils/gp/v53** |
 | GP 特性 | 基础 | 基础 | **权重聚焦 + 岛屿模型 + Motif库 + ε-Lexicase** |
 | 参数搜索 | 内置 search.py | 内置 search.py | **移除，GP 内部 _mutate_param 覆盖** |
 | 向量化回测 | 无 | 无 | **vector 模式 (~50-100x)** |
@@ -406,7 +410,7 @@ results = quick_ic_batch(exprs, panel_data, returns)
   （AST v4 原生，配套主力搜索栈 utils/gp/v53 + utils/mcts/v3）
 - v6 转维护：接口仍可用（`from factor.v6 import make_evaluator, ...`），服务 gp/v52b + mcts/v2 维护版；
   其 `make_evaluator` 收 v3 树、`make_evaluator_ir` 收 v4 IR（v61 的入口即由此转正）
-- v5 冻结，接口仍可用（`from factor.v5 import FactorExpression, FacEngine, FactorLibrary, GPEngine`）
+- v5 已删除（2026-10-21）：现行接口见 `factor/v61`；`factor/v5` 的 import 一律不可用
 - v4 已删除（2026-08-25 归档，git 历史可追溯）
 - FactorExpression 曾基于 signals.v4 Expression（v4 已于 2026-09-29 归档删除）；
   **v61 基 `utils.ast.v4` 的 Expression 门面**（v6 为 ast v3），语法完全一致
@@ -418,7 +422,7 @@ results = quick_ic_batch(exprs, panel_data, returns)
 - 72 原语覆盖 WorldQuant 时序算子的 96%，截面 100%
 - 扩展新原语：`utils.ast.v4.register_function()` 注册 → 因子模块即用（v6 层为 ast.v3）
 - 知识库指标键频率后缀：`sharpe_ratio_d`（日度）、`sharpe_ratio_w`（周度）、`sharpe_ratio_m`（月度）
-- GP 引擎核心算法在 `utils/gp/v5/`，factor/v5/gp_engine.py 仅为包装层
+- GP 引擎核心算法在 `utils/gp/v53/`（`factor/v5/gp_engine.py` 已随 v5 删除）
 - GP 内部参数调优：`_mutate_param` 权重 40%，自动探索窗口/常数最优值，无需外部网格
 - 向量化模式用于 GP 初筛/批量评估，速度比 full 快 50-100 倍
 

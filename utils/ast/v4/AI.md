@@ -1,6 +1,6 @@
 # utils/ast/v4 — 消费手册（主线引擎 · frozen IR · v4 最小核）
 
-> **版本 v4 | 更新 2026-10-28（双向契约登记 + `Hole` 降内部类型）**
+> **版本 v4 | 文档更新 2026-10-29（双向契约登记 + `Hole` 降内部类型）**
 > **[调整] 2026-10-22 C 方案**：采样层（`SampleSpace`）、签名键族
 > （`canonical_key` / `subtree_keys`）、范围链（`ScopeSpec` 族）已迁
 > `utils/search/`（`sampling.py` / `keys.py` / `scope.py` + `scope_adapter.py`）。
@@ -38,6 +38,9 @@
 
 `utils/ast/v4/__init__.py` 的三张表 + `__all__` 由守卫测试
 （`regression_test.py::test_contract_face_frozen`）**增删皆红**：
+
+> **现行契约面 = `CONTRACT_CALLS` + `CONTRACT_EXTENSIONS` + `CONTRACT_DECLS`（名单以 `__init__.py` 为准，勿手抄数字）。**
+> 下文 §2 沿革中出现的 "41→42 / 42→41" 只是变更记录，不是当前值。
 
 | 表 | 语义 | 带宽约束 |
 |---|---|---|
@@ -119,7 +122,7 @@ from utils.ast.v4.compile import cross_sectional_rank, compile_expr   # 编译�
 ```
 
 > 判据：**"谁会调用它"**。有真实消费方的进契约面；纯实现件留子模块。
-> 新增出口必须先有消费方（避免《docs/archive/astv4方案_归档20261022.md》§7 R-d"为想象中的需求过度建设"）。
+> 新增出口必须先有消费方（避免《astv4 方案（已归档，不在本仓库）》§7 R-d"为想象中的需求过度建设"）。
 
 ---
 
@@ -204,10 +207,9 @@ structural_key / diversity / compile / panel_vm）有 4 套口径，枚举 str �
 | 语义 | 规范名 | 说明 |
 |---|---|---|
 | **整棵树**（函数入口收全树） | `tree` | `evaluate` / `eval_panel` / `compile_expr` / surgery 全家；**path 以它为根** |
-| **任意节点/子树**（递归辅助、单点操作） | `node` | `ir.walk/depth/node_count`、`printer.expr_str`、`signature.canonical_key` |
-| **路径** | `path` | surgery 全家；双路径简写 `p1` / `p2`（`swap`） |
+| **任意节点/子树**（递归辅助、单点操作） | `node` | `ir.walk/depth/node_count`、`printer.expr_str`（`canonical_key` 已迁 `utils/search/keys.py`） |
+| **路径** | `path` | surgery 全家；双路径简写 `p1` / `p2` |
 | 要装入的节点 | `new` | `replace(tree, path, new)`、`_coerce_param_const(spec, slot, new)` |
-| 剪枝端点 | `terminal` | `prune(tree, path, terminal)` —— 被剪子树替换成它 |
 | 掩码提示 | `hint` | `mask(tree, path, hint)` → `Hole(hint)` |
 | 手术护栏（callable） | `guard` | `guard(parent_call, arg_index)` 返回真值 = **禁止**，仅 `replace` |
 | 表达式**文本**形参 | `expr_text` | `parse_expression(expr_text)`；仅指字符串 |
@@ -314,7 +316,7 @@ frozen 子树共享只发生在**对象层面** ⇒ 内存可 DAG、**值层面�
 
 ## 6. 采样层 `SampleSpace`〔[迁出] 2026-10-22 → `utils/search/sampling.py`〕
 
-> **[迁出] 2026-10-22 C 方案**：本节描述的 v4 `space.py` 已删除，`SampleSpace` / `slot_const` 现位于 `utils/search/sampling.py`（实现原样、rng 消耗顺序基线不变——模块搬家不改逻辑；gp/v53 回归 48 项锁定同 seed 复现）。这是对 2026-10-08 D7 改写的**再翻转**；下文保留作历史。
+> **[迁出] 2026-10-22 C 方案**：本节描述的 v4 `space.py` 已删除，`SampleSpace` / `slot_const` 现位于 `utils/search/sampling.py`（实现原样、rng 消耗顺序基线不变——模块搬家不改逻辑；gp/v53 回归锁定同 seed 复现，项数以 pytest 为准）。这是对 2026-10-08 D7 改写的**再翻转**；下文保留作历史。
 
 ```python
 # ① 声明入口（推荐，2026-10-22 v3.5）
@@ -561,7 +563,7 @@ OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 python -m pytest utils/ast/v4/regressio
 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 python utils/ast/v4/regression_test.py
 ```
 
-用例组（2026-10-22 常量值域收口后 34 项、**2026-10-28 D1 修复 +6、±inf 判据补漏 +2 ⇒ 42 项**）：
+用例组（**计数以 pytest 收集为准**，历史沿革不再手抄）：
 A 求值 golden 指纹（v4 自基准）· B round-trip（v4 自身结构等价）· B2 严格参数/枚举槽 ·
 C 契约闸 · D 事实面 · F 手术冒烟 · **G 投影（printer）** ·
 **I 契约面冻结** ·〔E 签名 + H 采样 原 12 项已于 C 方案随迁 `utils/search/test_sampling_keys.py`（现 23 个测试函数）〕·
