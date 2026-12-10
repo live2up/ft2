@@ -15,6 +15,18 @@ agent_created: true
 
 ---
 
+## 0. 先判场景（要不要出报告）
+
+| 场景 | 目标 | 模式 | 是否出 HTML |
+|---|---|---|---|
+| **正式验证 / 交付** | 结论、账户分析、对比基准 | **full** | 是（`AccountAnalyzer.to_notebook()`） |
+| **快速扫描 / 参数网格 / WF 快筛** | 只比大小、找方向 | fast / vector | 否（交易类指标为 `None`） |
+
+> 出报告 = 必须有 `TradeRecord` 与快照 ⇒ **只有 full**。
+> 扫描阶段用 fast，定论再跑 full；不要把 fast 的净值当成交付报告。
+
+---
+
 ## 一、先选形态（决策表，别选错）
 
 | 形态 | 入口 | 适用场景 | 速度 | 交易记录 |
@@ -298,7 +310,7 @@ analyzer.to_notebook("exp6 回测", base_dir=os.path.join(HERE, "output"))
 ├── 收益走势图 · section
 │   └── chart perf（无标题）            策略 + 基准双 series，height=500px + datazoom
 ├── 交易记录 · section（不折叠；需有成交记录）
-│   └── table 9 列，page size=10
+│   └── table 7~9 列（7 必选 + 名称/备注可选），page size=10
 └── [footer(nb) 回调内容]
 ```
 
@@ -315,7 +327,7 @@ analyzer.to_notebook("exp6 回测", base_dir=os.path.join(HERE, "output"))
 ├── 收益走势图 · section
 │   └── chart perf（单 series）
 ├── 交易记录 · section（不折叠）
-│   └── table 9 列，page size=10
+│   └── table 7~9 列（7 必选 + 名称/备注可选），page size=10
 └── [footer(nb) 回调内容]
 ```
 
@@ -384,6 +396,8 @@ analyzer.to_notebook("策略 vs 基准")
 | 11 | `max_drawdown()` 格式化报 TypeError | 返回三元组，见 §6.2 说明 |
 | 12 | `SigEngine.backtest(..., allow_short=...)` 报 TypeError | `allow_short` 已于 2026-09-21 删除：信号统一三态（±1/0），原单边多头 ≡ `signal.clip(lower=0)`（见 §五） |
 | 13 | **期货手续费漏乘合约乘数 → 费率≈0（静默）** | 只传 `commission_rate` 走默认分支 = 价格×数量×费率，**漏乘 multiplier**（实测名义差 300 倍）。期货正确路径：`set_fee_config({'per_symbol': {sym: {'commission_mode': 'per_value', 'commission_rate': FEE}}})`（按 价格×乘数×数量 名义额计费，源码 `core/account.py::_calc_future_commission`）。历史期货回测若未走 `per_value`，费率项应视为≈0、结论需复核 |
+| 14 | `backtest_stateful()` 默认跑 fast，报告里没有交易记录 | 源码默认 `mode='fast'`（`signals/v5/engine.py:109`）；要出报告必须显式 `mode='full'` |
+| 15 | 回测报告手搭章节，缺交易记录/超额指标 | 走 `AccountAnalyzer.to_notebook()`，只加 header/footer（见 skill `ft-notebook` §0/§3） |
 
 ---
 
@@ -405,6 +419,19 @@ rep = validate_walkforward(expr_str, data, train='2Y', test='1Y', step='6M', sym
 
 **探索结论 → 正式回测的心法**（完整可跑示例见 `references/backtest_templates.py`：模板 A 择时 / B 向量 / C 权重回调 / D WF 分段）：
 信号对齐（T 收盘信号 → T 收盘调仓，勿多余 shift）· 显式 `set_fee_config` · 下单判空 + `try/except`（详见坑表 #2/#1/#4）。
+
+---
+
+## 九、交付前自检清单
+
+- [ ] 结论用的是 **full**（fast/vector 只用于筛选）
+- [ ] 显式设了费率（指数用 ETF 档万3，个股才加千1印花；期货走 `per_value`）
+- [ ] 信号对齐检查：挂载日期 ≤ 计算窗口；`sig` 的 key 已转 `.date()`
+- [ ] 下单已判空 + `try/except`（股票资金不足会抛 `ValueError`）
+- [ ] 报告走 `AccountAnalyzer.to_notebook()`，`base_dir` 显式
+- [ ] header 只写策略自述，没有重复 KPI
+- [ ] 有基准时，报告含「策略 vs 基准」对比表 + 超额 5 行
+- [ ] 关键结论经过 WF（`validate_walkforward`）并用 full 复核
 
 ---
 

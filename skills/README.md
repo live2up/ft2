@@ -10,6 +10,41 @@ ft2 相关的 4 个 AI 技能，**在本仓库内维护**，供跨工具使用�
 - 当前技能名：`ft2`（导航根，固定短名）· `ft2-backtest` · `ft2-factor` · `ft-notebook`。
 - 历史名 `notebook-report` → `ft2-notebook-report`（2026-12-10）→ **`ft-notebook`（2026-12-10 用户指定）**，仓库内引用与用户级副本同步更新。
 
+## 技能文档统一骨架（新增技能沿用）
+
+```
+1. frontmatter        name / description（description 必须含触发词）
+2. §0 何时用 / 何时不用      路由边界 + 触发词
+3. §1 动手前必读            必读的 AI.md 小节 + 本技能铁律（只放"不读会翻车"的）
+4. §2 工作流                步骤化，含每步验收
+5. §3 速查                  API / 参数表（标注"以源码 / AI.md 为准"）
+6. §4 场景模板              按任务/报告类型分，文字为主
+7. §5 坑                    按"现象 → 正确做法"，只留高价值
+8. §6 自检清单              可勾选、可执行（能跑脚本的写明命令）
+9. 参考                     权威源路径
+```
+
+- 技能只写**工作流与路由**；版本 / API 事实以 `AGENTS.md` + 各模块 `AI.md` + 源码为准。
+- **计数一律不写死**（契约面、回归项、原语数、指标数）—— 写死的数字是过期重灾区。
+- 技能里出现与源码冲突的内容：**先信源码，再回修本目录**。
+
+## AI.md 与技能的分工（2026-12-10 确立）
+
+| 维度 | 模块 `AI.md` | 技能 `SKILL.md` |
+|---|---|---|
+| 定位 | 模块手册 / **事实层** | 路由 + 工作流 + 验收层 |
+| 内容 | API 签名、默认值、数据格式、渲染规则、JSON-LD、模块机制 | 何时用/不用、读哪节、步骤、版面标准、自检 |
+| 位置 | 跟代码同仓库、同 PR 更新 | 独立维护源，需 robocopy 同步到用户目录 |
+| 加载 | 按需读（深任务才读） | 触发即整篇进上下文 |
+
+**裁决顺序：源码 > 模块 `AI.md` > 技能。**
+
+- 技能**允许**保留索引式速查（方法名 + 关键参数 + 一句话用途），表头标注「以 `xxx/AI.md` 为准」。
+- 技能**禁止**把 API 表当第二权威整段复制，或复制数据格式/渲染规则等细节；细节只写小节指针。
+- AI.md 也会漂移（本轮已修 9 份）。AI.md 改动要与技能指针**同批检查**；历史内容标 `〔历史 · 已删除〕`，不删。
+- `docs/archive/` 已于 2026-12-10 迁出 ft2 仓库（到工作区 `_archive/ft2_20261210_清理归档/`），文档引用统一写"已归档（不在本仓库）"。
+
+
 ## 双份结构（重要）
 
 技能存在两份，职责不同：
@@ -78,29 +113,57 @@ foreach ($d in 'ft2','ft2-backtest','ft2-factor','ft-notebook') {
 > }
 > ```
 
+## 安装技能（新机 / 新工具）
+
+把下面整段直接粘贴给任意 AI 工具即可（它会执行体检 → 清旧名 → 镜像同步 → 复验）：
+
+```text
+你在 Windows 上工作。请把 ft2 技能库安装到本机 AI 工具的技能目录，只做安装与验证，不修改任何源码。
+
+背景：
+- 维护源：D:\01-Doc\Quant\ft2\skills\（ft2 / ft2-backtest / ft2-factor / ft-notebook）
+- 生效目录（用户级）：WorkBuddy = %USERPROFILE%\.workbuddy\skills\；CodeBuddy = %USERPROFILE%\.codebuddy\skills\
+- 技能只在生效目录被加载；维护源不在加载路径。
+
+步骤：
+1. 确认维护源存在：skills\README.md + 4 个 SKILL.md 齐全。
+2. 体检：用带 numpy/scipy 的解释器跑 `python D:\01-Doc\Quant\ft2\skills\check_env.py`，记录 ❌ 项（先 `where python` 确认解释器）。
+3. 清理旧名：若存在 `notebook-report` 或 `ft2-notebook-report`（两个工具目录都查），删除，避免新旧技能同时加载。
+4. 镜像同步（必须 robocopy /MIR；禁止 cp -r / Copy-Item -Recurse）：
+   foreach ($d in 'ft2','ft2-backtest','ft2-factor','ft-notebook') {
+     robocopy "D:\01-Doc\Quant\ft2\skills\$d" "$env:USERPROFILE\.workbuddy\skills\$d" /MIR /NFL /NDL /NJH /NJS | Out-Null
+     robocopy "D:\01-Doc\Quant\ft2\skills\$d" "$env:USERPROFILE\.codebuddy\skills\$d" /MIR /NFL /NDL /NJH /NJS | Out-Null
+   }
+5. 复验：再跑 check_env.py；确认 4 个 SKILL.md 与维护源逐字节一致，且没有嵌套目录（skills\ft2\ft2\）。
+6. 报告：列出安装到的工具、4 个技能状态、check_env 的 PASS/FAIL；FAIL 项给出具体缺失文件。
+
+约束：
+- 不要同步整个 ~/.workbuddy/skills/（会覆盖 .neodata_token、*_migration.json 等机器绑定文件）。
+- 不要 git commit；不要修改 ft2 / d2 的业务代码。
+- 若目标目录不可写，停止并说明，不要改用其他路径绕过。
+```
+
+**装完自检**：
+
+- 技能面板能看到 4 个技能；
+- 分别说一句"用 ft2 回测…""挖个因子…""把结果做成 HTML 报告…"，确认对应技能被加载；
+- 再跑一次 `python D:\01-Doc\Quant\ft2\skills\check_env.py`，退出码 0。
+
 ## 技能清单
 
-| 目录 | 定位 | 内容 |
-|---|---|---|
-| `ft2/` | **L1 导航层** — 先读这个 | 模块路由表、版本状态矩阵、5 条通用铁律、环境坑 |
-| `ft2-backtest/` | L2 — 回测与账户分析 | 四条回测路径选型（含 SigEngine 择时）、19 指标表、`to_notebook`、Walk-Forward |
-| `ft2-factor/` | L2 — 因子/特征探索 | 契约3 两段式 + 契约7 范围声明、v61 评估硬件（AST v4 原生；v6 维护）、GP v53 全 DI（ast v4 原生；v52b 维护）、MCTS v3（ast v4 原生、组件可替换；v2 维护）、严谨性检验 |
-| `ft-notebook/` | L2 — HTML 报告生成 | Notebook v2.3 API、三类章节模板、图表索引 |
+| 目录 | 定位 | 内容 | 权威源 |
+|---|---|---|---|
+| `ft2/` | **L1 调度卡** — 先读这个 | 触发词路由、5 条跨模块铁律、依赖方向、环境坑 | `AGENTS.md` |
+| `ft2-backtest/` | L2 — 回测与账户分析 | 四个入口选型（含 SigEngine）、19 指标表、`to_notebook`、Walk-Forward | `core/AI.md` · `signals/AI.md` |
+| `ft2-factor/` | L2 — 因子/特征探索 | 契约3/契约7、v61 评估硬件、GP v53、MCTS v3、严谨性检验 | `factor/AI.md` · `utils/*/__init__.py` |
+| `ft-notebook/` | L2 — HTML 报告生成 | 两场景、版面硬下限、Notebook API 索引、图表选型、自检 | `notebook/AI.md` |
 
-## 版本状态（以源码为准）
+## 版本状态（只留判断，不写死版本）
 
-| 模块 | 主线 | 维护 / 冻结 / 归档 |
-|---|---|---|
-| core | **v3.3** | — |
-| factor | **v61** | v6 转维护；v5（含 v5/llm）已删除；v4、v3 已归档（2026-08-25） |
-| signals | **v5** | v4 冻结；v3 已删（2026-09-10） |
-| notebook | **v2.3** | — |
-| **utils/ast** | **v4** | v3 维护（既有消费端可用、缺陷可修，不接新功能）；v2 已删除（2026-10-21） |
-| **utils/gp** | **v53** | v52b 维护；v51/v5/v6 已删除（2026-10-21）；v52 退役（2026-10-29） |
-| utils/mcts | **v3** | v2/v1 已删除（2026-10-21） |
-| utils/validate | **v1** | —（2026-09-21 新建；铁律：禁进 GP/MCTS 适应度路径） |
+**新探索一律：`factor/v61` + `utils/gp/v53` + `utils/mcts/v3`（均 AST v4 原生）；`gp/v52b` 维护（对照基线）。**
+更旧的引擎（v5 / v51 / v6 / v52、mcts v1/v2、ast v2）已删除。
 
-> ⚠️ 上表可能过期。**冲突时以 `AGENTS.md` 与各模块 `AI.md` 为准**，并回修本技能库。
+完整版本表、回归项数与升级沿革以 **`ft2/AGENTS.md`「引擎版本状态」** 为准；技能里不再维护副本。
 
 ## 依赖方向（单向，勿反向 import）
 
@@ -137,10 +200,23 @@ $env:OPENBLAS_NUM_THREADS = '1'; $env:OMP_NUM_THREADS = '1'
 （技能目录按镜像同步到用户级，不能夹带运行残留）。
 `OPENBLAS_NUM_THREADS=1` 前缀是必需的 —— 否则可能内存分配失败并**静默 exit 0**。
 
+> **模板 = API 兼容冒烟探针，不是排版骨架。** 不要整段复制去生成新报告；
+> 他们只验证"当前 API 还能跑、参数名没变"。报告怎么排版看各技能 §版面 + `check_report.py`。
+
+### 报告质检脚本
+
+```bash
+python skills/ft-notebook/references/check_report.py output/报告.html --scenario explore
+python skills/ft-notebook/references/check_report.py output/回测报告.html --scenario backtest
+```
+
+- 读 HTML 里的 JSON-LD，检查：首屏 KPI / 是否至少 1 图 / 数值表 heatmap+freeze / 解读是否在图前 / section 数 / 配色是否被随意覆盖 / 图表数据是否含坏值。
+- 退出码：`0` 无 ERROR；`1` 有 ERROR（WARN 不影响退出码）。
+
 ## 本仓维护纪律
 
 - 技能内容是 `AGENTS.md` / `AI.md` 的**补充**：AI.md 讲单模块 API，技能讲**工作流路由**（接到任务该走哪条路）。
-- **不写死数字常量**（版本号、原语数量），一律指向权威文件 —— 这类硬编码是过期重灾区。
+- **不写死数字常量**（版本号、原语数量、回归项数），一律指向权威文件 —— 这类硬编码是过期重灾区。
 - 技能里出现与源码冲突的内容，**先信源码**，并回修本目录。
 - 改完本目录后同步用户级副本，再按你的节奏提交。
 - **跨机**：VerySync 只同步本目录，不同步 `~/.workbuddy/skills/`（见上文「跨机同步」）。

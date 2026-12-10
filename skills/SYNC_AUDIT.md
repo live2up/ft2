@@ -1,5 +1,8 @@
 # ft2 技能库跨机同步审计
 
+> **本文为 2026-10-08 的历史审计记录，不是当前状态。**
+> 现状以 `python skills/check_env.py` 的实时输出为准；安装/同步步骤见 `README.md`「安装技能（新机 / 新工具）」。
+>
 > 场景：`ft2/skills/` 由 VerySync 在多台电脑间同步，各机用户名、系统配置不同。
 > 审计时间：2026-10-08 · 审计对象：维护源 `ft2/skills/`（7 个文件 + README）
 > **2026-12-10 更新**：`notebook-report` 更名为 `ft-notebook`，本文所有路径/检查项已同步替换。
@@ -214,12 +217,12 @@ except ImportError as e:
 
 ---
 
-## 六、本机现状（2026-01-08 实测，作为基准）
+## 六、本机现状（2026-10-08 实测；仅作历史基准）
 
 | 项 | 值 |
 |---|---|
-| 维护源 | `D:/01-Doc/Quant/ft2/skills`，HEAD `b6381c4`，`git diff HEAD -- skills` 为空 |
-| 生效副本 | `C:/Users/046914/.workbuddy/skills`，4 技能 7 文件与源逐字节一致 |
+| 维护源 | `D:/01-Doc/Quant/ft2/skills`，当时 HEAD `b6381c4`（**非当前 HEAD**） |
+| 生效副本 | `C:/Users/046914/.workbuddy/skills`，4 技能与源逐字节一致 |
 | 嵌套残留 | 无（不存在 `ft2/ft2/` 旧版被加载的隐患） |
 | 项目级技能 | 无（`D:/01-Doc/Quant/.workbuddy/skills/` 不存在）⇒ 只有用户级一份 |
 | 科学计算解释器 | `D:/Programs/mamba/envs/py314/python.exe`（3.14.7，numpy 2.5.2，scipy 1.18.1） |

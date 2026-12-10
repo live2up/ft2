@@ -8,15 +8,24 @@ agent_created: true
 
 用 GP / MCTS 在表达式空间里搜索特征。主线组合：**factor.v61 评估硬件（AST v4 原生，`make_evaluator` 收 v4 IR）+ `utils/gp/v53` + `utils/mcts/v3`（三者 ast v4 原生同代）**。
 
-> **版本状态**：`utils/gp/v53` 与 `utils/mcts/v3` 是**主力**（消费 ast v4 frozen IR）；
-> `utils/gp/v52b` **转维护**（消费 ast v3），保留作对照基线与回退路径。
-> **`utils/mcts/v2` 与 `utils/gp/v51`·`v5`·`v6`·`utils/ast/v2` 已于 2026-10-21 整体删除**
-> （提交 `0180260`，随 ast v2 退出）；**`utils/gp/v52` 已于 2026-10-29 退役**（零生产引用、
-> 无 regression_test）——MCTS 侧**只有 v3**，GP 侧只有 v53（主力）+ v52b（基线）。
-> **新探索一律用 v53 / mcts v3**。
+> **版本状态只记一条硬结论**：GP 用 **v53**（v52b 维护、作对照基线）；MCTS 用 **v3**（v2 已删）；AST 用 **v4**（v3 维护）；评估硬件用 **v61**（v6 维护）。
+> 完整版本表以 `AGENTS.md`「引擎版本状态」为准；v53/v52b 无独立 AI.md，看各自 `__init__.py` 头注释。
 
-**前置**：通用铁律（防前视 / 费率 / WF / 命名）与版本状态见 **`ft2`** 导航技能。
+**前置**：通用铁律（防前视 / 费率 / WF / 命名）见 **`ft2`** 调度卡。
 **下游**：搜到的特征要回测出报告 → **`ft2-backtest`** + **`ft-notebook`**。
+
+---
+
+## 0. 适用边界（先确认在不在本技能）
+
+| 适合 | 不适合（转哪个） |
+|---|---|
+| 因子/特征表达式搜索（GP v53、MCTS v3） | 正式回测与账户指标 → `ft2-backtest` |
+| 评估硬件（`make_evaluator` / fitness） | 可视化报告 → `ft-notebook` |
+| 搜索空间声明（`weights` / `var_weights`） | 单条信号的择时回测 → `ft2-backtest` §五 |
+| 结论严谨性检验（`utils/validate`） | 纯 API 查询 → 直接读 `factor/AI.md` |
+
+> 本技能是**搜索层**：产出是表达式/排名面板，不是"可交付结论"。任何 SR/IC 结论必须走 `ft2-backtest` 的 full + WF。
 
 ---
 
@@ -385,13 +394,27 @@ rep.print(); rep.to_json('output/validate_report.json')
 
 ---
 
+## 十、交付前自检清单
+
+- [ ] `evaluator(tree)` 是唯一签名（data 由 `make_evaluator` 闭包，不是 `evaluator(data, tree)`）
+- [ ] 树类型配对：v53 / mcts v3 用 **v4 IR Node**（配 `factor.v61`）；v52b 用 **v3 Expression**（配 `factor.v6`）
+- [ ] `var_weights` 是黑名单：想偏置就把 6 个变量全写上
+- [ ] `TreeGenConfig(weights=...)` 与 `scope=` 二选一（同时给 → ValueError）
+- [ ] fitness 返回**有限标量**（NaN/常数面板会被判 −999，浪费搜索）
+- [ ] 主动设计了搜索空间（`weights` + `var_weights`），没有放任默认等权
+- [ ] 冠军表达式走 `ft2-backtest` 的 **full 回测 + WF**，没有直接当结论
+- [ ] 关键结论过 `utils/validate`（样本量 / 多重比较 / 安慰剂），**没有进适应度路径**
+- [ ] 负面结论已记录
+
+---
+
 ## 参考
 
-- 官方口径：`ft2/AGENTS.md`（**引擎版本状态**）+ `ft2/factor/AI.md`（v61）；`utils/gp/AI.md` 正文仍讲 v5，只看其版本块
+- 官方口径：`AGENTS.md`（**引擎版本状态**）+ `factor/AI.md`（v61）；`utils/gp/AI.md` 正文仍是 v5 沿革，只看其版本块
 - 引擎手册：`utils/gp/v53/__init__.py` 头注释（模块分工 + 依赖纪律；**v53 / v52b 均无独立 AI.md**）
-- 源码：`factor/v6/{engine,expression,fitness,hardware}.py`、`utils/gp/v53/{engine,config,tree_gen,ops,population}.py`
+- 源码：`factor/v61/{engine,expression,fitness,hardware}.py`、`utils/gp/v53/{engine,config,tree_gen,ops,population}.py`
 - AST / IR：`utils/ast/v4/AI.md`（消费手册）· `utils/ast/v4/__init__.py`（契约面名单）· `utils/ast/core/declarations.py`（版本中立的原语声明源）
 - 搜索空间（契约7）：`utils/ast/constraints.py`、`utils/search/规范架构.md` §8
 - 事后检验：`utils/validate/AI.md`（四道检查 + 禁进适应度铁律）
-- 迁移对照：`utils/gp/v53/__init__.py`「与 v52b 的关系」；v51 → v52b 见 `utils/gp/v51/V51_vs_V5.md`、`utils/gp/v51/升级不兼容.md`
+- 迁移对照：`utils/gp/v53/__init__.py`「与 v52b 的关系」（v51 及更早已删除，无迁移文档）
 - 可跑模板：`skills/ft2-factor/references/factor_search.py`
