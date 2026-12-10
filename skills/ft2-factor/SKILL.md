@@ -1,6 +1,6 @@
 ---
 name: ft2-factor
-description: ft2 因子/特征探索——用 GP 遗传编程与 MCTS 搜索特征表达式。当用户要"挖因子""特征探索""跑 GP""MCTS 搜索""构造适应度函数""评估硬件""表达式搜索""搜索空间声明""结论严谨性检验"，或涉及 factor.v61（v6 转维护）/ utils.gp.v53（v52b/v52 转维护）/ utils.mcts.v3（v2 已删）/ utils.validate / DescriptiveFitness / make_evaluator 时使用。覆盖契约3 两段式、契约7 搜索空间（weights 声明）、v61 评估硬件四件套（AST v4 原生）、GP v53 全 DI 构造（ast v4 原生）、MCTS v3（ast v4 原生、组件可替换）、utils/validate 严谨性检验。
+description: ft2-factor —— 因子/特征探索：用 GP 遗传编程与 MCTS 搜索特征表达式。当用户要"挖因子""特征探索""跑 GP""MCTS 搜索""构造适应度函数""评估硬件""表达式搜索""搜索空间声明""结论严谨性检验"，或涉及 factor.v61（v6 转维护）/ utils.gp.v53（v52b/v52 转维护）/ utils.mcts.v3（v2 已删）/ utils.validate / DescriptiveFitness / make_evaluator 时使用。覆盖契约3 两段式、契约7 搜索空间（weights 声明）、v61 评估硬件四件套（AST v4 原生）、GP v53 全 DI 构造（ast v4 原生）、MCTS v3（ast v4 原生、组件可替换）、utils/validate 严谨性检验。
 agent_created: true
 ---
 
@@ -16,7 +16,7 @@ agent_created: true
 > **新探索一律用 v53 / mcts v3**。
 
 **前置**：通用铁律（防前视 / 费率 / WF / 命名）与版本状态见 **`ft2`** 导航技能。
-**下游**：搜到的特征要回测出报告 → **`ft2-backtest`** + **`notebook-report`**。
+**下游**：搜到的特征要回测出报告 → **`ft2-backtest`** + **`ft2-notebook-report`**。
 
 ---
 
@@ -378,7 +378,7 @@ rep.print(); rep.to_json('output/validate_report.json')
 4. 配 TreeGenConfig（★ 主动设计搜索空间：weights 声明 + var_weights，别放任默认）
 5. GPEngineV53(evaluator=, fitness=, tree_config=, evo_config=, seeds=, random_seed=42)
 6. engine.summary() → run(verbose=True) → best() / top(10) / direction_report()
-7. 冠军表达式 → ft2-backtest 做 full 回测 + WF → notebook-report 出报告
+7. 冠军表达式 → ft2-backtest 做 full 回测 + WF → ft2-notebook-report 出报告
 8. 关键结论 → utils/validate 事后检验（样本量/多重比较/安慰剂），Report 留档
 9. 负面结论（被证伪方向）同样记录
 ```
@@ -387,7 +387,7 @@ rep.print(); rep.to_json('output/validate_report.json')
 
 ## 参考
 
-- 官方口径：`ft2/AGENTS.md`（**引擎版本状态**）+ `ft2/factor/AI.md`（v6）；`utils/gp/AI.md` 正文仍讲 v5，只看其版本块
+- 官方口径：`ft2/AGENTS.md`（**引擎版本状态**）+ `ft2/factor/AI.md`（v61）；`utils/gp/AI.md` 正文仍讲 v5，只看其版本块
 - 引擎手册：`utils/gp/v53/__init__.py` 头注释（模块分工 + 依赖纪律；**v53 / v52b 均无独立 AI.md**）
 - 源码：`factor/v6/{engine,expression,fitness,hardware}.py`、`utils/gp/v53/{engine,config,tree_gen,ops,population}.py`
 - AST / IR：`utils/ast/v4/AI.md`（消费手册）· `utils/ast/v4/__init__.py`（契约面名单）· `utils/ast/core/declarations.py`（版本中立的原语声明源）

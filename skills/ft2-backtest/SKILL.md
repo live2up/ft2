@@ -1,6 +1,6 @@
 ---
 name: ft2-backtest
-description: 用 ft2 框架做回测并输出账户分析报告。当用户要把探索结论/特征/信号正式回测、跑 walk-forward 验证、对比策略与基准、或要求"用 ft2 回测""出回测报告""账户分析""AccountAnalyzer 报告""信号回测"时使用。覆盖 core 执行形态主轴（full 完整 / fast 薄封装快速 / vector 向量）、基础事件驱动引擎 Backtester、直达入口 SigEngine/FacEngine、AccountAnalyzer 全指标、to_notebook 报告输出与 Walk-Forward。
+description: ft2-backtest —— 基于 ft2 框架做回测并输出账户分析报告。当用户要把探索结论/特征/信号正式回测、跑 walk-forward 验证、对比策略与基准、或要求"用 ft2 回测""出回测报告""账户分析""AccountAnalyzer 报告""信号回测"时使用。覆盖 core 执行形态主轴（full 完整 / fast 薄封装快速 / vector 向量）、基础事件驱动引擎 Backtester、直达入口 SigEngine/FacEngine、AccountAnalyzer 全指标、to_notebook 报告输出与 Walk-Forward。
 agent_created: true
 ---
 
@@ -11,7 +11,7 @@ agent_created: true
 **组织主轴 = core 的执行形态**：先选形态（§一）→ 对应用法（§二~§四）；
 不想写 Strategy 走直达入口（§五）；指标与报告见 §六；验证纪律见坑表与 §八。
 
-**配套 skill**：报告内的自定义图表/表格规范见 `notebook-report`（§六有衔接说明）。
+**配套 skill**：报告内的自定义图表/表格规范见 `ft2-notebook-report`（§六有衔接说明）。
 
 ---
 
@@ -334,7 +334,7 @@ analyzer.to_notebook("exp6 回测", base_dir=os.path.join(HERE, "output"))
 **header/footer 扩展（签名为 `fn(nb: Notebook) -> None`）**：
 header 只放**策略自述**（表达式 / 闸门 / 费率 / 样本区间），**不要重复 KPI**——「指标分析」段已自动生成全部指标；
 footer 放归因/补充说明；内部可用完整 Notebook API（`markdown`/`table`/`section`/`chart`/`chartg`，
-数据格式与参数规范见 **`notebook-report`** skill）。可跑示例见 `references/backtest_templates.py` 模板 A。
+数据格式与参数规范见 **`ft2-notebook-report`** skill）。可跑示例见 `references/backtest_templates.py` 模板 A。
 
 ### 6.4 基准对比
 
@@ -410,7 +410,7 @@ rep = validate_walkforward(expr_str, data, train='2Y', test='1Y', step='6M', sym
 
 ## 参考（路径相对 ft2 仓库根）
 
-- 官方文档：`core/AI.md`（core）、`factor/AI.md`（factor v6）、`signals/AI.md`（signals v5，§五 SigEngine）
+- 官方文档：`core/AI.md`（core）、`factor/AI.md`（factor v61）、`signals/AI.md`（signals v5，§五 SigEngine）
 - 源码：`core/engine.py`（Engine）、`core/backtest.py`（Backtester/VectorBacktester）、`core/analyzer.py`（AccountAnalyzer + @metric）、`signals/v5/validate/walkforward.py`（validate_walkforward）
 - 可跑模板：`references/backtest_templates.py`
-- 报告图表规范：skill `notebook-report`
+- 报告图表规范：skill `ft2-notebook-report`

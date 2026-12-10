@@ -4,6 +4,12 @@ ft2 相关的 4 个 AI 技能，**在本仓库内维护**，供跨工具使用�
 
 > 目录内容与源码同步，是 ft2 的**维护源**；各工具的生效副本位置见下方「跨工具现状」。
 
+## 命名规范（统一）
+
+- **目录名 = SKILL.md 的 `name`**，一律小写 kebab-case；新增技能沿用同一规则。
+- 所有 ft2 技能统一 **`ft2-` 前缀**：`ft2`（导航根，固定短名）· `ft2-backtest` · `ft2-factor` · `ft2-notebook-report`。
+- 历史名 `notebook-report` 已于 2026-12-10 更名为 `ft2-notebook-report`，仓库内引用与用户级副本同步更新。
+
 ## 双份结构（重要）
 
 技能存在两份，职责不同：
@@ -11,9 +17,10 @@ ft2 相关的 4 个 AI 技能，**在本仓库内维护**，供跨工具使用�
 | 位置 | 角色 | 是否入库 | 能否生效 |
 |---|---|---|---|
 | **`ft2/skills/`**（本目录） | **维护源**，唯一真相 | ✅ 随 ft2 仓库提交 | ❌ 不在加载路径 |
-| `~/.workbuddy/skills/ft2*` | **生效副本** | ❌ 在用户目录 | ✅ WorkBuddy 从这里加载 |
+| `~/.workbuddy/skills/ft2*` | **生效副本**（WorkBuddy） | ❌ 在用户目录 | ✅ WorkBuddy 从这里加载 |
+| `~/.codebuddy/skills/ft2*` | **生效副本**（CodeBuddy，可选） | ❌ 在用户目录 | ✅ CodeBuddy 从这里加载 |
 
-**改技能 → 改本目录 → 同步到 `~/.workbuddy/skills/`**。
+**改技能 → 改本目录 → 同步到 `~/.workbuddy/skills/` 与 `~/.codebuddy/skills/`**。
 
 WorkBuddy 只从 `~/.workbuddy/skills/`（用户级）或 `{工作区}/.workbuddy/skills/`（项目级）加载技能，
 本目录不在加载路径上。删掉用户级副本会导致技能失效。
@@ -38,22 +45,22 @@ WorkBuddy 只从**本机** `%USERPROFILE%\.workbuddy\` 加载 —— 跨机镜�
 ⇒ 每台机器保留一步 `robocopy /MIR`（本目录 → 本机用户级），见下方同步命令。
 新机落地清单见 `SYNC_AUDIT.md` §四；拿到新机先跑 `python check_env.py` 体检环境。
 
-**跨工具现状（2026-09-11 核查）**：
+**跨工具现状（2026-12-10 核查）**：
 
 | 工具 | 加载目录 | 本机状态 |
 |---|---|---|
-| WorkBuddy | `~/.workbuddy/skills/` | ✅ 4 个技能已就位且与本目录逐字节一致 |
-| CodeBuddy | `~/.codebuddy/skills/`（用户级；`.codebuddy/skills/` 项目级） | ❌ 只有 git-cn-commit / powershell / 腾讯ima 等，**无 ft2***，故 CodeBuddy 内加载不到 |
+| WorkBuddy | `~/.workbuddy/skills/` | ✅ 4 个技能已就位 |
+| CodeBuddy | `~/.codebuddy/skills/`（用户级；`.codebuddy/skills/` 项目级） | ✅ 4 个技能已就位（2026-12-10 起同步） |
 
 同步命令（**镜像式**，两份都适用）：
 
 ```powershell
 # 同步到 WorkBuddy 生效副本
-foreach ($d in 'ft2','ft2-backtest','ft2-factor','notebook-report') {
+foreach ($d in 'ft2','ft2-backtest','ft2-factor','ft2-notebook-report') {
   robocopy "D:\01-Doc\Quant\ft2\skills\$d" "$env:USERPROFILE\.workbuddy\skills\$d" /MIR /NFL /NDL /NJH /NJS | Out-Null
 }
 # 若要 CodeBuddy 也能加载，再镜像一份
-foreach ($d in 'ft2','ft2-backtest','ft2-factor','notebook-report') {
+foreach ($d in 'ft2','ft2-backtest','ft2-factor','ft2-notebook-report') {
   robocopy "D:\01-Doc\Quant\ft2\skills\$d" "$env:USERPROFILE\.codebuddy\skills\$d" /MIR /NFL /NDL /NJH /NJS | Out-Null
 }
 ```
@@ -61,6 +68,13 @@ foreach ($d in 'ft2','ft2-backtest','ft2-factor','notebook-report') {
 > ⚠️ **别用 `cp -r src dst` / `Copy-Item -Recurse src dst`**：目标目录已存在时它们会把整个源目录**套进去**
 > （生成 `skills/ft2/ft2/SKILL.md` 这种嵌套副本，加载器认的是外层旧版，改了等于没改）。
 > `robocopy /MIR` 是镜像语义，会同步差异并删掉多余文件。
+>
+> **旧名清理（一次性）**：2026-12-10 更名后，各机需删除旧的 `~/.workbuddy/skills/notebook-report`
+> 与 `~/.codebuddy/skills/notebook-report`，否则会同时加载新旧两个技能。
+> ```powershell
+> Remove-Item "$env:USERPROFILE\.workbuddy\skills\notebook-report" -Recurse -Force -ErrorAction SilentlyContinue
+> Remove-Item "$env:USERPROFILE\.codebuddy\skills\notebook-report" -Recurse -Force -ErrorAction SilentlyContinue
+> ```
 
 ## 技能清单
 
@@ -69,19 +83,19 @@ foreach ($d in 'ft2','ft2-backtest','ft2-factor','notebook-report') {
 | `ft2/` | **L1 导航层** — 先读这个 | 模块路由表、版本状态矩阵、5 条通用铁律、环境坑 |
 | `ft2-backtest/` | L2 — 回测与账户分析 | 四条回测路径选型（含 SigEngine 择时）、19 指标表、`to_notebook`、Walk-Forward |
 | `ft2-factor/` | L2 — 因子/特征探索 | 契约3 两段式 + 契约7 范围声明、v61 评估硬件（AST v4 原生；v6 维护）、GP v53 全 DI（ast v4 原生；v52b 维护）、MCTS v3（ast v4 原生、组件可替换；v2 维护）、严谨性检验 |
-| `notebook-report/` | L2 — HTML 报告生成 | Notebook v2.3 API、三类章节模板、图表索引 |
+| `ft2-notebook-report/` | L2 — HTML 报告生成 | Notebook v2.3 API、三类章节模板、图表索引 |
 
 ## 版本状态（以源码为准）
 
 | 模块 | 主线 | 维护 / 冻结 / 归档 |
 |---|---|---|
 | core | **v3.3** | — |
-| factor | **v61** | v6 转维护；v5 冻结；v4、v3 已归档（2026-08-25） |
+| factor | **v61** | v6 转维护；v5（含 v5/llm）已删除；v4、v3 已归档（2026-08-25） |
 | signals | **v5** | v4 冻结；v3 已删（2026-09-10） |
 | notebook | **v2.3** | — |
-| **utils/ast** | **v4** | v3 维护（既有消费端可用、缺陷可修，不接新功能）；v2 冻结（**含注释，勿动**） |
-| **utils/gp** | **v53** | v52b 维护；v51 旧引擎（绑 ast v2）；v5、v6(AURORA) 冻结 |
-| utils/mcts | **v3** | v2 维护（仍绑 ast v2 + surgery 私有名）；v1 冻结 |
+| **utils/ast** | **v4** | v3 维护（既有消费端可用、缺陷可修，不接新功能）；v2 已删除（2026-10-21） |
+| **utils/gp** | **v53** | v52b 维护；v51/v5/v6 已删除（2026-10-21）；v52 退役（2026-10-29） |
+| utils/mcts | **v3** | v2/v1 已删除（2026-10-21） |
 | utils/validate | **v1** | —（2026-09-21 新建；铁律：禁进 GP/MCTS 适应度路径） |
 
 > ⚠️ 上表可能过期。**冲突时以 `AGENTS.md` 与各模块 `AI.md` 为准**，并回修本技能库。
@@ -102,7 +116,7 @@ utils/ast(原语) → core(引擎·账户) → factor·signals(评估硬件) →
 export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
 "$PY" ft2-backtest/references/backtest_templates.py     # $PY=<本机 py314 绝对路径>
 "$PY" ft2-factor/references/factor_search.py
-"$PY" notebook-report/references/template_report.py
+"$PY" ft2-notebook-report/references/template_report.py
 ```
 
 ```bat
@@ -140,3 +154,4 @@ _2026-10-08 MCTS v3 建成转正（AST v4 原生、组件可替换；v2 转维�
 _2026-10-08 跨机同步规约：VerySync 只同步维护源、`~/.workbuddy/skills/` 不可跨机的残留清单 · 模板脚本调用改三 shell 写法并去掉解释器硬编码 · 新增 `SYNC_AUDIT.md` 与 `check_env.py`_
 _2026-10-16 自 CodeBuddy 旧记忆层迁移回灌：ft2-backtest 补「期货手续费漏乘乘数」坑 #13 与「两档费率口径」§1.1_
 _2026-10-21 factor v61 建成（AST v4 原生评估硬件层，配套 GP v53 / MCTS v3 主力栈；v6 转维护）—— ft2-factor §一/§二/§六 与参考模板改 v61 入口 `make_evaluator`，ft2 / ft2-backtest 与版本表同步_
+_2026-12-10 技能命名统一：`notebook-report` → `ft2-notebook-report`（全部技能统一 `ft2-` 前缀）；补充命名规范、跨工具状态与版本表订正（factor v61）_

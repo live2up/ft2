@@ -1,10 +1,10 @@
 ---
 name: ft2
-description: ft2 量化框架导航层——判断该用哪个 ft2 子技能与模块。当用户提到 ft2、做回测/因子/信号/报告/搜索任一环节、或需求模糊需要路由时先加载本技能。含模块索引、版本状态（主线/冻结/归档）、通用铁律与环境坑。
+description: ft2 —— 量化框架导航层：判断该用哪个 ft2 子技能与模块。当用户提到 ft2、做回测/因子/信号/报告/搜索任一环节、或需求模糊需要路由时先加载本技能。含模块索引、版本状态（主线/维护/冻结/归档）、通用铁律与环境坑。
 agent_created: true
 ---
 
-# ft2 导航层
+# ft2 — 量化框架导航层
 
 **定位**：路由，不是百科。判断任务该派给哪个子技能 / 读哪份官方 AI.md，并承接跨模块通用约定。
 拿到具体任务后**转对应子技能**，不要在这里塞 API 细节。
@@ -18,7 +18,7 @@ agent_created: true
 | 任务 | 用哪个 skill | 深入读 |
 |---|---|---|
 | 回测 / 账户分析 / 基准对比 / Walk-Forward | **`ft2-backtest`** | `core/AI.md` |
-| 出 HTML 报告 / 图表 / 表格美化 | **`notebook-report`** | `notebook/AI.md` |
+| 出 HTML 报告 / 图表 / 表格美化 | **`ft2-notebook-report`** | `notebook/AI.md` |
 | 因子挖掘 / 特征探索 / 适应度 | **`ft2-factor`** | `factor/AI.md` |
 | **GP v53 / MCTS v3 搜索（主力，均 ast v4 原生）** | **`ft2-factor`** | `utils/gp/v53/__init__.py` · `utils/mcts/v3/__init__.py`（头注释即手册）· `utils/mcts/mcts架构.md` |
 | 择时信号 / 表达式 DSL / 市场宽度 | **`ft2-backtest`**（§三·路径 D 回测入口） | `signals/AI.md`（**v5 主线**，v4 已冻结） |
@@ -43,15 +43,15 @@ utils/ast(IR + 原语) → core(引擎·账户) → factor·signals(评估硬件
 | 模块 | 主线 | 维护 | 冻结 | 归档 |
 |---|---|---|---|---|
 | core | **v3.3** | — | — | — |
-| factor | **v6** | — | v5 | v4、v3（均归档 2026-08-25） |
+| factor | **v61** | v6 | v5（含 v5/llm，已删除） | v4、v3（均归档 2026-08-25） |
 | signals | **v5** | — | v4（兼容重导出壳，仅供历史检验） | v3（2026-09-10 已删） |
 | notebook | **v2.3** | — | — | — |
-| **utils/ast** | **v4** | v3 | v2（**含注释，勿动**） | — |
-| **utils/gp** | **v53** | v52b | v51（绑 ast v2）、v5、v6(AURORA，另一种算法) | — |
-| utils/mcts | **v3** | v2 | v1 | — |
+| **utils/ast** | **v4** | v3 | — | v2（2026-10-21 已删） |
+| **utils/gp** | **v53** | v52b | — | v5·v51·v6（2026-10-21 已删）、v52（2026-10-29 退役） |
+| utils/mcts | **v3** | — | — | v1·v2（2026-10-21 已删） |
 
-> **新探索一律走 v6 评估硬件 + `utils/gp/v53` + `utils/mcts/v3`（主力，均 ast v4 原生）**。
-> v52b / mcts v2 转维护（对照基线 / 回退路径）；v51 及以下仅供复现历史成果。
+> **新探索一律走 v61 评估硬件 + `utils/gp/v53` + `utils/mcts/v3`（主力，均 ast v4 原生）**。
+> v52b 转维护（对照基线 / 回退路径）；v51 及以下与 mcts v2/v1 已删除或退役，仅供历史参考。
 
 ---
 
@@ -119,7 +119,7 @@ utils/ast(IR + 原语) → core(引擎·账户) → factor·signals(评估硬件
 |---|:-:|---|
 | `ft2` | ✅ | 本文件（导航 + 通用约定） |
 | `ft2-backtest` | ✅ | 四条回测路径（含 SigEngine）+ AccountAnalyzer + to_notebook |
-| `notebook-report` | ✅ | Notebook v2.3 API + 章节模板 + 图表索引 |
-| `ft2-factor` | ✅ | v6 评估硬件 + GP v53 / MCTS v3（均 ast v4 原生）+ 契约3/7 + 严谨性检验 |
+| `ft2-notebook-report` | ✅ | Notebook v2.3 API + 章节模板 + 图表索引 |
+| `ft2-factor` | ✅ | v61 评估硬件 + GP v53 / MCTS v3（均 ast v4 原生）+ 契约3/7 + 严谨性检验 |
 | `ft2-signals` | 待建 | 择时信号 DSL（**signals.v5 已是实际主力**；当前回测入口挂在 `ft2-backtest` §三·路径 D） |
 | `ft2-pms` | 待建 | 组合管理（暂不在主线） |

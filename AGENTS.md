@@ -143,8 +143,10 @@
 |---|---|
 | `skills/ft2/` | **导航层，优先**：判断该用哪个子技能 / 读哪份 AI.md |
 | `skills/ft2-backtest/` | 回测/账户分析/Walk-Forward，含三条路径选型 + 19 指标表 |
-| `skills/ft2-factor/` | 因子探索/GP v53（v52b 转维护）/MCTS v2，含契约3 两段式与实测坑 |
-| `skills/notebook-report/` | HTML 报告生成，含三类章节模板 |
+| `skills/ft2-factor/` | 因子探索/GP v53（v52b 转维护）/MCTS v3，含契约3 两段式与实测坑 |
+| `skills/ft2-notebook-report/` | HTML 报告生成，含三类章节模板 |
+
+**命名规范**：目录名 = SKILL.md `name`，所有 ft2 技能统一 `ft2-` 前缀（`ft2` 为导航根，其余 `ft2-<模块>`）。
 
 **双份结构**：`ft2/skills/` 是**维护源**（随本仓库提交），`~/.workbuddy/skills/ft2*` 是**生效副本**（WorkBuddy 只从这里加载）。改完维护源需同步到用户级，命令见 `skills/README.md`。
 

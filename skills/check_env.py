@@ -25,7 +25,8 @@ FT2_ROOT = next((p for p in filter(None, CANDIDATES)
 QUANT_HOME_DIR = os.path.dirname(FT2_ROOT) if FT2_ROOT else None
 SRC = os.path.join(FT2_ROOT or '', 'skills')
 DST = os.path.join(os.path.expanduser('~'), '.workbuddy', 'skills')
-SKILLS = ['ft2', 'ft2-backtest', 'ft2-factor', 'notebook-report']
+# [调整] 2026-12-10 技能命名统一：notebook-report → ft2-notebook-report
+SKILLS = ['ft2', 'ft2-backtest', 'ft2-factor', 'ft2-notebook-report']
 MODULES = ['core', 'factor', 'signals', 'notebook', 'utils']
 
 ok = []      # 通过项

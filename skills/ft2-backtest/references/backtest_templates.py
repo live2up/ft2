@@ -2,7 +2,7 @@
 """
 ft2-backtest 参考模板 — 可跑骨架（自包含，合成数据）
 =========================================================
-来源: skill ft2-backtest | 基于 ft2 core v3.0 / factor v6
+来源: skill ft2-backtest | 基于 ft2 core v3.3
 用法: 复制需要的模板 → 换真实数据 → 跑 → 拿 analyzer + HTML 报告
 
 运行:
