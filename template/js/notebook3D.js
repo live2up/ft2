@@ -169,24 +169,31 @@
  *   合并: 已有 `axisPointer` 声明（如 nb.pyecharts(Grid) 的 `type:'cross'`/`show:false`）做浅合并保留，
  *         不再被整体替换；xAxis.data 对象型 `{value:...}` 与 Date 归一化后比较，NaN 按 Object.is 处理。
  *
+ * v2.11 — 2026-12-11（图表交互状态保留）
+ *   新增: captureChartUiState / applyChartUiState + useChart 内 uiState ref
+ *         —— 在每次 notMerge 重建/重建实例前快照 legend.selected、legend.scrollDataIndex、
+ *            dataZoom.start/end，重建后回填；点 %/log/⇄、拖滚动轴、切配色都不再清空品种选择。
+ *   保持: updateChart 仍用 setOption(..., true)，避免 dataZoom 等组件残留；状态由显式回填保留。
+ *   边界: 状态只活在组件生命周期内，页面刷新/组件卸载后重置；不写 localStorage。
+ *
  * v2.0 — 2026-05-17
  *   新增: 滚动轴(line/area/bar/kline)、全屏(五个组件)
  *   重构: float → flex 统一布局
  *   优化: 全局ESC、updateChart不合并、滚动轴切换不重建
  *
  * ═══════════════════════════════════════════════════════════════════════════
- * 分区索引（行号按 v2.10 定稿；增删代码后请顺手更新本表，勿让其腐烂）
+ * 分区索引（行号按 v2.11 定稿；增删代码后请顺手更新本表，勿让其腐烂）
  * ═══════════════════════════════════════════════════════════════════════════
  * | 分区     | 行号      | 内容                                                          |
  * |----------|-----------|---------------------------------------------------------------|
- * | 第零部分 | 194-786   | 规则与纯函数层：共享件/配色/数据纯函数/CHART_AXIS_RULES/识别/合并 |
- * | 第一部分 | 787-1134  | Composable：useChart/useFullscreen/按钮工厂/ChartToolbar/ChartFrame |
- * | 第二部分 | 1135-2228 | 图表组件：Generic/Pie/Heatmap/Stacked/Perf/Grid/ChartRenderer  |
- * | 第三部分 | 2229-2363 | CellRenderer（单元格分发）                                     |
- * | 第四部分 | 2364-2425 | ColorPicker                                                    |
- * | 第五部分 | 2426-2559 | TocMenu（目录 + 全页截图）                                     |
- * | 第六部分 | 2560-2576 | Toast                                                          |
- * | 第七部分 | 2577-2653 | createNotebookApp（入口）+ module.exports                      |
+ * | 第零部分 | 201-835   | 规则与纯函数层：共享件/配色/数据纯函数/CHART_AXIS_RULES/识别/合并 |
+ * | 第一部分 | 836-1209  | Composable：useChart/useFullscreen/按钮工厂/ChartToolbar/ChartFrame |
+ * | 第二部分 | 1210-2303 | 图表组件：Generic/Pie/Heatmap/Stacked/Perf/Grid/ChartRenderer  |
+ * | 第三部分 | 2304-2438 | CellRenderer（单元格分发）                                     |
+ * | 第四部分 | 2439-2500 | ColorPicker                                                    |
+ * | 第五部分 | 2501-2634 | TocMenu（目录 + 全页截图）                                     |
+ * | 第六部分 | 2635-2651 | Toast                                                          |
+ * | 第七部分 | 2652-2730 | createNotebookApp（入口）+ module.exports                      |
  * ═══════════════════════════════════════════════════════════════════════════
  */
 
@@ -398,6 +405,48 @@ function readSliderZoom(instance) {
     const zoom = list.find(z => z.type === 'slider') || list[0];
     if (!zoom) return null;
     return { start: (zoom.start === undefined ? 0 : zoom.start), end: (zoom.end === undefined ? 100 : zoom.end) };
+}
+
+// [新增] 2026-12-11 图表交互状态快照：legend 选中/翻页 + 滚动轴位置
+//   背景：updateChart 使用 setOption(..., true) 全量重建，legend.selected /
+//   scrollDataIndex 只存在 ECharts 实例里，不在 option 中；重建后会被重置成全部显示。
+//   这里只负责"读实例状态 / 回填 option"，具体保存在 useChart 的 ref 中。
+function captureChartUiState(instance) {
+    if (!instance) return null;
+    const opt = instance.getOption() || {};
+    const legends = Array.isArray(opt.legend) ? opt.legend : (opt.legend ? [opt.legend] : []);
+    return {
+        legends: legends.map(leg => ({
+            selected: { ...((leg && leg.selected) || {}) },
+            scrollDataIndex: (leg && leg.scrollDataIndex !== undefined) ? leg.scrollDataIndex : 0
+        })),
+        // [复用] readSliderZoom：首图 / Grid / Perf 的 dataZoom 都使用同一组 start/end 语义
+        zoom: readSliderZoom(instance)
+    };
+}
+
+// [新增] 2026-12-11 把快照回填到重建后的 option；不创建 option 中不存在的 legend/dataZoom，
+//   以免影响本来没有这些组件的图表（heatmap 等）。
+function applyChartUiState(option, state) {
+    if (!option || !state) return option;
+    const legends = Array.isArray(option.legend) ? option.legend : (option.legend ? [option.legend] : []);
+    if (legends.length && Array.isArray(state.legends)) {
+        legends.forEach((leg, i) => {
+            const saved = state.legends[i];
+            if (!leg || !saved) return;
+            // 用户交互状态优先于 buildOption 的默认 selected（如 PerfChart 的“超额”默认隐藏）
+            leg.selected = { ...(leg.selected || {}), ...(saved.selected || {}) };
+            leg.scrollDataIndex = saved.scrollDataIndex;
+        });
+    }
+    if (Array.isArray(option.dataZoom) && option.dataZoom.length && state.zoom) {
+        option.dataZoom.forEach(z => {
+            if (!z || typeof z !== 'object') return;
+            z.start = state.zoom.start;
+            z.end = state.zoom.end;
+        });
+    }
+    return option;
 }
 
 // ---- PerfChart 原子函数（自组件 setup 迁出，逻辑不变）----
@@ -799,6 +848,22 @@ function useChart(props, chartOptions = {}) {
     const isRawMode = chartOptions.mode === 'raw';
     const onReady = chartOptions.onReady || null;
 
+    // [新增] 2026-12-11 交互状态保留（方案 B）：状态归 useChart 所有，
+    //   在每次重建/重建实例前从当前 ECharts 实例快照，再回填到新 option。
+    //   这样点 %/log/⇄、拖滚动轴、切配色都不会把 legend 选择/翻页/缩放位置清掉。
+    //   状态只活到组件卸载/页面刷新，不写 localStorage。
+    const uiState = ref({ legends: [], zoom: null });
+    const syncUiState = (instance) => {
+        const captured = captureChartUiState(instance);
+        if (!captured) return;
+        uiState.value = {
+            // legend 数量意外为 0 时保留旧值，避免 ⇄ 关闭等暂时无 legend 的路径丢失状态
+            legends: captured.legends.length ? captured.legends : uiState.value.legends,
+            // dataZoom 暂时不存在时保留旧值，用于 ⇄ 关闭再打开时恢复上次位置
+            zoom: captured.zoom || uiState.value.zoom
+        };
+    };
+
     // [重构] 2026-07-22 删除 getColorsLocal 空转发，直接调用模块级 getColors
 
     const extractData = (charts) => {
@@ -856,16 +921,26 @@ function useChart(props, chartOptions = {}) {
 
     const initChart = () => {
         if (!chartRef.value || !props.cell.content?.charts) return;
+        // [修复] 2026-12-11 先快照旧实例状态，再构建 option、最后 dispose：
+        //   PerfChart 的 buildOption 会用 getInst() 读取旧实例的 legend/dataZoom，
+        //   提前 dispose 会让它在切配色重建时读到空值。
+        if (chartInstance) syncUiState(chartInstance);
+        const option = getChartOption();
+        applyChartUiState(option, uiState.value);
         if (chartInstance) chartInstance.dispose();
         chartInstance = echarts.init(chartRef.value);
-        chartInstance.setOption(getChartOption());
+        chartInstance.setOption(option);
         if (onReady) onReady(chartInstance);
     };
 
     // [优化] 2026-05-17 不合并,避免dataZoom等组件残留
+    // [修复] 2026-12-11 全量重建前先快照交互状态，重建后回填；保留 notMerge 避免组件残留
     const updateChart = () => {
         if (!chartInstance) return;
-        chartInstance.setOption(getChartOption(), true);
+        syncUiState(chartInstance);
+        const option = getChartOption();
+        applyChartUiState(option, uiState.value);
+        chartInstance.setOption(option, true);
     };
 
     watch(() => props.cell.content?.charts, () => {
@@ -2649,5 +2724,7 @@ if (typeof module !== 'undefined' && module.exports) {
         // [新增] 2026-11-19 类型识别（族判定 / 单系列类型兜底 / 形状护栏），供 node 侧单测对拍
         resolveChartFamily, resolveSeriesType, checkSeriesShape,
         // [新增] 2026-11-19 声明合并（S1-b），供 node 侧单测对拍
-        composeOption, deepAssign, applyDefaults, deepClone, isAutoLegend, buildOptionDefaults };
+        composeOption, deepAssign, applyDefaults, deepClone, isAutoLegend, buildOptionDefaults,
+        // [新增] 2026-12-11 交互状态快照/回填（供 node 侧对拍）
+        captureChartUiState, applyChartUiState };
 }
