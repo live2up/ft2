@@ -725,21 +725,24 @@ class _OrderMixin:
     def _get_lot_size(self, symbol: str) -> float:
         """根据品种类型返回默认交易单位（[去重] 2026-09-19：两账户副本逐字相同，上提共享）。
 
-        fee_config.lot_size 显式配置优先，否则自动识别：
-            stock/etf → 100（整手）
-            index     → 1（无约束）
-            future    → 1（1 手 = 1 张）
-            其他       → 0.1（保留一位小数）
+        [调整] 2026-12-11 品种识别优先于全局 lot_size：
+            index/future → 1（指数/期货没有“每手股数”概念，全局配置不得套用）
+            stock/etf    → 100（整手），或 fee_config.lot_size 显式覆盖
+            其他         → fee_config.lot_size，否则 0.1（保留一位小数）
+
+        为什么调整：fee_config['lot_size'] 原为最高优先，只要脚本设了 lot_size=100，
+        881/880 通达信指数（此前还落到 None）也会被按 100 股整手取整，最小下单额
+        约等于 100×指数点位，指数池回测被卡死；指数/期货必须恒为 1。
         """
+        sec_type = classify_symbol(symbol)
+        # [修复] 2026-12-11 指数/期货先于全局 lot_size 返回 1：
+        #   指数无“每手”语义，期货走合约乘数（手数），二者都不该被股票整手配置污染。
+        if sec_type in ('index', 'future'):
+            return 1
         if self.fee_config.get('lot_size') is not None:
             return self.fee_config['lot_size']
-        sec_type = classify_symbol(symbol)
         if sec_type in ('stock', 'etf'):
             return 100
-        if sec_type == 'index':
-            return 1
-        if sec_type == 'future':    # [新增] 2026-08-04 期货 1 手 = 1 张
-            return 1
         return 0.1
 
     # [删除] 2026-09-21 `register_contract()`（account 层运行时注册）—— 收口"运行时零注册"：

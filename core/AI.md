@@ -176,7 +176,8 @@ def on_bar(self, context, bars):
 - 费用：`Engine(fee_config={...})` 构造期传入，full/fast 共享同一费源；**默认零费**（commission_rate=0, stamp_tax_rate=0, min_commission=0）
 - **费率稀疏覆盖**：`DEFAULT_FEE_CONFIG` + `_normalize_fee_config()` —— 不传 = 零费基线；给多少算多少、
   缺失键补默认、`{**}` 断外部引用。**不做键白名单**（拼错的键静默走默认，配置后请自行核对数字）
-- 交易单位 `_get_lot_size`（`_OrderMixin` 单点共享）：stock/etf→100，index/future→1，其他→0.1；`fee_config['lot_size']` 显式配置优先
+- 交易单位 `_get_lot_size`（`_OrderMixin` 单点共享）：stock/etf→100，index/future→1（**优先于 `fee_config['lot_size']`，全局整手配置不覆盖指数/期货**），其他→`fee_config['lot_size']` 或 0.1
+- 品种识别：`symbol_classifier.py` = 特殊代码表（`SYMBOL_TYPE_MAP`，精确覆盖、最高优先）+ 有序正则表（`SYMBOL_RULES`，fullmatch 先命中先返回）；通达信 880/881/999999 判 `index`，可用 `explain_symbol()` 查看命中来源
 - `TradeRecord.note`：仅 full 模式，追溯每笔交易触发原因
 - 重名注意：`get_account()['available']` 是**快照值**，与内部实时 `_get_available_cash()` 不同（见 §2.1）
 

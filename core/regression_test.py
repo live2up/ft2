@@ -16,6 +16,10 @@ utils/ast、utils/gp、utils/search）。随"sizing nav 口径统一"修复（P1
       内部基准，对外查询语义（滞后 ≥1 bar 的快照反查）必须原样保留。
   G3  空仓首笔 percent 下单不受影响 —— 空仓时实时 nav == balance ==
       旧快照 nav，两模式本就一致（回归保护：修复不得改变首笔建仓）。
+  G4  品种分类 golden —— 有序正则表 + 特殊代码表；[新增] 2026-12-11 锁定
+      880/881 通达信指数识别，并固化 110xxx/128xxx 仍判 etf 的历史口径。
+  G5  指数/期货交易单位恒 1 —— [修复] 2026-12-11 全局 lot_size=100 不再
+      套到指数上（此前 881/880 被按股票 100 股整手，指数池回测被卡死）。
 
 运行：python core/regression_test.py（纯 assert，无 pytest 依赖；全绿打印 PASS）
 """
@@ -47,7 +51,8 @@ import numpy as np
 
 from core.engine import Engine
 from core.storage import context
-from core.account import OrderSide, PositionEffect, PositionSide
+from core.account import AccountManager, OrderSide, PositionEffect, PositionSide
+from core.symbol_classifier import classify_symbol, explain_symbol
 
 FEE = {'commission_rate': 0.0003, 'stamp_tax_rate': 0.001, 'min_commission': 5.0}
 
@@ -1011,12 +1016,79 @@ def test_collect_metrics_exception_leaves_trace():
 
 
 # ────────────────────────────────────────────────────────────────────────
+# [新增] 2026-12-11 G4/G5：品种分类 golden + 指数交易单位
+# ────────────────────────────────────────────────────────────────────────
+
+def test_symbol_rules_golden():
+    """G4：有序正则表 + 特殊代码表 golden（含 880/881 通达信指数）"""
+    golden = {
+        # 本次新增：通达信 880 板块 / 881 研究行业（.SH 挂牌或裸码）
+        '881001.SH': 'index',
+        '880301.SH': 'index',
+        '881001': 'index',
+        '880001': 'index',
+        '999999.SH': 'index',
+        # 既有指数
+        '801010.SI': 'index',
+        '000300.CSI': 'index',
+        '000300.SH': 'index',
+        '399317.SZ': 'index',
+        '000001.SH': 'index',
+        # 个股 / ETF / 期货
+        '000001.SZ': 'stock',
+        '600000.SH': 'stock',
+        '300750.SZ': 'stock',
+        '002594.SZ': 'stock',
+        '510050.SH': 'etf',
+        '159915.SZ': 'etf',
+        # 历史口径：1 段含沪深可转债，仍判 etf（本次刻意不动）
+        '110059.SH': 'etf',
+        '128001.SZ': 'etf',
+        'RB2510.SHF': 'future',
+        'IF2609.CFE': 'future',
+        # 反例
+        '881001.SZ': None,
+        '999999.SZ': None,
+        'ABC.SH': None,
+        '': None,
+    }
+    for code, expect in golden.items():
+        got = classify_symbol(code)
+        assert got == expect, f'{code!r}: 期望 {expect!r}，实得 {got!r}'
+
+    # 特殊表优先于正则（000300.SH 同时可被 sh_index_000 命中）
+    hit = explain_symbol('000300.SH')
+    assert hit is not None and hit[1] == 'exact:000300.SH', hit
+    # 新增规则可解释
+    assert explain_symbol('881001.SH')[1] == 'rule:tdx_index_88'
+    # 未知代码无命中
+    assert explain_symbol('ZZ9999.SH') is None
+
+
+def test_symbol_lot_size_index():
+    """G5：指数/期货交易单位恒 1，不受全局 lot_size=100 影响"""
+    acct = AccountManager(init_cash=1e6, fee_config={'lot_size': 100})
+    assert acct._get_lot_size('881001.SH') == 1
+    assert acct._get_lot_size('880301.SH') == 1
+    assert acct._get_lot_size('000300.SH') == 1
+    assert acct._get_lot_size('000001.SZ') == 100
+    assert acct._get_lot_size('510050.SH') == 100
+
+    acct2 = AccountManager(init_cash=1e6)
+    assert acct2._get_lot_size('881001.SH') == 1
+    assert acct2._get_lot_size('000001.SZ') == 100
+    assert acct2._get_lot_size('ZZ9999.SH') == 0.1
+
+
+# ────────────────────────────────────────────────────────────────────────
 
 def main():
     cases = [('G3+G1 小场景 sizing parity', test_sizing_parity_small),
              ('G1 多品种轮动 NAV parity', test_rotation_parity),
              ('G1 期货口径 sizing parity', test_futures_parity),
              ('G2 快照视图契约', test_snapshot_view_contract),
+             ('G4 品种分类 golden（含通达信 881/880）', test_symbol_rules_golden),
+             ('G5 指数交易单位恒 1', test_symbol_lot_size_index),
              ('T1 vector 基础净值', test_vector_basic_nav),
              ('T1 vector 费用扣减', test_vector_fee_deduction),
              ('T1 vector 显式调仓日', test_vector_rebalance_dates_explicit),

@@ -1,6 +1,6 @@
 # symbol_classifier.py
 # 品种分类器（代码 → 品种类型）—— 数据系统 L1 原子核心层
-# Version: 2026-05-29
+# Version: 2026-12-11
 #
 # 定位：
 #   - 整个数据系统中唯一负责"代码 → 品种类型"映射的模块
@@ -9,14 +9,31 @@
 #
 # 使用方式：
 #   from symbol_classifier import classify_symbol, classify_symbols, SYMBOL_TYPE_MAP
+#   from symbol_classifier import explain_symbol      # 排障：为什么识别成这个类型
 #
-# 识别优先级：
-#   1. 后缀规则（.SI/.SL/.SWI/.TI/.CSI → index，.BJ → stock）
-#   2. SYMBOL_TYPE_MAP 精确映射（内置边界指数 + 用户自定义）
-#   3. 数字规则（.SH/.SZ：5/1开头 → etf，000开头 → index，399开头 → index）
-#   4. 无法识别 → None
+# 识别优先级（[重构] 2026-12-11：两层识别，特殊表优先）：
+#   1. SYMBOL_TYPE_MAP 精确覆盖（最高优先：单只代码的例外 / 强制指定）
+#   2. SYMBOL_RULES 有序正则表（fullmatch 整串匹配，先命中先返回）
+#   3. 无法识别 → None
+#
+# 新增品种 SOP（[新增] 2026-12-11）：
+#   1. 段级差异 → 在 SYMBOL_RULES 加一条 SymbolRule（id 唯一、note 写依据来源）；
+#      单只例外 / 强制覆盖 → 在 SYMBOL_TYPE_MAP 加一行（key 大写、带后缀）。
+#   2. 具体段（88xxxx / 999999 等）必须排在通用数字段（6 / 0 / 2 / 3、5 / 1）之前；
+#   3. 在 core/regression_test.py 的 golden 表加 1 正例 + 1 反例；
+#   4. 涉及交易单位 / 数据路由时，同步 core/account.py::_get_lot_size，
+#      并参照 d2/mytdx（外部仓库，只读，不改）；
+#   5. 特殊表保持精简（≤ ~20 条）：超了说明缺一条正则段，应补规则而不是堆列表。
+#
+# [重构] 2026-12-11 为什么改成正则表 + 特殊表：
+#   原实现 = 后缀表 + 精确 map + 函数体内 if/elif，优先级靠书写顺序隐含，
+#   每加一个代码段都要改函数体；880/881 通达信指数因此落到 None（现货 + lot 0.1、
+#   futures 型不认合约）。改为"特殊表优先 + 有序正则表"后，段级差异只加一行规则，
+#   单只例外只加一行 map，识别过程可用 explain_symbol() 解释。
 
-from typing import Dict, List, Optional
+import re
+from dataclasses import dataclass
+from typing import Dict, List, NamedTuple, Optional, Tuple
 
 
 # =============================================================================
@@ -31,35 +48,61 @@ SEC_TYPE_UNKNOWN = None
 
 
 # =============================================================================
-# 代码后缀 → 品种类型映射规则
+# 有序正则规则表（[重构] 2026-12-11：替代原"后缀表 + 函数内 if/elif"）
 # =============================================================================
 
-SYMBOL_TYPE_RULES: List[Dict] = [
-    {'suffix': '.SI', 'type': 'index'},
-    {'suffix': '.SL', 'type': 'index'},
-    {'suffix': '.SWI', 'type': 'index'},
-    {'suffix': '.TI', 'type': 'index'},
-    {'suffix': '.CSI', 'type': 'index'},
-    {'suffix': '.BJ', 'type': 'stock'},
-    # [新增] 2026-08-04 期货交易所后缀：
-    #   .SHF 上期所(螺纹RB/沪铜CU)  .DCE 大商所(铁矿I/豆粕M)
-    #   .ZCE 郑商所(郑棉CF/PTA)     .CFE 中金所(IF/IH/IC/IM)
-    #   .INE 上海能源中心(原油SC/20号胶NR)
-    {'suffix': '.SHF', 'type': 'future'},
-    {'suffix': '.DCE', 'type': 'future'},
-    {'suffix': '.ZCE', 'type': 'future'},
-    {'suffix': '.CFE', 'type': 'future'},
-    {'suffix': '.INE', 'type': 'future'},
-]
+@dataclass(frozen=True)
+class SymbolRule:
+    """代码段识别规则（有序表；fullmatch 整串匹配，先命中先返回）
+
+    Args:
+        id: 稳定标识（explain/排障/去重用，勿随意改名）
+        pattern: 模块导入时一次编译的正则
+        sec_type: 命中的品种类型（必须属于 _VALID_TYPES）
+        note: 规则含义 + 依据来源（官方代码段 / 实测 / mytdx 对齐）
+    """
+    id: str
+    pattern: re.Pattern
+    sec_type: str
+    note: str
+
+
+SYMBOL_RULES: Tuple[SymbolRule, ...] = (
+    # ① 后缀族（与数据源约定绑定）
+    SymbolRule('sw_csi_suffix', re.compile(r'.*\.(?:SI|SL|SWI|TI|CSI)$'), 'index',
+               '申万/中证系指数后缀（.CSI 走 mytdx EX 62 线）'),
+    SymbolRule('future_exchange_suffix', re.compile(r'.*\.(?:SHF|DCE|ZCE|CFE|INE)$'),
+               'future', '期货交易所后缀（上期/大商/郑商/中金/能源中心）'),
+    SymbolRule('bj_stock', re.compile(r'.*\.BJ$'), 'stock', '北交所个股'),
+    # ② 通达信指数段（[新增] 2026-12-11）
+    #    880xxx 板块指数 / 881xxx 研究行业（一~三级），以 .SH 挂牌或裸码传入；
+    #    mytdx 侧以 code.startswith("88") + mkt=1 判 index（api/symbols.py::is_index），
+    #    ft2 此前无此段 → None（现货 + lot 0.1、futures 型不认合约）。
+    SymbolRule('tdx_index_88', re.compile(r'88\d{4}(?:\.SH)?'), 'index',
+               '通达信 880/881 指数；对齐 mytdx api/symbols.py::is_index 的 "88" 前缀'),
+    SymbolRule('tdx_index_999999', re.compile(r'999999(?:\.SH)?'), 'index',
+               '通达信自有上证指数码；mytdx is_index 已认'),
+    # ③ 沪深数字段（锚定后缀：000001.SH 是上证指数，000001.SZ 是平安银行）
+    SymbolRule('sh_index_000', re.compile(r'000\d{3}\.SH'), 'index', '沪市 000xxx 指数'),
+    SymbolRule('sz_index_399', re.compile(r'399\d{3}\.(?:SH|SZ)'), 'index', '深市 399xxx 指数'),
+    SymbolRule('fund_etf_51', re.compile(r'[51]\d{5}\.(?:SH|SZ)'), 'etf',
+               'ETF/场内基金；1 段同时覆盖沪深可转债（历史口径，勿顺手改债类型）'),
+    SymbolRule('sh_stock_6', re.compile(r'6\d{5}\.SH'), 'stock', '沪市 A 股'),
+    SymbolRule('sz_stock_023', re.compile(r'[023]\d{5}\.SZ'), 'stock', '深市 A 股'),
+)
+
+# [兼容] 2026-12-11 旧名保留为别名：外部脚本仍可 import，避免 ImportError。
+#   注意结构已从 list[dict]（suffix/type）变为 tuple[SymbolRule]，直接读键的老代码需同步。
+SYMBOL_TYPE_RULES = SYMBOL_RULES
 
 
 # =============================================================================
-# 强制代码类型映射（用于 classify_symbol() 规则无法识别的边界代码）
+# 特殊代码表（精确覆盖，[调整] 2026-12-11：优先于正则规则，不再只是兜底）
 # =============================================================================
 
 SYMBOL_TYPE_MAP: Dict[str, str] = {
-    # 规则已自动覆盖所有 000.SH（上证指数）、399.SH/SZ（深证指数）
-    # 以下仅保留少数核心指数作为参考标记，识别走规则不依赖此映射：
+    # 命中即返回，可强制覆盖正则判定（单只例外 / 数据源口径特殊 / 临时指定）。
+    # key 必须大写、带后缀；本表保持精简，段级规则请加到 SYMBOL_RULES。
     '000300.SH': 'index',   # 沪深300
     '000688.SH': 'index',   # 科创50
     '000905.SH': 'index',   # 中证500
@@ -69,6 +112,40 @@ SYMBOL_TYPE_MAP: Dict[str, str] = {
 }
 
 
+class SymbolHit(NamedTuple):
+    """explain_symbol() 的命中结果（可按下标或属性访问）"""
+    sec_type: str
+    source: str      # 'exact:<code>' 或 'rule:<id>'
+    note: str
+
+
+# =============================================================================
+# 导入期自检（[新增] 2026-12-11：规则表是配置，写错必须立刻报错，不静默）
+# =============================================================================
+
+_VALID_TYPES = (SEC_TYPE_INDEX, SEC_TYPE_STOCK, SEC_TYPE_ETF, SEC_TYPE_FUTURE)
+
+
+def _validate_tables() -> None:
+    """校验规则 id 唯一、类型合法、note 非空、特殊表 key 大写"""
+    ids = [rule.id for rule in SYMBOL_RULES]
+    if len(ids) != len(set(ids)):
+        raise ValueError(f'SYMBOL_RULES 存在重复 id: {ids}')
+    for rule in SYMBOL_RULES:
+        if rule.sec_type not in _VALID_TYPES:
+            raise ValueError(f'规则 {rule.id} 类型非法: {rule.sec_type!r}')
+        if not rule.note:
+            raise ValueError(f'规则 {rule.id} 缺少 note（必须写依据来源）')
+    for code, sec_type in SYMBOL_TYPE_MAP.items():
+        if code != code.upper().strip():
+            raise ValueError(f'SYMBOL_TYPE_MAP key 必须大写去空格: {code!r}')
+        if sec_type not in _VALID_TYPES:
+            raise ValueError(f'SYMBOL_TYPE_MAP[{code!r}] 类型非法: {sec_type!r}')
+
+
+_validate_tables()
+
+
 # =============================================================================
 # 缓存
 # =============================================================================
@@ -76,27 +153,39 @@ SYMBOL_TYPE_MAP: Dict[str, str] = {
 _classify_cache: Dict[str, Optional[str]] = {}
 
 
+def _match_symbol(symbol_std: str) -> Optional[SymbolHit]:
+    """按优先级匹配已规范化代码（不做缓存；classify/explain 共用同一判定源）"""
+    # ① 特殊代码表：精确命中即返回（最高优先，可强制覆盖正则判定）
+    if symbol_std in SYMBOL_TYPE_MAP:
+        return SymbolHit(SYMBOL_TYPE_MAP[symbol_std], f'exact:{symbol_std}',
+                         '特殊代码表精确覆盖')
+    # ② 有序正则表：fullmatch 整串匹配，先命中先返回
+    for rule in SYMBOL_RULES:
+        if rule.pattern.fullmatch(symbol_std):
+            return SymbolHit(rule.sec_type, f'rule:{rule.id}', rule.note)
+    # ③ 无法识别
+    return None
+
+
 def classify_symbol(symbol: str) -> Optional[str]:
     """
     识别单个代码的品种类型
 
     规则（按优先级）：
-      1. .SI/.SL/.SWI/.TI/.CSI → index
-      2. .BJ → stock
-      3. SYMBOL_TYPE_MAP 强制映射查表（内置边界指数 + 用户自定义）
-      4. .SH/.SZ 数字规则：
-         - 以 5/1 开头 → etf（ETF 编码规则）
-         - 以 000 开头 → index（上证指数编码规则）
-         - 以 399 开头 → index（深交所指数编码规则）
-         - .SH 以 6 开头 → stock（上交所股票编码规则）
-         - .SZ 以 0/2/3 开头（非399） → stock（深交所股票编码规则）
-      5. 仍无法识别 → None
+      1. SYMBOL_TYPE_MAP 精确覆盖（最高优先）
+      2. SYMBOL_RULES 有序正则表（fullmatch，先命中先返回）：
+         - 后缀：.SI/.SL/.SWI/.TI/.CSI → index；期货交易所后缀 → future；.BJ → stock
+         - 通达信指数：88xxxx（880 板块 / 881 研究行业）、999999 → index
+         - 沪深数字段（均锚定后缀）：
+             000xxx.SH → index；399xxx.SH/SZ → index
+             [51]xxxxx.SH/SZ → etf；6xxxxx.SH → stock；[023]xxxxx.SZ → stock
+      3. 无法识别 → None
 
     Args:
-        symbol: 代码，如 '000001.SH', '399317.SZ', '511880.SH', '000300.CSI'
+        symbol: 代码，如 '000001.SH', '399317.SZ', '881001.SH', '000300.SI'
 
     Returns:
-        品种类型：'index' / 'stock' / 'etf' / None（无法识别）
+        品种类型：'index' / 'stock' / 'etf' / 'future' / None（无法识别）
     """
     if not symbol or not isinstance(symbol, str):
         return None
@@ -106,40 +195,21 @@ def classify_symbol(symbol: str) -> Optional[str]:
     if symbol_std in _classify_cache:
         return _classify_cache[symbol_std]
 
-    for rule in SYMBOL_TYPE_RULES:
-        if symbol_std.endswith(rule['suffix']):
-            _classify_cache[symbol_std] = rule['type']
-            return rule['type']
+    hit = _match_symbol(symbol_std)
+    sec_type = hit.sec_type if hit else None
+    _classify_cache[symbol_std] = sec_type
+    return sec_type
 
-    if symbol_std in SYMBOL_TYPE_MAP:
-        _classify_cache[symbol_std] = SYMBOL_TYPE_MAP[symbol_std]
-        return SYMBOL_TYPE_MAP[symbol_std]
 
-    if symbol_std.endswith('.SH') or symbol_std.endswith('.SZ'):
-        import re
-        match = re.match(r'^(\d+)\.(SH|SZ)$', symbol_std)
-        if match:
-            code_num = match.group(1)
-            suffix = match.group(2)
-            first = code_num[0] if code_num else ''
-            if first in ('5', '1'):
-                _classify_cache[symbol_std] = 'etf'
-                return 'etf'
-            if suffix == 'SH' and code_num.startswith('000'):
-                _classify_cache[symbol_std] = 'index'
-                return 'index'
-            if code_num.startswith('399'):
-                _classify_cache[symbol_std] = 'index'
-                return 'index'
-            if suffix == 'SH' and first == '6':
-                _classify_cache[symbol_std] = 'stock'
-                return 'stock'
-            if suffix == 'SZ' and first in ('0', '2', '3'):
-                _classify_cache[symbol_std] = 'stock'
-                return 'stock'
+def explain_symbol(symbol: str) -> Optional[SymbolHit]:
+    """返回识别命中详情（排障用）：sec_type / source / note；未识别返回 None
 
-    _classify_cache[symbol_std] = None
-    return None
+    source 形如 'exact:000300.SH'（特殊表）或 'rule:tdx_index_88'（正则规则），
+    用于回答“这个代码为什么识别成 X / 为什么是 None”。
+    """
+    if not symbol or not isinstance(symbol, str):
+        return None
+    return _match_symbol(symbol.upper().strip())
 
 
 def classify_symbols(symbols: List[str]) -> Dict[str, List[str]]:
@@ -150,12 +220,15 @@ def classify_symbols(symbols: List[str]) -> Dict[str, List[str]]:
         symbols: 代码列表
 
     Returns:
-        {'index': [...], 'stock': [...], 'etf': [...], 'unknown': [...]}
+        {'index': [...], 'stock': [...], 'etf': [...], 'future': [...], 'unknown': [...]}
     """
     result: Dict[str, List[str]] = {
         'index': [],
         'stock': [],
         'etf': [],
+        # [修复] 2026-12-11 补 'future' 键：classify_symbol() 自 2026-08-04 起会返回
+        #   'future'，旧分组表无此键 → result[dtype] 直接 KeyError（潜伏崩溃）。
+        'future': [],
         'unknown': [],
     }
 
@@ -188,9 +261,13 @@ __all__ = [
     'SEC_TYPE_ETF',
     'SEC_TYPE_FUTURE',
     'SEC_TYPE_UNKNOWN',
-    'SYMBOL_TYPE_RULES',
+    'SymbolRule',
+    'SymbolHit',
+    'SYMBOL_RULES',
+    'SYMBOL_TYPE_RULES',   # 兼容别名
     'SYMBOL_TYPE_MAP',
     'classify_symbol',
     'classify_symbols',
+    'explain_symbol',
     'clear_classify_cache',
 ]
