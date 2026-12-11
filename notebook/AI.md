@@ -40,8 +40,7 @@ template/
     ├── echarts.min.js       # ECharts 库
     ├── vue.global.prod.js   # Vue3 运行时
     ├── marked.min.js        # Markdown 渲染
-    ├── snapdom.min.js       # 截图/导出辅助
-    └── tailwind4.browser.js # 样式工具类
+    └── snapdom.min.js       # 截图/导出辅助
 ```
 
 ---
