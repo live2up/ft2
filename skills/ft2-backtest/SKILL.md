@@ -239,7 +239,7 @@ analyzer = AccountAnalyzer(account=engine.account)
 analyzer = AccountAnalyzer(daily_assets={date(2024,1,2): 1e6, ...})
 ```
 
-### 6.2 指标全表（19 个，`@metric` 声明式）
+### 6.2 指标全表（`@metric` 声明式）
 
 | group | 指标 | 方法 | fmt |
 |---|---|---|---|
@@ -269,7 +269,7 @@ analyzer = AccountAnalyzer(daily_assets={date(2024,1,2): 1e6, ...})
 > 值是**负数**（-0.125 = -12.5%，2026-06-16 起改负号输出）。
 > 直接 `f"{analyzer.max_drawdown():.2%}"` 会 `TypeError: unsupported format string passed to tuple`。
 > 正确写法：`mdd = analyzer.max_drawdown(); mdd[0] if mdd else None`
-> （19 个指标里仅此一个是元组；`max_dd_duration()` 返回 `int` 无回撤时 0，
+> （所有指标里仅此一个是元组；`max_dd_duration()` 返回 `int` 无回撤时 0，
 > `max_dd_recovery()` 未恢复时为 `None`，其余全部 `float`）
 
 ```python
@@ -379,7 +379,7 @@ analyzer.to_notebook("策略 vs 基准")
 
 ---
 
-## 七、常见坑（Top 13）
+## 七、常见坑（Top 15）
 
 | # | 坑 | 正确做法 |
 |:-:|---|---|

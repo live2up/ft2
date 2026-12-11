@@ -2,19 +2,20 @@
 """ft-notebook 报告质检 —— 把"版面优雅"变成可执行检查。
 
 用法：
-    python check_report.py <report.html> [--scenario explore|backtest]
-    python check_report.py <report.json> [--scenario explore]     # nb.to_dict() 产物
+    python check_report.py <report.html> [--scenario auto|explore|backtest]
+    python check_report.py <report.json> [--scenario auto]     # nb.to_dict() 产物
 
 退出码：0 = 无 ERROR（WARN/INFO 不影响）；1 = 有 ERROR；2 = 输入/解析失败。
 
 检查基于 HTML <head> 里的 JSON-LD（notebook-data），只看结构，不猜渲染：
   ERROR  顶层 children 为空 / 图表 series 含 NaN、Infinity
-  WARN   （explore）首屏无 metrics 或 KPI < 3；全篇无 chart；section 数不在 4~6；
-         数值表 ≥3 列无 heatmap；表 ≥6 列无 freeze；图表/表格前没有解读
+  WARN   （explore）首屏无 metrics 或 KPI < 3；全篇无 chart（≤3 张表的短报告豁免）；
+         section 数不在 4~6；数值表 ≥3 列无 heatmap；表 ≥6 列无 freeze；
+         有图的 section 图前没有解读
   INFO   heatmap.colors 偏离默认三色（用户未要求时不应覆盖）
 
---scenario backtest 跳过首屏 KPI / 图表 / 解读三项（框架自动生成的结构不适用），
-只保留 ERROR 与配色提示。
+--scenario auto（默认）按「指标分析 / 收益走势图 / 交易记录」自动识别回测报告；
+backtest 跳过首屏 KPI / 图表 / 解读三项（框架自动生成的结构不适用），只保留 ERROR 与配色提示。
 
 依赖：仅标准库。
 """
@@ -64,6 +65,41 @@ def _cell_type(cell: dict) -> str:
 
 def _section_title(cell: dict) -> str:
     return cell.get('title') or '(隐式)'
+
+
+def _last_title(path: str) -> str:
+    return path.split(' / ')[-1] if path else ''
+
+
+# 这些 section 多为纯文本记录，不做 heatmap/freeze 建议
+SKIP_TABLE_SECTIONS = ('交易记录', '明细', '原始', '附录', '持仓', '成交', '日志')
+
+
+def detect_scenario(data: dict) -> str:
+    """自动判定报告场景：回测报告 vs 探索报告。
+
+    判据：出现「指标分析 / 收益走势图 / 交易记录」这组框架自动生成的章节 → backtest。
+    """
+    titles = []
+
+    def walk(node):
+        if isinstance(node, dict):
+            if _cell_type(node) == 'section' and node.get('title'):
+                titles.append(str(node['title']))
+            for ch in (node.get('children') or []):
+                walk(ch)
+        elif isinstance(node, list):
+            for ch in node:
+                walk(ch)
+
+    walk(data.get('children') or [])
+    joined = '|'.join(titles)
+    if '收益走势图' in joined and ('指标分析' in joined or '交易记录' in joined):
+        return 'backtest'
+    title = str(data.get('title') or '')
+    if '回测' in title and ('报告' in title or '策略' in title):
+        return 'backtest'
+    return 'explore'
 
 
 def _iter_sections(children):
@@ -169,7 +205,7 @@ def check_table(cell: dict, path: str, scenario: str = 'explore'):
                 continue
             if _is_number(v):
                 numeric_cols.add(k)
-    if scenario == 'explore':
+    if scenario == 'explore' and not any(k in _last_title(path) for k in SKIP_TABLE_SECTIONS):
         if n_cols >= 3 and len(numeric_cols) >= 3 and not opts.get('heatmap'):
             yield Finding('WARN', path, f'表 {n_cols} 列含 {len(numeric_cols)} 个数值列，但没有 heatmap')
         if n_cols >= 6 and not opts.get('freeze'):
@@ -182,8 +218,10 @@ def check_table(cell: dict, path: str, scenario: str = 'explore'):
             yield Finding('INFO', path, f'heatmap 用了自定义配色 {colors}（默认应为蓝→白→红）')
 
 
-def check_report(data: dict, scenario: str):
+def check_report(data: dict, scenario: str = 'auto'):
     findings = []
+    if scenario == 'auto':
+        scenario = detect_scenario(data)
     children = data.get('children') or []
     if not children:
         findings.append(Finding('ERROR', '', '顶层 children 为空'))
@@ -222,21 +260,22 @@ def check_report(data: dict, scenario: str):
             findings.append(Finding('WARN', _section_title(first), f'首屏 KPI 只有 {kpi} 个（建议 3~5 个 metrics）'))
 
     charts = list(_walk_charts(children, ''))
-    if not charts:
+    tables = list(_walk_tables(children, ''))
+    # 豁免：纯表格短报告（≤3 张表）允许无图
+    if not charts and len(tables) > 3:
         findings.append(Finding('WARN', '', '全篇没有 chart（时序/分布/对比类报告至少应有 1 张图）'))
 
     for sec in sections:
         cells = _direct_cells(sec)
-        first_data = None
+        first_chart = None
         for idx, c in enumerate(cells):
-            if _cell_type(c) in CHART_TYPES or _cell_type(c) == 'table':
-                first_data = (idx, c)
+            if _cell_type(c) in CHART_TYPES:
+                first_chart = idx
                 break
-        if first_data is None:
+        if first_chart is None:
             continue
-        idx, _ = first_data
-        if not any(_cell_type(c) in {'markdown', 'text'} for c in cells[:idx]):
-            findings.append(Finding('WARN', _section_title(sec), '图表/表格前没有 markdown 解读（解读应先于图表）'))
+        if not any(_cell_type(c) in {'markdown', 'text'} for c in cells[:first_chart]):
+            findings.append(Finding('WARN', _section_title(sec), '图表前没有 markdown 解读（解读应先于图表）'))
 
     return findings
 
@@ -244,8 +283,8 @@ def check_report(data: dict, scenario: str):
 def main() -> int:
     ap = argparse.ArgumentParser(description='ft-notebook 报告版面质检')
     ap.add_argument('path', help='报告 HTML 或 nb.to_dict() 的 JSON')
-    ap.add_argument('--scenario', choices=['explore', 'backtest'], default='explore',
-                    help='explore=探索报告（默认）；backtest=回测报告（跳过首屏/图表/解读规则）')
+    ap.add_argument('--scenario', choices=['auto', 'explore', 'backtest'], default='auto',
+                    help='auto=自动判定（默认）；explore=探索报告；backtest=回测报告')
     ap.add_argument('--strict', action='store_true', help='把 WARN 也当作失败（退出码 1）')
     args = ap.parse_args()
 
@@ -256,11 +295,12 @@ def main() -> int:
         return 2
 
     findings = check_report(data, args.scenario)
+    resolved = args.scenario if args.scenario != 'auto' else detect_scenario(data)
     errors = [f for f in findings if f.level == 'ERROR']
     warns = [f for f in findings if f.level == 'WARN']
     infos = [f for f in findings if f.level == 'INFO']
 
-    print(f'报告：{data.get("title", "(无标题)")}  场景：{args.scenario}')
+    print(f'报告：{data.get("title", "(无标题)")}  场景：{resolved}' + ('（自动判定）' if args.scenario == 'auto' else ''))
     if not findings:
         print('✅ 未发现问题')
     for f in errors + warns + infos:

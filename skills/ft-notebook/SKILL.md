@@ -69,7 +69,7 @@ A 里手搭章节 = 缺项 + 口径不一致（交易记录、超额指标都会
 | 首屏 KPI | **3–5 个 `metrics`** | 放在第一个 section，回答"这轮结论是什么" |
 | 图表 | **至少 1 张** | 数据是时序 / 分布 / 对比类时必须有；纯文本结论可无 |
 | 数值表 | 列 ≥3 → `heatmap`；列 ≥6 → `freeze` | 热力默认 `axis:'column'`；**不传 `colors`** |
-| 解读 | 每节第一个 cell 是 `markdown` | 先讲"这张图证明什么"，再放图 |
+| 解读 | **有图的 section：图前必须有 `markdown`** | 先讲"这张图证明什么"；纯表格节由标题/列名说清即可 |
 | 一级 section | **4–6 个** | 太少拥挤，太多琐碎 |
 | 长表 | `collapsed=True` | 明细、原始日志、全量数据 |
 | 多轮探索 | **Δ 对比表强制** | 引用上一轮具体数字，不许"感觉变好了" |
@@ -246,16 +246,16 @@ with nb.section("三、分方向结果"):
 - [ ] B：首屏 3–5 个 KPI `metrics`
 - [ ] B：时序/分布/对比数据至少有 1 张图
 - [ ] B：数值表列 ≥3 有 `heatmap`，列 ≥6 有 `freeze`
-- [ ] 每节第一个 cell 是 `markdown` 解读
+- [ ] 有图的 section，图前有 `markdown` 解读
 - [ ] 一级 section 4–6 个；长表 `collapsed=True`
 - [ ] 未主动覆盖热力默认配色 / series 颜色
 - [ ] `nb.base_dir` 或 `export_html(base_dir=...)` 已设置
 - [ ] 运行质检：
 
 ```bash
-python skills/ft-notebook/references/check_report.py output/报告.html --scenario explore
-# A 场景用 --scenario backtest（跳过首屏 KPI/图表/解读规则）
-# 退出码 0 = 无 ERROR；WARN 需逐条判断是否接受
+python skills/ft-notebook/references/check_report.py output/报告.html
+# 默认 --scenario auto：自动识别回测报告（指标分析/收益走势图/交易记录）并跳过对应规则
+# 也可显式 --scenario explore|backtest；退出码 0 = 无 ERROR；WARN 需逐条判断是否接受
 ```
 
 ---

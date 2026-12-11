@@ -206,11 +206,13 @@ $env:OPENBLAS_NUM_THREADS = '1'; $env:OMP_NUM_THREADS = '1'
 ### 报告质检脚本
 
 ```bash
-python skills/ft-notebook/references/check_report.py output/报告.html --scenario explore
+python skills/ft-notebook/references/check_report.py output/报告.html                 # 默认 auto 识别场景
+python skills/ft-notebook/references/check_report.py output/报告.html --scenario explore   # 强制探索
 python skills/ft-notebook/references/check_report.py output/回测报告.html --scenario backtest
 ```
 
-- 读 HTML 里的 JSON-LD，检查：首屏 KPI / 是否至少 1 图 / 数值表 heatmap+freeze / 解读是否在图前 / section 数 / 配色是否被随意覆盖 / 图表数据是否含坏值。
+- 读 HTML 里的 JSON-LD，检查：首屏 KPI / 是否至少 1 图 / 数值表 heatmap+freeze / 图表前是否有解读 / section 数 / 配色是否被随意覆盖 / 图表数据是否含坏值。
+- `--scenario auto`（默认）按「指标分析 / 收益走势图 / 交易记录」自动识别回测报告；纯表格短报告（≤3 张表）豁免无图。
 - 退出码：`0` 无 ERROR；`1` 有 ERROR（WARN 不影响退出码）。
 
 ## 本仓维护纪律
