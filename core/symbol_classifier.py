@@ -83,12 +83,15 @@ SYMBOL_RULES: Tuple[SymbolRule, ...] = (
     SymbolRule('tdx_index_999999', re.compile(r'999999(?:\.SH)?'), 'index',
                '通达信自有上证指数码；mytdx is_index 已认'),
     # ③ 沪深数字段（锚定后缀：000001.SH 是上证指数，000001.SZ 是平安银行）
-    SymbolRule('sh_index_000', re.compile(r'000\d{3}\.SH'), 'index', '沪市 000xxx 指数'),
-    SymbolRule('sz_index_399', re.compile(r'399\d{3}\.(?:SH|SZ)'), 'index', '深市 399xxx 指数'),
-    SymbolRule('fund_etf_51', re.compile(r'[51]\d{5}\.(?:SH|SZ)'), 'etf',
+    #    [调整] 2026-12-11 数字位用 \d* 而非 \d{5}/\d{3}：旧实现是纯“前缀判定”
+    #    （first in 5/1、startswith 000/399/6、.SZ 首字符 0/2/3），不限数字长度；
+    #    这里严格等价，避免非 6 位的历史/异形代码被识别成 None（行为漂移）。
+    SymbolRule('sh_index_000', re.compile(r'000\d*\.SH'), 'index', '沪市 000xxx 指数'),
+    SymbolRule('sz_index_399', re.compile(r'399\d*\.(?:SH|SZ)'), 'index', '深市 399xxx 指数'),
+    SymbolRule('fund_etf_51', re.compile(r'[51]\d*\.(?:SH|SZ)'), 'etf',
                'ETF/场内基金；1 段同时覆盖沪深可转债（历史口径，勿顺手改债类型）'),
-    SymbolRule('sh_stock_6', re.compile(r'6\d{5}\.SH'), 'stock', '沪市 A 股'),
-    SymbolRule('sz_stock_023', re.compile(r'[023]\d{5}\.SZ'), 'stock', '深市 A 股'),
+    SymbolRule('sh_stock_6', re.compile(r'6\d*\.SH'), 'stock', '沪市 A 股'),
+    SymbolRule('sz_stock_023', re.compile(r'[023]\d*\.SZ'), 'stock', '深市 A 股'),
 )
 
 # [兼容] 2026-12-11 旧名保留为别名：外部脚本仍可 import，避免 ImportError。
