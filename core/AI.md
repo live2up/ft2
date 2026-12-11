@@ -177,7 +177,8 @@ def on_bar(self, context, bars):
 - **费率稀疏覆盖**：`DEFAULT_FEE_CONFIG` + `_normalize_fee_config()` —— 不传 = 零费基线；给多少算多少、
   缺失键补默认、`{**}` 断外部引用。**不做键白名单**（拼错的键静默走默认，配置后请自行核对数字）
 - 交易单位 `_get_lot_size`（`_OrderMixin` 单点共享）：stock/etf→100，index/future→1（**优先于 `fee_config['lot_size']`，全局整手配置不覆盖指数/期货**），其他→`fee_config['lot_size']` 或 0.1
-- 品种识别：`symbol_classifier.py` = 特殊代码表（`SYMBOL_TYPE_MAP`，精确覆盖、最高优先）+ 有序正则表（`SYMBOL_RULES`，fullmatch 先命中先返回）；通达信 880/881/999999 判 `index`，可用 `explain_symbol()` 查看命中来源
+- 品种识别：`symbol_classifier.py` = 特殊代码表（`SYMBOL_TYPE_MAP`，精确覆盖、最高优先）+ 有序正则表（`SYMBOL_RULES`，fullmatch 先命中先返回，**顺序即语义**）；通达信 880/881/999999、北证 899xxx.BJ、国证 `.CNI`、沪市 950xxx、深市 395/398/470/471/480/483/487/489/970/971/980/983/987/988/989 均判 `index`；可用 `explain_symbol()` 查看命中来源
+- `.CSI/.CNI` 只认合法形态（6 位 / H+5 / CES+3 / CN+4）；非法码（`ABC.CSI`/`12345.CSI`）→ None（不猜类型）
 - `TradeRecord.note`：仅 full 模式，追溯每笔交易触发原因
 - 重名注意：`get_account()['available']` 是**快照值**，与内部实时 `_get_available_cash()` 不同（见 §2.1）
 

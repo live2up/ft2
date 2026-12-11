@@ -1020,14 +1020,32 @@ def test_collect_metrics_exception_leaves_trace():
 # ────────────────────────────────────────────────────────────────────────
 
 def test_symbol_rules_golden():
-    """G4：有序正则表 + 特殊代码表 golden（含 880/881 通达信指数）"""
+    """G4：有序正则表 + 特殊代码表 golden（通达信/国证/北证/深市指数段）"""
     golden = {
-        # 本次新增：通达信 880 板块 / 881 研究行业（.SH 挂牌或裸码）
+        # 通达信 880 板块 / 881 研究行业（.SH 挂牌或裸码）
         '881001.SH': 'index',
         '880301.SH': 'index',
         '881001': 'index',
         '880001': 'index',
         '999999.SH': 'index',
+        # [新增] 2026-12-11 国证 .CNI / 北证 899 / 沪 950 / 深市指数段
+        '980080.CNI': 'index',
+        '980081.CNI': 'index',
+        '970070.CNI': 'index',
+        '987008.CNI': 'index',
+        'CN5075.CNI': 'index',
+        '921128.CNI': 'index',
+        '899050.BJ': 'index',
+        '899001.CSI': 'index',
+        '950125.SH': 'index',
+        '950580.CSI': 'index',
+        '980017.SZ': 'index',
+        '970070.SZ': 'index',
+        '398001.SZ': 'index',
+        '395001.SZ': 'index',
+        'CN5075.SZ': 'index',
+        'H30590.CSI': 'index',
+        'CES100.CSI': 'index',
         # 既有指数
         '801010.SI': 'index',
         '000300.CSI': 'index',
@@ -1050,6 +1068,11 @@ def test_symbol_rules_golden():
         '881001.SZ': None,
         '999999.SZ': None,
         'ABC.SH': None,
+        # [新增] .CSI/.SI 只认合法形态（6位/H+5/CES+3/CN+4），非法码 → None
+        'ABC.CSI': None,
+        '12345.CSI': None,
+        'ABC.SI': None,
+        '899050.SZ': None,
         '': None,
     }
     for code, expect in golden.items():
@@ -1066,6 +1089,10 @@ def test_symbol_rules_golden():
     assert hit is not None and hit[1] == 'exact:000300.SH', hit
     # 新增规则可解释
     assert explain_symbol('881001.SH')[1] == 'rule:tdx_index_88'
+    # 顺序锁：899 在 .BJ 之前、深市指数段在 [023] 之前（写反会变 stock）
+    assert explain_symbol('899050.BJ')[1] == 'rule:bj_index_899'
+    assert explain_symbol('398001.SZ')[1] == 'rule:sz_index_segments'
+    assert explain_symbol('980080.CNI')[1] == 'rule:csi_cni_index_suffix'
     # 未知代码无命中
     assert explain_symbol('ZZ9999.SH') is None
 
@@ -1076,11 +1103,17 @@ def test_symbol_lot_size_index():
     assert acct._get_lot_size('881001.SH') == 1
     assert acct._get_lot_size('880301.SH') == 1
     assert acct._get_lot_size('000300.SH') == 1
+    # [新增] 2026-12-11 国证/北证/沪950/深市段同样吃指数口径
+    assert acct._get_lot_size('980080.CNI') == 1
+    assert acct._get_lot_size('899050.BJ') == 1
+    assert acct._get_lot_size('950125.SH') == 1
+    assert acct._get_lot_size('980017.SZ') == 1
     assert acct._get_lot_size('000001.SZ') == 100
     assert acct._get_lot_size('510050.SH') == 100
 
     acct2 = AccountManager(init_cash=1e6)
     assert acct2._get_lot_size('881001.SH') == 1
+    assert acct2._get_lot_size('899050.BJ') == 1
     assert acct2._get_lot_size('000001.SZ') == 100
     assert acct2._get_lot_size('ZZ9999.SH') == 0.1
 

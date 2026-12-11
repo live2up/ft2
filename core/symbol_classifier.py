@@ -19,7 +19,8 @@
 # 新增品种 SOP（[新增] 2026-12-11）：
 #   1. 段级差异 → 在 SYMBOL_RULES 加一条 SymbolRule（id 唯一、note 写依据来源）；
 #      单只例外 / 强制覆盖 → 在 SYMBOL_TYPE_MAP 加一行（key 大写、带后缀）。
-#   2. 具体段（88xxxx / 999999 等）必须排在通用数字段（6 / 0 / 2 / 3、5 / 1）之前；
+#   2. 具体段（88xxxx / 999999 / 899xxxx / 950xxxx / 深市指数段 等）
+#      必须排在通用数字段（6 / 0 / 2 / 3、5 / 1）之前；
 #   3. 在 core/regression_test.py 的 golden 表加 1 正例 + 1 反例；
 #   4. 涉及交易单位 / 数据路由时，同步 core/account.py::_get_lot_size，
 #      并参照 d2/mytdx（外部仓库，只读，不改）；
@@ -68,26 +69,54 @@ class SymbolRule:
 
 
 SYMBOL_RULES: Tuple[SymbolRule, ...] = (
-    # ① 后缀族（与数据源约定绑定）
-    SymbolRule('sw_csi_suffix', re.compile(r'.*\.(?:SI|SL|SWI|TI|CSI)$'), 'index',
-               '申万/中证系指数后缀（.CSI 走 mytdx EX 62 线）'),
+    # 顺序纪律（改表前必读）：fullmatch 整串匹配，先命中先返回。
+    #   1) 例外优先：SYMBOL_TYPE_MAP 精确表在规则表之前，用于强制覆盖；
+    #   2) 具体段优先于通用段：88xxxx / 999999 / 899xxxx / 950xxxx / 深市指数段
+    #      必须排在 .SH/.SZ 通用数字段（6 / 5 / 1 / 0 / 2 / 3）之前；
+    #   3) 后缀族放最前（后缀互斥）；.CSI/.CNI 必须是“合法形态”正则，
+    #      且先于任何 .* 宽匹配，避免 ABC.CSI 被误收；
+    #   4) 通用数字段之间首字符互斥（[51] / 6 / [023] / 000 / 399），彼此顺序无关；
+    #      将来新增段若与已有段首字符重叠，必须放在更具体的段之后。
+    # ① 指数后缀族（后缀互斥，放最前；均按合法代码形态收紧，非法码 → None）
+    SymbolRule('sw_ths_index_suffix', re.compile(r'\d{6}\.(?:SI|SL|SWI|TI)'), 'index',
+               '申万 801xxx.SI / 同花顺 6 位 .TI 等行业指数（cnstk 同口径）'),
+    SymbolRule('csi_cni_index_suffix',
+               re.compile(r'(?:\d{6}|H\d{5}|CES\d{3}|CN\d{4})\.(?:CSI|CNI)'), 'index',
+               '中证/国证指数：6位 / H+5 / CES+3 / CN+4；镜像 cnstk/symbol.py::_CSI_CNI_RE'),
     SymbolRule('future_exchange_suffix', re.compile(r'.*\.(?:SHF|DCE|ZCE|CFE|INE)$'),
                'future', '期货交易所后缀（上期/大商/郑商/中金/能源中心）'),
-    SymbolRule('bj_stock', re.compile(r'.*\.BJ$'), 'stock', '北交所个股'),
-    # ② 通达信指数段（[新增] 2026-12-11）
+    # ② 北证指数：必须排在 .BJ 个股之前，否则 899050.BJ 被当个股按 100 股整手
+    SymbolRule('bj_index_899', re.compile(r'899\d{3}(?:\.BJ)?'), 'index',
+               '北证/三板指数（899050.BJ 北证50；CDM 另有 899xxx.CSI，由 CSI 规则覆盖）'),
+    SymbolRule('bj_stock', re.compile(r'.*\.BJ$'), 'stock',
+               '北交所个股（899 指数已在上一条拦截）'),
+    # ③ 通达信指数段（[新增] 2026-12-11）
     #    880xxx 板块指数 / 881xxx 研究行业（一~三级），以 .SH 挂牌或裸码传入；
     #    mytdx 侧以 code.startswith("88") + mkt=1 判 index（api/symbols.py::is_index），
     #    ft2 此前无此段 → None（现货 + lot 0.1、futures 型不认合约）。
+    #    顺序：必须排在通用数字段之前 —— 当前 88 与 6/5/1/0/2/3 不重叠，
+    #    但将来若加宽口径的 .SH 段会被先吃掉，故按“具体→通用”防御性置前。
     SymbolRule('tdx_index_88', re.compile(r'88\d{4}(?:\.SH)?'), 'index',
                '通达信 880/881 指数；对齐 mytdx api/symbols.py::is_index 的 "88" 前缀'),
     SymbolRule('tdx_index_999999', re.compile(r'999999(?:\.SH)?'), 'index',
-               '通达信自有上证指数码；mytdx is_index 已认'),
-    # ③ 沪深数字段（锚定后缀：000001.SH 是上证指数，000001.SZ 是平安银行）
-    #    [调整] 2026-12-11 数字位用定长 \d{5}（全码 6 位）：A 股/ETF/指数/转债代码
-    #    规范均为 6 位，对非规范长度（如 60000.SH、1234.SZ）返回 None，宁可判不出
-    #    也不静默误判成 stock/etf（严谨优先，避免脏代码混入回测池）。
+               '通达信自有上证指数码；mytdx is_index 已认（放在 000 段前，防未来 999 宽段合并）'),
+    # ④ 沪市指数段（具体段前置；950 与通用段首字符不重叠，仍按“具体→通用”排）
     SymbolRule('sh_index_000', re.compile(r'000\d{3}\.SH'), 'index', '沪市 000xxx 指数'),
+    SymbolRule('sh_index_950', re.compile(r'950\d{3}\.SH'), 'index',
+               '沪市 950xxx 指数（CDM 368 条、etf_indexs 4 条）'),
+    # ⑤ 深市指数段：必须在 sz_stock_023 之前 —— 395/398 首字符 3 会被 [023] 抢走；
+    #    399 亦在此组，保持“深市指数段”集中，便于以后扩段。
     SymbolRule('sz_index_399', re.compile(r'399\d{3}\.(?:SH|SZ)'), 'index', '深市 399xxx 指数'),
+    SymbolRule('sz_index_segments',
+               re.compile(r'(?:395|398|470|471|480|483|487|489|970|971|980|983|987|988|989)'
+                          r'\d{3}\.SZ'),
+               'index',
+               '深市/国证指数段：镜像 cnstk SZ_INDEX_SEGMENTS，+CDM 实测 398/970/980'),
+    SymbolRule('cn_index_sz_sh', re.compile(r'CN\d{4}\.(?:SZ|SH)'), 'index',
+               '国证 CN 系列后缀变体（CN5075.SZ/CN5082.SZ，见 etf_indexs）'),
+    # ⑥ ETF / 个股通用数字段（首字符互斥：5/1、6、0/2/3；彼此顺序无关；
+    #    数字位用定长 \d{5}（全码 6 位）：A 股/ETF/指数/转债规范均为 6 位，
+    #    非规范长度（如 60000.SH、1234.SZ）返回 None，宁可判不出也不静默误判）。
     SymbolRule('fund_etf_51', re.compile(r'[51]\d{5}\.(?:SH|SZ)'), 'etf',
                'ETF/场内基金；1 段同时覆盖沪深可转债（历史口径，勿顺手改债类型）'),
     SymbolRule('sh_stock_6', re.compile(r'6\d{5}\.SH'), 'stock', '沪市 A 股'),
@@ -177,10 +206,13 @@ def classify_symbol(symbol: str) -> Optional[str]:
     规则（按优先级）：
       1. SYMBOL_TYPE_MAP 精确覆盖（最高优先）
       2. SYMBOL_RULES 有序正则表（fullmatch，先命中先返回）：
-         - 后缀：.SI/.SL/.SWI/.TI/.CSI → index；期货交易所后缀 → future；.BJ → stock
+         - 后缀族：6 位 .SI/.SL/.SWI/.TI → index；.CSI/.CNI 合法形态（6位/H+5/CES+3/CN+4）
+           → index；期货交易所后缀 → future；899xxx.BJ → index，其余 .BJ → stock
          - 通达信指数：88xxxx（880 板块 / 881 研究行业）、999999 → index
-         - 沪深数字段（均锚定后缀）：
-             000xxx.SH → index；399xxx.SH/SZ → index
+         - 沪深数字段（均锚定后缀、6 位定长）：
+             000xxx.SH / 950xxx.SH → index；399xxx.SH/SZ → index
+             395/398/470/471/480/483/487/489/970/971/980/983/987/988/989 + xxx.SZ → index
+             CNxxxx.SZ/SH → index
              [51]xxxxx.SH/SZ → etf；6xxxxx.SH → stock；[023]xxxxx.SZ → stock
       3. 无法识别 → None
 
