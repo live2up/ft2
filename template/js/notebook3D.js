@@ -176,24 +176,36 @@
  *   保持: updateChart 仍用 setOption(..., true)，避免 dataZoom 等组件残留；状态由显式回填保留。
  *   边界: 状态只活在组件生命周期内，页面刷新/组件卸载后重置；不写 localStorage。
  *
+ * v2.12 — 2026-12-11（数值显示精度：log 轴标签 / tooltip）
+ *   新增: fmtAxisNumber —— 原生 log 轴的刻度格式化，**最多 3 位小数且为上限而非固定位数**
+ *         （整数原样、末尾 0 不补：0.8718263→'0.872'、0.5→'0.5'、2→'2'；大数值收缩整数位）
+ *   新增: applyLogAxisLabel —— 只在轴 type==='log' 且未声明 formatter 时补默认格式；
+ *         GenericChart 放在 composeOption **之后**调用，使 set_global_opts 的声明仍优先
+ *         （% 模式已写入 '{value}%'，自动跳过，百分比标签不变）
+ *   新增: CHART_AXIS_RULES.tooltip.build() 的默认 valueFormatter（最多 4 位小数，保留整数部分；
+ *         数组逐项格式化，K 线 [开,收,低,高] 不会变空）—— 修复 tooltip 打印
+ *         1.3460847100000001 一类浮点尾巴
+ *   边界: 只改展示，不改任何 series 数据 / % 基准 / min-max / 刻度数量；PerfChart 仍用
+ *         logCoordPctLabel（其 log 仍是数据变换，待改造），非 log 的线性轴标签不动。
+ *
  * v2.0 — 2026-05-17
  *   新增: 滚动轴(line/area/bar/kline)、全屏(五个组件)
  *   重构: float → flex 统一布局
  *   优化: 全局ESC、updateChart不合并、滚动轴切换不重建
  *
  * ═══════════════════════════════════════════════════════════════════════════
- * 分区索引（行号按 v2.11 定稿；增删代码后请顺手更新本表，勿让其腐烂）
+ * 分区索引（行号按 v2.12 定稿；增删代码后请顺手更新本表，勿让其腐烂）
  * ═══════════════════════════════════════════════════════════════════════════
  * | 分区     | 行号      | 内容                                                          |
  * |----------|-----------|---------------------------------------------------------------|
- * | 第零部分 | 201-835   | 规则与纯函数层：共享件/配色/数据纯函数/CHART_AXIS_RULES/识别/合并 |
- * | 第一部分 | 836-1209  | Composable：useChart/useFullscreen/按钮工厂/ChartToolbar/ChartFrame |
- * | 第二部分 | 1210-2303 | 图表组件：Generic/Pie/Heatmap/Stacked/Perf/Grid/ChartRenderer  |
- * | 第三部分 | 2304-2438 | CellRenderer（单元格分发）                                     |
- * | 第四部分 | 2439-2500 | ColorPicker                                                    |
- * | 第五部分 | 2501-2634 | TocMenu（目录 + 全页截图）                                     |
- * | 第六部分 | 2635-2651 | Toast                                                          |
- * | 第七部分 | 2652-2730 | createNotebookApp（入口）+ module.exports                      |
+ * | 第零部分 | 213-900   | 规则与纯函数层：共享件/配色/数据纯函数/CHART_AXIS_RULES/识别/合并 |
+ * | 第一部分 | 901-1274  | Composable：useChart/useFullscreen/按钮工厂/ChartToolbar/ChartFrame |
+ * | 第二部分 | 1275-2379 | 图表组件：Generic/Pie/Heatmap/Stacked/Perf/Grid/ChartRenderer  |
+ * | 第三部分 | 2380-2514 | CellRenderer（单元格分发）                                     |
+ * | 第四部分 | 2515-2576 | ColorPicker                                                    |
+ * | 第五部分 | 2577-2710 | TocMenu（目录 + 全页截图）                                     |
+ * | 第六部分 | 2711-2727 | Toast                                                          |
+ * | 第七部分 | 2728-2808 | createNotebookApp（入口）+ module.exports                      |
  * ═══════════════════════════════════════════════════════════════════════════
  */
 
@@ -485,6 +497,53 @@ function logCoordPctLabel(v) {
     return fmtPctValue(logCoordToPct(v));
 }
 
+// =============================================================================
+// [新增] 2026-12-11 数值显示格式化（只改展示，不参与任何计算）
+//   背景：原生 log 轴未设 formatter 时按浮点全精度打印（2.2808801499999998），
+//         tooltip 也直接打印净值序列的浮点尾巴（1.3460847100000001）。
+//   规范：log 只改轴、不改数据 —— 以下函数只产生"标签字符串"，不回写任何数据点。
+// =============================================================================
+
+// 轴刻度：最多 maxDecimals 位小数；3 位是**上限**而非固定位数 —— 整数原样、末尾 0 不补
+//   （0.5 → '0.5'、2 → '2'、0.8718263 → '0.872'、12.3456 → '12.35'）
+//   大数值按有效位数继续收缩整数位（1234.5678 → '1235'），避免刻度文字过长
+function fmtAxisNumber(v, maxDecimals = 3) {
+    const n = typeof v === 'number' ? v : parseFloat(v);
+    if (v === null || v === undefined || !isFinite(n)) return '';
+    if (n === 0) return '0';
+    const abs = Math.abs(n);
+    // 极小值四舍五入会归零 → 用科学计数兜底，避免刻度显示成 0
+    if (abs < Math.pow(10, -maxDecimals) / 2) return n.toExponential(2);
+    const exp = Math.floor(Math.log10(abs));
+    const decimals = Math.min(Math.max(maxDecimals - Math.max(exp, 0), 0), maxDecimals);
+    return String(parseFloat(n.toFixed(decimals)));
+}
+
+// tooltip 数值：最多 maxDecimals 位小数，但**保留整数部分**（不能像轴那样压有效位数，
+//   否则 123456789 会变成 123457）；数组逐项格式化（K 线 tooltip 传 [开,收,低,高]）
+function fmtTooltipNumber(v, maxDecimals = 4) {
+    if (Array.isArray(v)) return v.map(x => fmtTooltipNumber(x, maxDecimals)).join(' / ');
+    const n = typeof v === 'number' ? v : parseFloat(v);
+    if (v === null || v === undefined || !isFinite(n)) return '';
+    const rounded = parseFloat(n.toFixed(maxDecimals));
+    if (rounded === 0 && n !== 0) return n.toExponential(2);  // 四舍五入归零时保留有效信息
+    return String(rounded);
+}
+
+// 给 log 轴补默认的刻度格式：仅当轴确实是 log 且**未声明** formatter 时才补 ——
+//   用户 set_global_opts 的 formatter（以及 % 模式的 '{value}%'）优先级更高
+//   [修复] 2026-12-11 不能直接挂 fmtAxisNumber：ECharts 的 axisLabel.formatter 签名是
+//     (value, index)，index 会被当成第二个入参 maxDecimals（实测 index=0 时 0.87 变 '1'、
+//     index=2 时 2.28 变 '2.28'）。故用只透传 value 的包装函数。
+function applyLogAxisLabel(yAxis) {
+    const axes = Array.isArray(yAxis) ? yAxis : (yAxis ? [yAxis] : []);
+    axes.forEach(ax => {
+        if (!ax || ax.type !== 'log') return;
+        if (ax.axisLabel && ax.axisLabel.formatter !== undefined) return;
+        ax.axisLabel = { ...(ax.axisLabel || {}), formatter: (value) => fmtAxisNumber(value) };
+    });
+}
+
 function calcDrawdown(values, baseIndex) {
     if (!values || values.length === 0) return [];
     const drawdowns = [];
@@ -544,7 +603,13 @@ const CHART_AXIS_RULES = {
     },
     tooltip: {
         build() {
-            return { trigger: 'axis', axisPointer: { type: 'shadow' } };
+            // [新增] 2026-12-11 数值带浮点尾巴（1.3460847100000001）→ 默认最多 4 位小数。
+            //   本对象只作为「引擎默认」（applyDefaults 仅在缺省时补），
+            //   用户 set_global_opts 声明的 tooltip.formatter / valueFormatter 优先。
+            //   [修复] 同样用只透传 value 的包装：ECharts 会额外传 dataIndex，
+            //     直接挂 fmtTooltipNumber 会让 index 变成 maxDecimals（0 位小数）。
+            return { trigger: 'axis', axisPointer: { type: 'shadow' },
+                valueFormatter: (value) => fmtTooltipNumber(value) };
         }
     },
     grid: {
@@ -1441,6 +1506,13 @@ const GenericChart = {
                 const omit = (chartFamily === 'scatter' && isAutoLegend(extracted.raw && extracted.raw.legend))
                     ? ['legend'] : null;
                 const merged = composeOption(extracted.raw, option, buildOptionDefaults(chartFamily, rawSeries), omit);
+                // [优化] 2026-12-11 log 轴标签精度：放在 composeOption **之后**补默认值 ——
+                //   此时 payload 的 axisLabel 已合入，helper 只在缺省时补（用户声明优先）；
+                //   若写在 log 块里（patch），会覆盖用户在 set_global_opts 里声明的 formatter。
+                //   % + log 叠加时 % 已写入 '{value}%'，helper 自动跳过，保持百分比标签。
+                //   判据与上方 log 块等价：log 按钮只对 line 族开放（bar 从 0 起步、K线/散点无此按钮），
+                //   故此处用 chartFamily==='line' 判定，避免读取 if 块内的局部 useLog。
+                if (logScale.value && chartFamily === 'line') applyLogAxisLabel(merged.yAxis);
                 // [新增] 2026-11-19 形状护栏：type↔数据形状矛盾时报警（只报告，不改数据/类型）
                 checkSeriesShape(merged.series);
                 return { ...COMMON_CHART_OPTIONS, ...merged };
@@ -2200,6 +2272,10 @@ const GridChart = {
             if (logScale.value && hasIntervalCompare.value) {
                 if (option.yAxis && Array.isArray(option.yAxis) && option.yAxis[0]) {
                     option.yAxis[0] = { ...option.yAxis[0], type: 'log', min: 'dataMin', max: 'dataMax' };
+                    // [优化] 2026-12-11 log 轴标签精度：option 来自 pyecharts payload 的克隆，
+                    //   故 helper 能直接看到用户声明的 axisLabel.formatter（有则跳过；
+                    //   % 模式的 '{value}%' 也被保留），只在缺省时补最多 3 位小数的默认格式。
+                    applyLogAxisLabel(option.yAxis[0]);
                 }
             }
 
@@ -2726,5 +2802,7 @@ if (typeof module !== 'undefined' && module.exports) {
         // [新增] 2026-11-19 声明合并（S1-b），供 node 侧单测对拍
         composeOption, deepAssign, applyDefaults, deepClone, isAutoLegend, buildOptionDefaults,
         // [新增] 2026-12-11 交互状态快照/回填（供 node 侧对拍）
-        captureChartUiState, applyChartUiState };
+        captureChartUiState, applyChartUiState,
+        // [新增] 2026-12-11 数值显示格式化（log 轴标签 / tooltip 数值，仅展示层），供 node 侧对拍
+        fmtAxisNumber, fmtTooltipNumber, applyLogAxisLabel };
 }
