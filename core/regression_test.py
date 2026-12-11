@@ -1056,10 +1056,10 @@ def test_symbol_rules_golden():
         got = classify_symbol(code)
         assert got == expect, f'{code!r}: 期望 {expect!r}，实得 {got!r}'
 
-    # 兼容性：非 6 位代码仍按“前缀判定”识别（与旧实现等价，见规则表 \d* 注释）
-    assert classify_symbol('60000.SH') == 'stock'
-    assert classify_symbol('1234.SZ') == 'etf'
-    assert classify_symbol('0000.SH') == 'index'
+    # 严谨优先：非 6 位非规范代码 → None（真实证券代码均 6 位，不按前缀猜类型）
+    assert classify_symbol('60000.SH') is None
+    assert classify_symbol('1234.SZ') is None
+    assert classify_symbol('0000.SH') is None
 
     # 特殊表优先于正则（000300.SH 同时可被 sh_index_000 命中）
     hit = explain_symbol('000300.SH')
